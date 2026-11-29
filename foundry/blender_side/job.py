@@ -274,6 +274,7 @@ def wire_copy(model, thickness):
     bpy.context.scene.collection.objects.link(wire)
     mod = wire.modifiers.new("wire", "WIREFRAME")
     mod.thickness = thickness  # scales with the frame, so small and large assets read alike
+    mod.use_even_offset = False
     mod.use_replace = True
     mat = bpy.data.materials.new("wire_black")
     mat.diffuse_color = (0.02, 0.02, 0.02, 1.0)

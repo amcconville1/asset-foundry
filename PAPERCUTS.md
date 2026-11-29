@@ -66,3 +66,18 @@ project names, paths, lore, or emails).
 - **Workaround used:** Triangulated every bmesh explicitly before glTF export.
 - **Resolution:** `prepare_geometry()` applies `TRIANGULATE` and `export()` enables
   `export_normals=True, export_tangents=True, export_texcoords=True` cleanly.
+
+### PC-06 — Sharp weight seams at flexing joints after `DATA_TRANSFER` skinning
+- **Status:** done | **Hits:** 1 | **Area:** blender_side | **Added:** 2026-11-29 | **Closed:** 2026-11-29
+- **Symptom:** `POLYINTERP_NEAREST` weight transfer onto thick multi-part armor crossing shoulder/torso
+  boundaries leaves sharp vertex-weight jumps that pinch corners when posed out of T-pose.
+- **Workaround used:** Manually edited weights or detached parts onto rigid bones.
+- **Resolution:** Added a `vertex_group_smooth(group_select_mode="ALL", factor=0.5, repeat=2)` pass
+  in `attach_to_rig()` before 4-bone limiting and normalization.
+
+### PC-07 — Wireframe preview spikes on beveled thin-shell meshes
+- **Status:** done | **Hits:** 1 | **Area:** blender_side | **Added:** 2026-11-29 | **Closed:** 2026-11-29
+- **Symptom:** Blender's `WIREFRAME` modifier defaults to `use_even_offset=True`, shooting long miter
+  spikes in the sheet's `wire` view on acute triangles created by `--bevel`.
+- **Workaround used:** Ignored visual spikes in the `wire` panel.
+- **Resolution:** Disabled `mod.use_even_offset = False` in `job.py::wire_copy()`.

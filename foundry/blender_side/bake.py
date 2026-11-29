@@ -327,6 +327,7 @@ def attach_to_rig(
         bpy.ops.object.modifier_apply(modifier=dt.name)
 
         if len(model.vertex_groups) > 0:
+            bpy.ops.object.vertex_group_smooth(group_select_mode="ALL", factor=0.5, repeat=2)
             bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=4)
             bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
 
