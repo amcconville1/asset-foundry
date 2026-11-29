@@ -275,6 +275,55 @@ def bake_pbr(obj: bpy.types.Object, out_dir: str, size: int = 1024, samples: int
     return saved_files
 
 
+def _smooth_and_normalize_weights(
+    model: bpy.types.Object, factor: float = 0.5, passes: int = 2, limit: int = 4
+) -> None:
+    """Pure-data Laplacian weight smoother + top-N bone limiter (no UI mode/poll needed)."""
+    mesh = model.data
+    n_verts = len(mesh.vertices)
+    if n_verts == 0 or len(model.vertex_groups) == 0:
+        return
+    adj: list[list[int]] = [[] for _ in range(n_verts)]
+    for e in mesh.edges:
+        a, b = e.vertices[0], e.vertices[1]
+        adj[a].append(b)
+        adj[b].append(a)
+    weights: list[dict[int, float]] = [
+        {g.group: g.weight for g in v.groups if g.weight > 1e-6} for v in mesh.vertices
+    ]
+    for _ in range(passes):
+        nxt: list[dict[int, float]] = []
+        for i, cur in enumerate(weights):
+            nbrs = adj[i]
+            if not nbrs:
+                nxt.append(cur)
+                continue
+            acc: dict[int, float] = {}
+            for nb in nbrs:
+                for g, w in weights[nb].items():
+                    acc[g] = acc.get(g, 0.0) + w
+            inv = 1.0 / len(nbrs)
+            keys = set(cur) | set(acc)
+            blended = {}
+            for g in keys:
+                val = (1.0 - factor) * cur.get(g, 0.0) + factor * (acc.get(g, 0.0) * inv)
+                if val > 1e-5:
+                    blended[g] = val
+            nxt.append(blended)
+        weights = nxt
+
+    vgs = list(model.vertex_groups)
+    for vg in vgs:
+        vg.remove(list(range(n_verts)))
+    for i, cur in enumerate(weights):
+        top = sorted(cur.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+        total = sum(w for _, w in top)
+        if total <= 1e-8:
+            continue
+        for g, w in top:
+            vgs[g].add([i], w / total, "REPLACE")
+
+
 def attach_to_rig(
     model: bpy.types.Object, rig_path: str, skin_mode: str, skin_bone: str | None = None
 ) -> bpy.types.Object:
@@ -326,10 +375,7 @@ def attach_to_rig(
         dt.layers_vgroup_select_dst = "NAME"
         bpy.ops.object.modifier_apply(modifier=dt.name)
 
-        if len(model.vertex_groups) > 0:
-            bpy.ops.object.vertex_group_smooth(group_select_mode="ALL", factor=0.5, repeat=2)
-            bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=4)
-            bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
+        _smooth_and_normalize_weights(model, factor=0.5, passes=2, limit=4)
 
     elif skin_mode == "bone":
         bone_names = [b.name for b in armature.data.bones]
