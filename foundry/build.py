@@ -24,7 +24,8 @@ VIEWS = [
 RENDER_SIZE = 512
 
 
-def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, blender: str | None = None) -> dict:
+def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, blender: str | None = None,
+          bake_overrides: dict | None = None) -> dict:
     """Builds one variant into `out_dir` and returns its report (also written as report.json)."""
     started = time.monotonic()
     out_dir = Path(out_dir).resolve()
@@ -42,6 +43,10 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
         report["errors"] = [f"a builder failed: {e}"]
         return _finish(report, out_dir, started)
     family = profile.family(asm.family)
+    if bake_overrides:
+        family = {**family, **{k: v for k, v in bake_overrides.items() if v is not None}}
+        if family.get("bake"):
+            family["smooth"] = True
     st = stats.mesh_stats(asm)
     results = rules.check(st, family)
     report.update(stats=st, rules=rules.as_json(results), mesh_hash=st["mesh_hash"])
@@ -68,6 +73,12 @@ def _blender(asm, out_dir: Path, profile: Profile, family: dict, report: dict, b
     (work / "mesh.json").write_text(json.dumps(data), encoding="utf-8")
     job = {"mesh": str(work / "mesh.json"), "out_dir": str(out_dir), "views": VIEWS, "size": RENDER_SIZE,
            "extent": family.get("extent"), "region_tints": family["region_tints"],
+           "region_materials": family.get("region_materials", {}),
+           "smooth": bool(family.get("smooth", False)),
+           "bevel": float(family.get("bevel", 0.0)),
+           "bake": bool(family.get("bake", False)),
+           "bake_size": int(family.get("bake_size", 1024)),
+           "bake_samples": int(family.get("bake_samples", 24)),
            "reference": str(profile.reference) if profile.reference else None,
            "reference_offset": family["reference_offset"]}
     (work / "job.json").write_text(json.dumps(job), encoding="utf-8")

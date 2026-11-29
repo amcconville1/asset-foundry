@@ -25,6 +25,9 @@ import traceback
 import bpy
 from mathutils import Matrix, Vector
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bake as pbr_bake
+
 
 def main():
     job_path = sys.argv[sys.argv.index("--") + 1]
@@ -35,13 +38,22 @@ def main():
     try:
         data = json.load(open(job["mesh"], encoding="utf-8"))
         bpy.ops.wm.read_factory_settings(use_empty=True)
-        mats = materials(data["regions"], job.get("region_tints", {}))
-        model = make_object(data["name"], data, range(len(data["faces"])), mats)
+        do_bake = bool(job.get("bake", False))
+        do_smooth = bool(job.get("smooth", False)) or do_bake
+        bevel_w = float(job.get("bevel", 0.0))
+        mats = materials(data["regions"], job.get("region_tints", {}), job.get("region_materials", {}) if do_bake else None)
+        model = make_object(data["name"], data, range(len(data["faces"])), mats, smooth=do_smooth)
+        pbr_bake.prepare_geometry(model, smooth=do_smooth, bevel=bevel_w, triangulate=True)
+        if do_bake:
+            baked_files = pbr_bake.bake_pbr(
+                model, out, size=int(job.get("bake_size", 1024)), samples=int(job.get("bake_samples", 24))
+            )
+            result["files"].extend(baked_files)
         sockets = make_sockets(data, model)
-        export(os.path.join(out, "model.glb"), [model, *sockets])
+        export(os.path.join(out, "model.glb"), [model, *sockets], with_tangents=True)
         result["files"].append("model.glb")
-        part_objs = [make_object(p["id"], data, range(*p["faces"]), mats) for p in data["parts"]]
-        export(os.path.join(out, "parts.glb"), part_objs)
+        part_objs = [make_object(p["id"], data, range(*p["faces"]), mats, smooth=do_smooth) for p in data["parts"]]
+        export(os.path.join(out, "parts.glb"), part_objs, with_tangents=True)
         result["files"].append("parts.glb")
         for obj in part_objs:
             bpy.data.objects.remove(obj, do_unlink=True)
@@ -54,17 +66,20 @@ def main():
     json.dump(result, open(os.path.join(out, "result.json"), "w", encoding="utf-8"), indent=1)
 
 
-def materials(regions, tints):
+def materials(regions, tints, region_materials=None):
     mats = {}
     for name in sorted(set(regions)):
-        mat = bpy.data.materials.new(name)
         tint = tints.get(name, [0.6, 0.6, 0.6])
-        mat.diffuse_color = (*tint, 1.0)
-        mats[name] = mat
+        if region_materials is not None:
+            mats[name] = pbr_bake.build_procedural_material(name, region_materials.get(name), tint)
+        else:
+            mat = bpy.data.materials.new(name)
+            mat.diffuse_color = (*tint, 1.0)
+            mats[name] = mat
     return mats
 
 
-def make_object(name, data, faces, mats):
+def make_object(name, data, faces, mats, smooth=False):
     faces = list(faces)
     used = sorted({i for f in faces for i in data["faces"][f]})
     remap = {old: new for new, old in enumerate(used)}
@@ -77,7 +92,7 @@ def make_object(name, data, faces, mats):
         mesh.materials.append(mats[region])
     for poly, f in zip(mesh.polygons, faces):
         poly.material_index = order.index(data["regions"][f])
-        poly.use_smooth = False
+        poly.use_smooth = smooth
     uv = mesh.uv_layers.new(name="UVMap")
     for poly, f in zip(mesh.polygons, faces):
         for loop_index, corner in zip(poly.loop_indices, data["uvs"][f]):
@@ -110,13 +125,21 @@ def make_sockets(data, parent):
     return out
 
 
-def export(path, objects):
+def export(path, objects, with_tangents=False):
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
         obj.select_set(True)
     with long_path_isdir():
-        bpy.ops.export_scene.gltf(filepath=os.path.normpath(path), export_format="GLB", use_selection=True,
-                                  export_apply=True, export_yup=True)
+        bpy.ops.export_scene.gltf(
+            filepath=os.path.normpath(path),
+            export_format="GLB",
+            use_selection=True,
+            export_apply=True,
+            export_yup=True,
+            export_normals=True,
+            export_tangents=with_tangents,
+            export_texcoords=True,
+        )
 
 
 LONG_PREFIX = "\\\\?\\"  # the four characters \\?\

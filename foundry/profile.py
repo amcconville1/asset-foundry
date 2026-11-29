@@ -21,6 +21,12 @@ DEFAULT_FAMILY = {
     "round_next": 4,
     "reference_offset": [0.8, 0.0, 0.0],
     "region_tints": {},
+    "region_materials": {},
+    "smooth": False,
+    "bevel": 0.0,
+    "bake": False,
+    "bake_size": 1024,
+    "bake_samples": 24,
     "guidance": "",
     "export_dir": None,
 }
@@ -29,11 +35,23 @@ TOP_SECTIONS = {"foundry", "views", "family", "hooks", "style"}
 FOUNDRY_KEYS = {"root", "blender", "catalog", "parallel", "parts", "parts_path", "reference"}
 STYLE_KEYS = {"bible", "rules"}
 FAMILY_KEYS = set(DEFAULT_FAMILY)
+MATERIAL_KEYS = {"kind", "base", "edge", "metallic", "rough_min", "rough_max", "bump_scale", "bump_strength"}
+MATERIAL_KINDS = {"metal", "stone", "wood", "leather", "cloth"}
 
 DEFAULT_TINTS = {
     "metal": [0.72, 0.74, 0.78], "trim": [0.62, 0.52, 0.36], "wrap": [0.32, 0.26, 0.22],
     "base": [0.6, 0.6, 0.6], "stone": [0.55, 0.55, 0.52], "wood": [0.5, 0.38, 0.26],
     "cloth": [0.45, 0.42, 0.5], "skin": [0.7, 0.58, 0.5], "glow": [0.85, 0.85, 0.6],
+}
+
+DEFAULT_MATERIALS = {
+    "metal": {"kind": "metal", "base": [0.34, 0.36, 0.40], "edge": [0.82, 0.85, 0.90], "metallic": 0.92, "rough_min": 0.16, "rough_max": 0.40, "bump_scale": 28.0, "bump_strength": 0.20},
+    "trim": {"kind": "metal", "base": [0.58, 0.43, 0.17], "edge": [0.90, 0.74, 0.36], "metallic": 0.90, "rough_min": 0.20, "rough_max": 0.44, "bump_scale": 26.0, "bump_strength": 0.18},
+    "wrap": {"kind": "leather", "base": [0.14, 0.085, 0.05], "edge": [0.24, 0.15, 0.09], "metallic": 0.0, "rough_min": 0.65, "rough_max": 0.85, "bump_scale": 34.0, "bump_strength": 0.34},
+    "stone": {"kind": "stone", "base": [0.22, 0.21, 0.19], "edge": [0.40, 0.38, 0.34], "metallic": 0.0, "rough_min": 0.58, "rough_max": 0.92, "bump_scale": 14.0, "bump_strength": 0.65},
+    "wood": {"kind": "wood", "base": [0.14, 0.09, 0.05], "edge": [0.25, 0.17, 0.10], "metallic": 0.0, "rough_min": 0.62, "rough_max": 0.90, "bump_scale": 8.0, "bump_strength": 0.45},
+    "cloth": {"kind": "cloth", "base": [0.24, 0.06, 0.07], "edge": [0.38, 0.11, 0.11], "metallic": 0.0, "rough_min": 0.82, "rough_max": 0.95, "bump_scale": 32.0, "bump_strength": 0.30},
+    "base": {"kind": "stone", "base": [0.32, 0.32, 0.32], "edge": [0.48, 0.48, 0.48], "metallic": 0.0, "rough_min": 0.55, "rough_max": 0.85, "bump_scale": 12.0, "bump_strength": 0.35},
 }
 
 DEFAULT_VIEWS = {"near": {"distance": 3.0, "fov": 60.0, "screen_h": 1080}}
@@ -68,7 +86,39 @@ class Profile:
     def family(self, name: str) -> dict:
         fam = {**DEFAULT_FAMILY, **self.families.get(name, {})}
         fam["region_tints"] = {**DEFAULT_TINTS, **fam.get("region_tints", {})}
+        merged_mats = {k: dict(v) for k, v in DEFAULT_MATERIALS.items()}
+        for reg, cfg in fam.get("region_materials", {}).items():
+            merged_mats[reg] = {**merged_mats.get(reg, dict(DEFAULT_MATERIALS["base"])), **cfg}
+        fam["region_materials"] = merged_mats
         return fam
+
+
+def _validate_family_render_opts(where: str, fam_cfg: dict) -> None:
+    for key in ("smooth", "bake"):
+        if key in fam_cfg and not isinstance(fam_cfg[key], bool):
+            raise ValueError(f"{where}.{key}: expected a boolean")
+    if "bevel" in fam_cfg:
+        v = fam_cfg["bevel"]
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0.0 or v > 0.25:
+            raise ValueError(f"{where}.bevel: expected float in [0.0, 0.25]")
+    if "bake_size" in fam_cfg:
+        v = fam_cfg["bake_size"]
+        if not isinstance(v, int) or isinstance(v, bool) or v < 256 or v > 4096:
+            raise ValueError(f"{where}.bake_size: expected int in [256, 4096]")
+    if "bake_samples" in fam_cfg:
+        v = fam_cfg["bake_samples"]
+        if not isinstance(v, int) or isinstance(v, bool) or v < 4 or v > 256:
+            raise ValueError(f"{where}.bake_samples: expected int in [4, 256]")
+    if "region_materials" in fam_cfg:
+        rm = fam_cfg["region_materials"]
+        if not isinstance(rm, dict):
+            raise ValueError(f"{where}.region_materials: expected a table")
+        for reg, cfg in rm.items():
+            if not isinstance(cfg, dict):
+                raise ValueError(f"{where}.region_materials.{reg}: expected a table")
+            _check_keys(f"{where}.region_materials.{reg}", cfg, MATERIAL_KEYS)
+            if "kind" in cfg and cfg["kind"] not in MATERIAL_KINDS:
+                raise ValueError(f"{where}.region_materials.{reg}.kind: unknown {cfg['kind']!r}; allowed: {sorted(MATERIAL_KINDS)}")
 
 
 def load(path: str | Path | None) -> Profile:
@@ -86,6 +136,7 @@ def load(path: str | Path | None) -> Profile:
         if not isinstance(fam_cfg, dict):
             raise ValueError(f"[family.{fam_name}]: expected a table")
         _check_keys(f"[family.{fam_name}]", fam_cfg, FAMILY_KEYS)
+        _validate_family_render_opts(f"[family.{fam_name}]", fam_cfg)
         for key in ("guidance", "export_dir"):
             if key in fam_cfg and not isinstance(fam_cfg[key], str):
                 raise ValueError(f"[family.{fam_name}].{key}: expected a string")

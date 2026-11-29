@@ -16,71 +16,78 @@ from .review.server import DEFAULT_PORT
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="foundry", description="Recipe-built 3D assets in variant rounds.")
     ap.add_argument("--profile", default=os.environ.get("FOUNDRY_PROFILE"), help="profile .toml (or $FOUNDRY_PROFILE)")
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument("--profile", default=argparse.SUPPRESS, help="profile .toml (or $FOUNDRY_PROFILE)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    b = sub.add_parser("build", help="build one recipe: model, parts map, report, sheet")
+    b = sub.add_parser("build", parents=[sub_common], help="build one recipe: model, parts map, report, sheet")
     b.add_argument("recipe")
     b.add_argument("--out", help="output folder (default: <catalog>/scratch/<name>)")
     b.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
+    b.add_argument("--smooth", action="store_true", default=None, help="smooth-shade exported mesh")
+    b.add_argument("--bevel", type=float, default=None, help="bevel edge width in metres before export/bake")
+    b.add_argument("--bake", action="store_true", default=None, help="Cycles-bake PBR Albedo(AO)/Roughness/Normal maps")
+    b.add_argument("--bake-size", type=int, default=None, help="baked texture resolution (256..4096)")
+    b.add_argument("--bake-samples", type=int, default=None, help="Cycles bake samples (4..256)")
 
-    c = sub.add_parser("check", help="check recipes without building")
+    c = sub.add_parser("check", parents=[sub_common], help="check recipes without building")
     c.add_argument("recipes", nargs="+")
 
-    p = sub.add_parser("parts", help="every builder, its parameters, anchors and axes")
+    p = sub.add_parser("parts", parents=[sub_common], help="every builder, its parameters, anchors and axes")
     p.add_argument("name", nargs="?")
     p.add_argument("--json", action="store_true")
 
-    sub.add_parser("doctor", help="Blender, profile and parts found")
+    sub.add_parser("doctor", parents=[sub_common], help="Blender, profile and parts found")
 
-    n = sub.add_parser("new", help="start a collection: one asset you want, in rounds")
+    n = sub.add_parser("new", parents=[sub_common], help="start a collection: one asset you want, in rounds")
     n.add_argument("collection")
     n.add_argument("--family", required=True)
     n.add_argument("--ask", required=True, help="what was asked for, in the person's words")
 
-    br = sub.add_parser("brief", help="prompt-ready packet: style bible, budgets, parts, feedback, next commands")
+    br = sub.add_parser("brief", parents=[sub_common], help="prompt-ready packet: style bible, budgets, parts, feedback, next commands")
     br.add_argument("collection")
     br.add_argument("--round", type=int)
     br.add_argument("--json", action="store_true")
 
-    r = sub.add_parser("round", help="open, build, fix, drop or submit a round")
+    r = sub.add_parser("round", parents=[sub_common], help="open, build, fix, drop or submit a round")
     rs = r.add_subparsers(dest="action", required=True)
-    rn = rs.add_parser("new", help="open the next round from recipe files, then build it")
+    rn = rs.add_parser("new", parents=[sub_common], help="open the next round from recipe files, then build it")
     rn.add_argument("collection")
     rn.add_argument("recipes", nargs="+", help="one recipe per variant; each may carry brief and lineage")
     rn.add_argument("--brief", required=True, help="what this round tries, in one or two lines")
     rn.add_argument("--no-build", action="store_true")
     rn.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
-    rb = rs.add_parser("build", help="(re)build a round's variants in parallel")
+    rb = rs.add_parser("build", parents=[sub_common], help="(re)build a round's variants in parallel")
     rb.add_argument("collection")
     rb.add_argument("--round", type=int)
     rb.add_argument("--only", nargs="+", help="variant ids")
     rb.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
-    rf = rs.add_parser("fix", help="replace one variant's recipe and rebuild it")
+    rf = rs.add_parser("fix", parents=[sub_common], help="replace one variant's recipe and rebuild it")
     rf.add_argument("collection")
     rf.add_argument("variant")
     rf.add_argument("recipe")
     rf.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
-    rd = rs.add_parser("drop", help="take a variant out of an unsubmitted round")
+    rd = rs.add_parser("drop", parents=[sub_common], help="take a variant out of an unsubmitted round")
     rd.add_argument("collection")
     rd.add_argument("variant")
-    rsub = rs.add_parser("submit", help="send a round for review (every variant must pass)")
+    rsub = rs.add_parser("submit", parents=[sub_common], help="send a round for review (every variant must pass)")
     rsub.add_argument("collection")
     rsub.add_argument("--round", type=int)
 
-    s = sub.add_parser("status", help="collections and their rounds")
+    s = sub.add_parser("status", parents=[sub_common], help="collections and their rounds")
     s.add_argument("collection", nargs="?")
 
-    f = sub.add_parser("feedback", help="the last reviewed round, ready to plan the next from")
+    f = sub.add_parser("feedback", parents=[sub_common], help="the last reviewed round, ready to plan the next from")
     f.add_argument("collection")
     f.add_argument("--round", type=int)
     f.add_argument("--json", action="store_true")
 
-    ex = sub.add_parser("export", help="copy 'use' variants + manifest.json to an export folder")
+    ex = sub.add_parser("export", parents=[sub_common], help="copy 'use' variants + manifest.json to an export folder")
     ex.add_argument("collection")
     ex.add_argument("--out", help="destination folder (default: family export_dir or <catalog>/<collection>/export)")
     ex.add_argument("--close", action="store_true", help="mark the collection status = done")
 
-    v = sub.add_parser("review", help="open the review page")
+    v = sub.add_parser("review", parents=[sub_common], help="open the review page")
     v.add_argument("--port", type=int, default=DEFAULT_PORT)
     v.add_argument("--as", dest="reviewer", default=os.environ.get("FOUNDRY_REVIEWER", ""))
     v.add_argument("--no-open", action="store_true")
@@ -103,7 +110,14 @@ def main(argv: list[str] | None = None) -> int:
 def cmd_build(args, profile) -> int:
     recipe = rec.load(args.recipe)
     out = Path(args.out) if args.out else profile.catalog / "scratch" / str(recipe.get("name", Path(args.recipe).stem))
-    report = builder.build(recipe, out, profile, render=not args.no_render)
+    overrides = {
+        "smooth": args.smooth,
+        "bevel": args.bevel,
+        "bake": args.bake,
+        "bake_size": args.bake_size,
+        "bake_samples": args.bake_samples,
+    }
+    report = builder.build(recipe, out, profile, render=not args.no_render, bake_overrides=overrides)
     print(summary(report, out))
     return 0 if report["ok"] else 1
 

@@ -14,26 +14,26 @@ project names, paths, lore, or emails).
 ---
 
 ### PC-01 — Flat-shaded, untextured glTF output only (no bevel or Cycles PBR bake stage)
-- **Status:** open | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-11-29
+- **Status:** done | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-11-29 | **Closed:** 2026-11-29
 - **Symptom:** `foundry/blender_side/job.py` forces `use_smooth = False` and exports flat
   `diffuse_color` materials only, so assets look faceted/toy-like in PBR game engines until
   re-processed in custom Blender scripts.
 - **Workaround used:** Exported `model.glb`, then ran a separate Blender Cycles script to bevel
   edges, map named regions (`metal`/`trim`/`wrap`) to procedural node shaders, zero `Metallic`
   during `DIFFUSE` bake, clone materials per object, and bake 1K/2K Albedo(AO+EdgeWear)/Roughness/Normal.
-- **Proposed fix:** Add an optional `--bake` / profile material-bake pipeline in `blender_side`
-  (smooth normals + optional bevel + Cycles GPU/CPU PBR bake with metallic-safe diffuse baking
-  and per-object material cloning) driven by named material presets in the profile.
+- **Resolution:** Added opt-in `smooth`, `bevel`, `bake`, `bake_size`, `bake_samples`, and
+  `region_materials` profile/CLI options plus `foundry/blender_side/bake.py` (Cycles OPTIX/CUDA/CPU
+  baker with metallic-safe diffuse bake, per-object material cloning, and embedded PBR glTF export).
 
 ### PC-02 — Missing `python -m foundry` entry point and strict `--profile` argument order
-- **Status:** open | **Hits:** 1 | **Area:** cli | **Added:** 2026-11-29
+- **Status:** done | **Hits:** 1 | **Area:** cli | **Added:** 2026-11-29 | **Closed:** 2026-11-29
 - **Symptom:** Running `python -m foundry ...` fails (`No module named foundry.__main__`), and
   passing `--profile` after the subcommand (`foundry build <recipe> --profile <toml>`) fails
   with unrecognized arguments.
 - **Workaround used:** Invoked `python -c "from foundry.cli import main; ..."` and moved
   `--profile` before `build`.
-- **Proposed fix:** Add `foundry/__main__.py` delegating to `foundry.cli.main` and allow
-  `--profile` on both the root parser and subcommands.
+- **Resolution:** Added `foundry/__main__.py` and attached `--profile` via a shared subparser
+  parent so `--profile` works before or after any subcommand.
 
 ### PC-03 — Thin part vocabulary beyond weapons and simple extrusions
 - **Status:** open | **Hits:** 1 | **Area:** parts | **Added:** 2026-11-29
@@ -56,9 +56,9 @@ project names, paths, lore, or emails).
   `DATA_TRANSFER` weight binding per part) so wearable armor/clothing recipes export ready to animate.
 
 ### PC-05 — Missing triangulation before glTF tangent export
-- **Status:** open | **Hits:** 1 | **Area:** blender_side | **Added:** 2026-11-29
+- **Status:** done | **Hits:** 1 | **Area:** blender_side | **Added:** 2026-11-29 | **Closed:** 2026-11-29
 - **Symptom:** Curved quad/n-gon meshes emit Blender warnings (`Could not calculate tangents.
   Please try to triangulate the mesh first`) and produce broken normal-map shading in engines.
 - **Workaround used:** Triangulated every bmesh explicitly before glTF export.
-- **Proposed fix:** Triangulate (or pass `export_tangents=True` after a `TRIANGULATE` modifier)
-  inside `foundry/blender_side/job.py` whenever normal maps / smooth shading are exported.
+- **Resolution:** `prepare_geometry()` applies `TRIANGULATE` and `export()` enables
+  `export_normals=True, export_tangents=True, export_texcoords=True` cleanly.
