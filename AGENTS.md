@@ -57,3 +57,10 @@ profile, unless the person asked for a number.
   notes.
 - Taste belongs to the person reviewing: give a recommendation per variant, never a
   decision.
+
+## Papercuts
+
+Log recurring foundry friction, missing parts, or export gaps in `PAPERCUTS.md` (or bump `Hits`
+if already listed), strictly generic and project-agnostic. Start each foundry upgrade pass by
+triaging the highest-hit `open` items into test-first fixes, then mark them `Status: done`
+with the fixing commit hash.
