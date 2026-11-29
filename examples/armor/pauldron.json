@@ -1,0 +1,70 @@
+{
+  "family": "armor",
+  "name": "articulated_pauldron",
+  "seed": 3,
+  "brief": "Three-tier overlapping plate shoulder pauldron with central flute ridge and brass trim.",
+  "parts": [
+    {
+      "id": "rim_trim",
+      "part": "shell_lame",
+      "radius": 0.138,
+      "arc_deg": 142.0,
+      "height": 0.022,
+      "thickness": 0.015,
+      "taper": 1.0,
+      "dome": 0.0,
+      "ridge": 0.008,
+      "segments": 14,
+      "rows": 2,
+      "region": "trim"
+    },
+    {
+      "id": "lower_lame",
+      "part": "shell_lame",
+      "at": "rim_trim.top",
+      "offset": [0.0, 0.0, -0.01],
+      "radius": 0.134,
+      "arc_deg": 144.0,
+      "height": 0.09,
+      "thickness": 0.012,
+      "taper": 0.98,
+      "dome": 0.04,
+      "ridge": 0.010,
+      "segments": 14,
+      "rows": 4,
+      "region": "metal"
+    },
+    {
+      "id": "mid_lame",
+      "part": "shell_lame",
+      "at": "lower_lame.top",
+      "offset": [0.0, 0.0, -0.02],
+      "radius": 0.146,
+      "arc_deg": 156.0,
+      "height": 0.10,
+      "thickness": 0.012,
+      "taper": 0.96,
+      "dome": 0.06,
+      "ridge": 0.012,
+      "segments": 14,
+      "rows": 4,
+      "region": "metal"
+    },
+    {
+      "id": "upper_cope",
+      "part": "shell_lame",
+      "at": "mid_lame.top",
+      "offset": [0.0, 0.0, -0.02],
+      "radius": 0.16,
+      "arc_deg": 175.0,
+      "height": 0.15,
+      "thickness": 0.014,
+      "taper": 0.72,
+      "dome": 0.18,
+      "ridge": 0.016,
+      "segments": 16,
+      "rows": 5,
+      "region": "metal"
+    }
+  ]
+}

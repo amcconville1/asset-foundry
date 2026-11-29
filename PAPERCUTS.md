@@ -36,24 +36,28 @@ project names, paths, lore, or emails).
   parent so `--profile` works before or after any subcommand.
 
 ### PC-03 — Thin part vocabulary beyond weapons and simple extrusions
-- **Status:** open | **Hits:** 1 | **Area:** parts | **Added:** 2026-11-29
+- **Status:** done | **Hits:** 1 | **Area:** parts | **Added:** 2026-11-29 | **Closed:** 2026-11-29
 - **Symptom:** Only `lathe`, `block`, `loft`, and `weapon` parts exist; curved laminated shells
   (pauldrons, tassets, visors), individual beveled masonry courses / radial arch voussoirs, and
   pleated cloth banners require dropping out of the foundry into raw Blender scripts.
 - **Workaround used:** Hand-wrote bespoke `bmesh` generators outside the foundry for architecture,
   curved armor lames, and cloth.
-- **Proposed fix:** Add generic, composable parts (`shell_lame`, `arch_voussoirs`, `masonry_wall`,
-  `pleated_cloth`) in `foundry/parts/` with pure-Python tests.
+- **Resolution:** Added `foundry/parts/architectural.py` (auto-loaded in `foundry/parts/__init__.py`)
+  with four closed-manifold pure-Python builders: `shell_lame`, `masonry_wall`, `arch_voussoirs`,
+  and `pleated_cloth`, plus generic examples (`examples/ruin/archway.json`, `examples/armor/pauldron.json`).
 
 ### PC-04 — No skeletal weight-transfer / rig-attachment export path for wearable gear
-- **Status:** open | **Hits:** 1 | **Area:** blender_side | **Added:** 2026-11-29
+- **Status:** done | **Hits:** 1 | **Area:** blender_side | **Added:** 2026-11-29 | **Closed:** 2026-11-29
 - **Symptom:** Recipes cannot bind wearable gear (cuirass, sleeves, boots, capes) to a reference
   skeleton, forcing rigid bone attachments that leave gaps at flexing joints.
 - **Workaround used:** Imported the reference rig GLB in a custom Blender script, ran a
   `DATA_TRANSFER` vertex-group modifier from the reference body mesh, culled occluded under-mesh
   faces, and exported the combined rigged GLB.
-- **Proposed fix:** Add an optional rig-skinning step in `blender_side` (reference rig + bone or
-  `DATA_TRANSFER` weight binding per part) so wearable armor/clothing recipes export ready to animate.
+- **Resolution:** Added opt-in `rig`, `skin_mode` (`none` | `transfer` | `bone`), and `skin_bone`
+  profile/CLI options (`--rig`, `--skin-mode`, `--skin-bone`) wired into `attach_to_rig()` in
+  `foundry/blender_side/bake.py` (filtering view-layer weighted source meshes, applying
+  `DATA_TRANSFER` with 4-bone normalization or single-bone rigid weights, and exporting skinned
+  glTF with `export_skins=True, export_animations=True, export_apply=False`).
 
 ### PC-05 — Missing triangulation before glTF tangent export
 - **Status:** done | **Hits:** 1 | **Area:** blender_side | **Added:** 2026-11-29 | **Closed:** 2026-11-29

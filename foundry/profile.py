@@ -27,6 +27,9 @@ DEFAULT_FAMILY = {
     "bake": False,
     "bake_size": 1024,
     "bake_samples": 24,
+    "rig": None,
+    "skin_mode": "none",
+    "skin_bone": None,
     "guidance": "",
     "export_dir": None,
 }
@@ -37,6 +40,7 @@ STYLE_KEYS = {"bible", "rules"}
 FAMILY_KEYS = set(DEFAULT_FAMILY)
 MATERIAL_KEYS = {"kind", "base", "edge", "metallic", "rough_min", "rough_max", "bump_scale", "bump_strength"}
 MATERIAL_KINDS = {"metal", "stone", "wood", "leather", "cloth"}
+SKIN_MODES = {"none", "transfer", "bone"}
 
 DEFAULT_TINTS = {
     "metal": [0.72, 0.74, 0.78], "trim": [0.62, 0.52, 0.36], "wrap": [0.32, 0.26, 0.22],
@@ -119,6 +123,18 @@ def _validate_family_render_opts(where: str, fam_cfg: dict) -> None:
             _check_keys(f"{where}.region_materials.{reg}", cfg, MATERIAL_KEYS)
             if "kind" in cfg and cfg["kind"] not in MATERIAL_KINDS:
                 raise ValueError(f"{where}.region_materials.{reg}.kind: unknown {cfg['kind']!r}; allowed: {sorted(MATERIAL_KINDS)}")
+    if "skin_mode" in fam_cfg:
+        sm = fam_cfg["skin_mode"]
+        if not isinstance(sm, str) or sm not in SKIN_MODES:
+            raise ValueError(f"{where}.skin_mode: unknown {sm!r}; allowed: {sorted(SKIN_MODES)}")
+    if "skin_bone" in fam_cfg:
+        sb = fam_cfg["skin_bone"]
+        if not isinstance(sb, str) or not sb.strip():
+            raise ValueError(f"{where}.skin_bone: expected a non-empty bone name")
+    if fam_cfg.get("skin_mode") == "bone" and not fam_cfg.get("skin_bone"):
+        raise ValueError(f"{where}.skin_bone: required when skin_mode = 'bone'")
+    if "rig" in fam_cfg and not isinstance(fam_cfg["rig"], str):
+        raise ValueError(f"{where}.rig: expected a path string")
 
 
 def load(path: str | Path | None) -> Profile:
@@ -140,6 +156,9 @@ def load(path: str | Path | None) -> Profile:
         for key in ("guidance", "export_dir"):
             if key in fam_cfg and not isinstance(fam_cfg[key], str):
                 raise ValueError(f"[family.{fam_name}].{key}: expected a string")
+        if fam_cfg.get("rig"):
+            rp = Path(fam_cfg["rig"])
+            fam_cfg["rig"] = str(rp.resolve() if rp.is_absolute() else (base / rp).resolve())
     style_raw = data.get("style", {})
     if not isinstance(style_raw, dict):
         raise ValueError("[style]: expected a table")

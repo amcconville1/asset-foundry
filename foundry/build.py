@@ -47,6 +47,16 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
         family = {**family, **{k: v for k, v in bake_overrides.items() if v is not None}}
         if family.get("bake"):
             family["smooth"] = True
+    skin_mode = family.get("skin_mode", "none")
+    if skin_mode not in {"none", "transfer", "bone"}:
+        raise ValueError(f"skin_mode: unknown {skin_mode!r}; use none, transfer, or bone")
+    if skin_mode == "bone" and not family.get("skin_bone"):
+        raise ValueError("skin_bone is required when skin_mode is 'bone'")
+    if skin_mode != "none" and not family.get("rig"):
+        if profile.reference:
+            family["rig"] = str(profile.reference)
+        else:
+            raise ValueError("skin_mode requires a rig .glb (--rig, family.rig, or foundry.reference)")
     st = stats.mesh_stats(asm)
     results = rules.check(st, family)
     report.update(stats=st, rules=rules.as_json(results), mesh_hash=st["mesh_hash"])
@@ -79,6 +89,9 @@ def _blender(asm, out_dir: Path, profile: Profile, family: dict, report: dict, b
            "bake": bool(family.get("bake", False)),
            "bake_size": int(family.get("bake_size", 1024)),
            "bake_samples": int(family.get("bake_samples", 24)),
+           "rig": str(Path(family["rig"]).resolve()) if family.get("rig") else None,
+           "skin_mode": family.get("skin_mode", "none"),
+           "skin_bone": family.get("skin_bone"),
            "reference": str(profile.reference) if profile.reference else None,
            "reference_offset": family["reference_offset"]}
     (work / "job.json").write_text(json.dumps(job), encoding="utf-8")

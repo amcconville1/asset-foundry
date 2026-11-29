@@ -49,8 +49,13 @@ def main():
                 model, out, size=int(job.get("bake_size", 1024)), samples=int(job.get("bake_samples", 24))
             )
             result["files"].extend(baked_files)
+        skin_mode = job.get("skin_mode", "none")
+        armature = None
+        if skin_mode and skin_mode != "none":
+            armature = pbr_bake.attach_to_rig(model, job.get("rig"), skin_mode, job.get("skin_bone"))
         sockets = make_sockets(data, model)
-        export(os.path.join(out, "model.glb"), [model, *sockets], with_tangents=True)
+        export_objs = ([armature] if armature is not None else []) + [model, *sockets]
+        export(os.path.join(out, "model.glb"), export_objs, with_tangents=True, skinned=(armature is not None))
         result["files"].append("model.glb")
         part_objs = [make_object(p["id"], data, range(*p["faces"]), mats, smooth=do_smooth) for p in data["parts"]]
         export(os.path.join(out, "parts.glb"), part_objs, with_tangents=True)
@@ -125,7 +130,7 @@ def make_sockets(data, parent):
     return out
 
 
-def export(path, objects, with_tangents=False):
+def export(path, objects, with_tangents=False, skinned=False):
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
         obj.select_set(True)
@@ -134,11 +139,13 @@ def export(path, objects, with_tangents=False):
             filepath=os.path.normpath(path),
             export_format="GLB",
             use_selection=True,
-            export_apply=True,
+            export_apply=not skinned,
             export_yup=True,
             export_normals=True,
             export_tangents=with_tangents,
             export_texcoords=True,
+            export_skins=skinned,
+            export_animations=skinned,
         )
 
 

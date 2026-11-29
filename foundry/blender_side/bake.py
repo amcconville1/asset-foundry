@@ -273,3 +273,81 @@ def bake_pbr(obj: bpy.types.Object, out_dir: str, size: int = 1024, samples: int
         nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
     return saved_files
+
+
+def attach_to_rig(
+    model: bpy.types.Object, rig_path: str, skin_mode: str, skin_bone: str | None = None
+) -> bpy.types.Object:
+    """Import a rig .glb, skin `model` onto its armature ('transfer' or 'bone'), and remove ref meshes."""
+    if not rig_path or not os.path.isfile(rig_path):
+        raise FileNotFoundError(f"rig not found: {rig_path}")
+
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=rig_path)
+    imported = [o for o in bpy.data.objects if o not in before]
+    view_objs = set(bpy.context.view_layer.objects)
+    armatures = [o for o in imported if o.type == "ARMATURE" and o in view_objs]
+    if not armatures:
+        raise ValueError(f"rig {rig_path!r} contains no ARMATURE object")
+    armature = armatures[0]
+    src_meshes = [o for o in imported if o.type == "MESH" and o in view_objs and len(o.vertex_groups) > 0]
+
+    bpy.ops.object.select_all(action="DESELECT")
+    model.select_set(True)
+    bpy.context.view_layer.objects.active = model
+
+    if skin_mode == "transfer":
+        if not src_meshes:
+            raise ValueError(f"rig {rig_path!r} has no weighted source MESH for skin_mode='transfer'; use skin_mode='bone'")
+        if len(src_meshes) > 1:
+            bpy.ops.object.select_all(action="DESELECT")
+            for m in src_meshes:
+                m.select_set(True)
+            bpy.context.view_layer.objects.active = src_meshes[0]
+            bpy.ops.object.join()
+            src_mesh = bpy.context.view_layer.objects.active
+            src_meshes = [src_mesh]
+        else:
+            src_mesh = src_meshes[0]
+
+        bpy.ops.object.select_all(action="DESELECT")
+        model.select_set(True)
+        bpy.context.view_layer.objects.active = model
+        for vg in src_mesh.vertex_groups:
+            if vg.name not in model.vertex_groups:
+                model.vertex_groups.new(name=vg.name)
+
+        dt = model.modifiers.new("FoundrySkinTransfer", "DATA_TRANSFER")
+        dt.object = src_mesh
+        dt.use_vert_data = True
+        dt.data_types_verts = {"VGROUP_WEIGHTS"}
+        dt.vert_mapping = "POLYINTERP_NEAREST"
+        dt.layers_vgroup_select_src = "ALL"
+        dt.layers_vgroup_select_dst = "NAME"
+        bpy.ops.object.modifier_apply(modifier=dt.name)
+
+        if len(model.vertex_groups) > 0:
+            bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=4)
+            bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
+
+    elif skin_mode == "bone":
+        bone_names = [b.name for b in armature.data.bones]
+        if not skin_bone or skin_bone not in bone_names:
+            sample = ", ".join(bone_names[:12])
+            raise ValueError(f"bone {skin_bone!r} not in rig; available (first 12): {sample}")
+        vg = model.vertex_groups.new(name=skin_bone)
+        vg.add(list(range(len(model.data.vertices))), 1.0, "REPLACE")
+    else:
+        raise ValueError(f"unknown skin_mode {skin_mode!r}")
+
+    model.parent = armature
+    model.matrix_parent_inverse = armature.matrix_world.inverted()
+    arm_mod = model.modifiers.new("Armature", "ARMATURE")
+    arm_mod.object = armature
+
+    # Clean up temporary imported reference meshes/empties, keeping only the armature
+    for obj in list(imported):
+        if obj != armature and obj.name in bpy.data.objects:
+            bpy.data.objects.remove(obj, do_unlink=True)
+
+    return armature

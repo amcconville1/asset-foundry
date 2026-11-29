@@ -29,6 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--bake", action="store_true", default=None, help="Cycles-bake PBR Albedo(AO)/Roughness/Normal maps")
     b.add_argument("--bake-size", type=int, default=None, help="baked texture resolution (256..4096)")
     b.add_argument("--bake-samples", type=int, default=None, help="Cycles bake samples (4..256)")
+    b.add_argument("--rig", default=None, help="rig .glb path to skin the exported mesh onto")
+    b.add_argument("--skin-mode", choices=["none", "transfer", "bone"], default=None, help="skinning mode: none | transfer | bone")
+    b.add_argument("--skin-bone", default=None, help="bone name when --skin-mode bone")
 
     c = sub.add_parser("check", parents=[sub_common], help="check recipes without building")
     c.add_argument("recipes", nargs="+")
@@ -116,6 +119,9 @@ def cmd_build(args, profile) -> int:
         "bake": args.bake,
         "bake_size": args.bake_size,
         "bake_samples": args.bake_samples,
+        "rig": str(Path(args.rig).resolve()) if args.rig else None,
+        "skin_mode": args.skin_mode,
+        "skin_bone": args.skin_bone,
     }
     report = builder.build(recipe, out, profile, render=not args.no_render, bake_overrides=overrides)
     print(summary(report, out))
