@@ -139,5 +139,8 @@ def _tints(profile: Profile) -> dict:
     return out
 
 
-def serve(cat: Catalog, profile: Profile, port: int, reviewer: str) -> ThreadingHTTPServer:
+DEFAULT_PORT = 8766
+
+
+def serve(cat: Catalog, profile: Profile, port: int = DEFAULT_PORT, reviewer: str = "") -> ThreadingHTTPServer:
     return ThreadingHTTPServer(("127.0.0.1", port), make_handler(cat, profile, reviewer))

@@ -49,8 +49,11 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
     if render:
         _blender(asm, out_dir, profile, family, report, blender)
         if report.get("blender_ok"):
-            sheet.compose(out_dir, report, family, profile.views)
-            report["sheet"] = "sheet.png"
+            try:
+                sheet.compose(out_dir, report, family, profile.views)
+                report["sheet"] = "sheet.png"
+            except ImportError:
+                pass
     report["ok"] = rules.passed(results) and (not render or report.get("blender_ok", False))
     return _finish(report, out_dir, started)
 

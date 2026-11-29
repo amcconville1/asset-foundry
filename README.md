@@ -61,22 +61,26 @@ the path of `sheet.png`. **Look at the sheet.**
 ```bash
 export FOUNDRY_PROFILE=examples/profile.toml
 foundry new swords --family weapon --ask "heavy two-handers, readable at 30 m"
-foundry round new swords my_recipes/*.json --brief "twelve takes on the form"   # builds in parallel
+foundry brief swords                         # prompt-ready packet: art bible, budgets, parts, feedback
+foundry round new swords my_recipes/*.json --brief "twelve takes on the form"   # builds in parallel + round_sheet.png
 foundry round fix swords r1-C fixed.json     # replace one recipe and rebuild it
 foundry round drop swords r1-F               # take one out before submitting
 foundry round submit swords                  # refuses unless every variant passes
-foundry review                               # the review page: http://127.0.0.1:8765/
+foundry review                               # the review page: http://127.0.0.1:8766/
 foundry feedback swords                      # after "Round reviewed": what to make next
+foundry export swords --close                # copy "use" variants + manifest.json, mark done
 foundry status
 ```
+
+See [docs/art-bible-guide.md](docs/art-bible-guide.md) for wiring a one-page Art & Asset Bible into `[style]` and running the full agent loop.
 
 A recipe in a round may carry `"brief"` (one line: the take) and
 `"lineage": {"parents": ["r1-B"], "answers": ["r1-B: heavier guard"]}`.
 
 **Review page keys:** arrows move · `L` like · `X` cut · `U` use · `0` clear · `C` comment ·
-`Space` add to compare · `S` 3D/sheet · `V` compare · `P` pin · `D` arrow · `A` lasso ·
-`Esc` stop marking · `Z` undo. Verdicts save as you go, one set per reviewer. "Round
-reviewed" hands the round back.
+`Space` add to compare · `S` 3D/sheet · `V` compare · `T` turntable · `W` wireframe ·
+`P` pin · `D` arrow · `A` lasso · `Esc` stop marking · `Z` undo. Verdicts save as you go,
+one set per reviewer. "Round reviewed" hands the round back.
 
 `foundry feedback` prints the reviewed round grouped as use / liked / cut / no verdict, with
 every comment and mark in part terms, ready to plan the next round from (`--json` for
@@ -132,9 +136,10 @@ terms). Add it to the test that checks every builder makes a closed, outward mes
 ## Profile
 
 A TOML file; `examples/profile.toml` documents every key. `[foundry]` (root, blender,
-catalog, parallel, reference, parts), `[views]` (silhouette distances), `[family.<name>]`
-(tri_budget, sockets, size_min/max, allow_open, extent, reference_offset, round_first,
-round_next, region_tints) and `[hooks]` (commands run when a round is ready or reviewed).
+catalog, parallel, reference, parts, parts_path), `[style]` (bible, rules), `[views]`
+(silhouette distances), `[family.<name>]` (tri_budget, sockets, size_min/max, allow_open,
+extent, reference_offset, round_first, round_next, region_tints, guidance, export_dir) and
+`[hooks]` (commands run when a round is ready or reviewed).
 
 ## Outputs
 

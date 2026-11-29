@@ -38,7 +38,8 @@ def blade_section(kind: str, w: float, d: float, flat: float) -> list[tuple[floa
       [Axis("to_tip", "z", "length", "base (0) to tip (1)"), Axis("across", "x", "width", "edge to edge")],
       region="metal")
 def blade(p: dict, ctx: Ctx) -> Built:
-    length, outline = p["length"], p["outline"]
+    length = p["length"]
+    outline = sorted(p["outline"], key=lambda pt: float(pt[0]))
     ts = sorted({float(t) for t, _ in outline})
     count = len(blade_section(p["section"], 1.0, 1.0, p["flat"]))
     stations = []

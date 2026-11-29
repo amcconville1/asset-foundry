@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import string
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -110,21 +111,25 @@ class Catalog:
     def new_round(self, name: str, brief: str, recipes: list[dict]) -> dict:
         """Opens the next round with one variant per recipe. The previous round must be
         reviewed first, so every round answers feedback."""
-        self.collection(name)
+        col = self.collection(name)
         existing = self.rounds(name)
         if existing:
             last = self.round(name, existing[-1])
             if last["status"] != "reviewed":
                 raise CatalogError(f"{name}: round {last['n']} is {last['status']}, not reviewed; "
                                    "a new round answers the last one's feedback")
+        bad_fam = [r.get("name", f"#{i}") for i, r in enumerate(recipes) if r.get("family") != col["family"]]
+        if bad_fam:
+            raise CatalogError(f"{name}: family mismatch on {bad_fam}; expected {col['family']!r}")
         n = (existing[-1] if existing else 0) + 1
         ids = []
         for i, recipe in enumerate(recipes):
             vid = f"r{n}-{letters(i)}"
             vdir = self.round_dir(name, n) / vid
-            lineage = recipe.pop("lineage", {}) or {}
-            write(vdir / "recipe.json", recipe)
-            write(vdir / "lineage.json", {"brief": recipe.get("brief", ""), "parents": lineage.get("parents", []),
+            clean = dict(recipe)
+            lineage = clean.pop("lineage", {}) or {}
+            write(vdir / "recipe.json", clean)
+            write(vdir / "lineage.json", {"brief": clean.get("brief", ""), "parents": lineage.get("parents", []),
                                           "answers": lineage.get("answers", [])})
             ids.append(vid)
         data = {"n": n, "brief": brief, "status": "building", "variants": ids, "notes": {}, "created": now()}
@@ -187,10 +192,71 @@ class Catalog:
         return all_[by]
 
     def set_round_note(self, name: str, n: int, by: str, note: str) -> dict:
+        if not by.strip():
+            raise CatalogError("a round note needs a reviewer name")
         data = self.round(name, n)
         data.setdefault("notes", {})[by] = note
         self.save_round(name, data)
         return data
+
+    def export(self, name: str, out_dir: Path, close: bool = False) -> dict:
+        """Copies every 'use' variant's model and metadata into `out_dir` with a manifest."""
+        col = self.collection(name)
+        picked = []
+        for n in self.rounds(name):
+            r = self.round(name, n)
+            for vid in r["variants"]:
+                vdir = self.variant_dir(name, vid)
+                verdicts = read(vdir / "verdicts.json", {})
+                by_use = sorted(by for by, v in verdicts.items() if v.get("verdict") == "use")
+                if by_use:
+                    picked.append((n, vid, vdir, by_use))
+        if not picked:
+            raise CatalogError(f"{name}: no variants marked 'use' yet; mark at least one in review before exporting")
+        missing = [vid for _, vid, vdir, _ in picked if not (vdir / "model.glb").is_file()]
+        if missing:
+            raise CatalogError(f"{name}: missing model.glb for {missing}; build with rendering before exporting")
+        out_dir = Path(out_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        entries = []
+        for n, vid, vdir, by_use in picked:
+            dest = out_dir / vid
+            dest.mkdir(parents=True, exist_ok=True)
+            copied = []
+            for fname in ("model.glb", "recipe.json", "parts.json", "report.json"):
+                src = vdir / fname
+                if src.is_file():
+                    shutil.copy2(src, dest / fname)
+                    copied.append(fname)
+            rec_data = read(vdir / "recipe.json", {})
+            rep_data = read(vdir / "report.json", {})
+            parts_data = read(vdir / "parts.json", {})
+            st = rep_data.get("stats") or {}
+            mesh_hash = rep_data.get("mesh_hash") or st.get("mesh_hash") or parts_data.get("mesh_hash")
+            entries.append({
+                "id": vid,
+                "round": n,
+                "name": rec_data.get("name", vid),
+                "mesh_hash": mesh_hash,
+                "tris": st.get("tris"),
+                "size": st.get("size"),
+                "lineage": read(vdir / "lineage.json", {}),
+                "files": copied,
+                "reviewers": by_use,
+            })
+        manifest = {
+            "collection": name,
+            "family": col["family"],
+            "ask": col["ask"],
+            "exported_at": now(),
+            "variants": entries,
+        }
+        write(out_dir / "manifest.json", manifest)
+        if close:
+            col["status"] = "done"
+            col["closed_at"] = now()
+            write(self.collection_dir(name) / "collection.json", col)
+        return manifest
 
     def mark_reviewed(self, name: str, n: int) -> dict:
         data = self.round(name, n)

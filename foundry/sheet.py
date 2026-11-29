@@ -7,6 +7,7 @@ screen (actual pixels, then enlarged 4x so it can be read).
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -115,3 +116,54 @@ def _cell(sheet, draw, path: Path, label: str, x: int, y: int) -> None:
     if path.exists():
         img = Image.open(path).convert("RGB").resize((CELL, CELL), Image.Resampling.LANCZOS)
         sheet.paste(img, (x, y + LABEL_H))
+
+
+def compose_round(round_dir: Path, variant_ids: list[str]) -> Path | None:
+    """Compact contact sheet (`round_sheet.png`) for every variant in a round:
+    ID, pass/fail, tri count, 3/4 view, and silhouette. Skips gracefully if Pillow
+    or renders are missing."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    round_dir = Path(round_dir)
+    if not variant_ids:
+        return None
+    items = []
+    has_renders = False
+    for vid in variant_ids:
+        vdir = round_dir / vid
+        rep_path = vdir / "report.json"
+        rep = json.loads(rep_path.read_text(encoding="utf-8")) if rep_path.is_file() else {}
+        tq = vdir / "renders" / "three_quarter.png"
+        sil = vdir / "renders" / "silhouette.png"
+        if tq.is_file() or sil.is_file():
+            has_renders = True
+        items.append((vid, rep, tq, sil))
+    if not has_renders:
+        return None
+    img_px = 180
+    pad = 8
+    tile_w = img_px * 2
+    tile_h = LABEL_H + img_px
+    cols = min(len(items), 4)
+    rows = math.ceil(len(items) / cols)
+    sheet = Image.new("RGB", (pad + cols * (tile_w + pad), pad + rows * (tile_h + pad)), BG)
+    draw = ImageDraw.Draw(sheet)
+    for idx, (vid, rep, tq, sil) in enumerate(items):
+        col, row = idx % cols, idx // cols
+        x = pad + col * (tile_w + pad)
+        y = pad + row * (tile_h + pad)
+        ok = bool(rep.get("ok"))
+        tris = (rep.get("stats") or {}).get("tris", "?")
+        status = "PASS" if ok else "FAIL"
+        draw.text((x + 4, y + 4), f"{vid}  {status}  {tris} tris", fill=GOOD if ok else BAD)
+        if tq.is_file():
+            im = Image.open(tq).convert("RGB").resize((img_px, img_px), Image.Resampling.LANCZOS)
+            sheet.paste(im, (x, y + LABEL_H))
+        if sil.is_file():
+            im = Image.open(sil).convert("RGB").resize((img_px, img_px), Image.Resampling.LANCZOS)
+            sheet.paste(im, (x + img_px, y + LABEL_H))
+    path = round_dir / "round_sheet.png"
+    sheet.save(path, optimize=True)
+    return path

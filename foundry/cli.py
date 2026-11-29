@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import blender_run, build as builder, parts as registry, profile as prof, recipe as rec, rounds
 from .catalog import Catalog, CatalogError, parse_round
+from .review.server import DEFAULT_PORT
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -36,6 +37,11 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--family", required=True)
     n.add_argument("--ask", required=True, help="what was asked for, in the person's words")
 
+    br = sub.add_parser("brief", help="prompt-ready packet: style bible, budgets, parts, feedback, next commands")
+    br.add_argument("collection")
+    br.add_argument("--round", type=int)
+    br.add_argument("--json", action="store_true")
+
     r = sub.add_parser("round", help="open, build, fix, drop or submit a round")
     rs = r.add_subparsers(dest="action", required=True)
     rn = rs.add_parser("new", help="open the next round from recipe files, then build it")
@@ -43,14 +49,17 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("recipes", nargs="+", help="one recipe per variant; each may carry brief and lineage")
     rn.add_argument("--brief", required=True, help="what this round tries, in one or two lines")
     rn.add_argument("--no-build", action="store_true")
+    rn.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
     rb = rs.add_parser("build", help="(re)build a round's variants in parallel")
     rb.add_argument("collection")
     rb.add_argument("--round", type=int)
     rb.add_argument("--only", nargs="+", help="variant ids")
+    rb.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
     rf = rs.add_parser("fix", help="replace one variant's recipe and rebuild it")
     rf.add_argument("collection")
     rf.add_argument("variant")
     rf.add_argument("recipe")
+    rf.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
     rd = rs.add_parser("drop", help="take a variant out of an unsubmitted round")
     rd.add_argument("collection")
     rd.add_argument("variant")
@@ -66,18 +75,27 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--round", type=int)
     f.add_argument("--json", action="store_true")
 
+    ex = sub.add_parser("export", help="copy 'use' variants + manifest.json to an export folder")
+    ex.add_argument("collection")
+    ex.add_argument("--out", help="destination folder (default: family export_dir or <catalog>/<collection>/export)")
+    ex.add_argument("--close", action="store_true", help="mark the collection status = done")
+
     v = sub.add_parser("review", help="open the review page")
-    v.add_argument("--port", type=int, default=8765)
+    v.add_argument("--port", type=int, default=DEFAULT_PORT)
     v.add_argument("--as", dest="reviewer", default=os.environ.get("FOUNDRY_REVIEWER", ""))
     v.add_argument("--no-open", action="store_true")
 
     args = ap.parse_args(argv)
-    profile = prof.load(args.profile)
     commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "new": cmd_new,
-                "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback, "review": cmd_review}
+                "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
+                "export": cmd_export, "review": cmd_review}
     try:
+        profile = prof.load(args.profile)
         return commands[args.cmd](args, profile)
-    except CatalogError as e:
+    except KeyError as e:
+        print(f"error: missing key {e}")
+        return 1
+    except (CatalogError, rec.RecipeError, blender_run.BlenderMissing, FileNotFoundError, OSError, ValueError) as e:
         print(f"error: {e}")
         return 1
 
@@ -114,7 +132,10 @@ def cmd_check(args, profile) -> int:
     specs = registry.load(profile.parts)
     bad = 0
     for path in args.recipes:
-        errors = rec.check(rec.load(path), specs)
+        try:
+            errors = rec.check(rec.load(path), specs)
+        except (rec.RecipeError, FileNotFoundError, OSError) as e:
+            errors = [str(e)]
         print(f"{'ok  ' if not errors else 'FAIL'} {path}")
         for e in errors:
             print(f"  {e}")
@@ -124,6 +145,8 @@ def cmd_check(args, profile) -> int:
 
 def cmd_parts(args, profile) -> int:
     specs = registry.load(profile.parts)
+    if args.name and args.name not in specs:
+        raise ValueError(f"unknown part {args.name!r}; known: {sorted(specs)}")
     chosen = [specs[args.name]] if args.name else [specs[k] for k in sorted(specs)]
     if args.json:
         print(json.dumps([s.describe() for s in chosen], indent=1))
@@ -170,32 +193,51 @@ def _round_n(cat: Catalog, name: str, n: int | None) -> int:
     return n if n is not None else nums[-1]
 
 
+def cmd_brief(args, profile) -> int:
+    data = rounds.brief(Catalog(profile.catalog), profile, args.collection, args.round)
+    print(json.dumps(data, indent=1) if args.json else rounds.brief_text(data))
+    return 0
+
+
 def cmd_round(args, profile) -> int:
     cat = Catalog(profile.catalog)
     if args.action == "new":
+        col = cat.collection(args.collection)
         recipes = []
         specs = registry.load(profile.parts)
+        bad = 0
         for path in args.recipes:
-            r = rec.load(path)
-            lineage = r.get("lineage")
-            errors = rec.check(r, specs)
+            try:
+                r = rec.load(path)
+                errors = rec.check(r, specs)
+                if r.get("family") and r["family"] != col["family"]:
+                    errors.append(f"family is {r['family']!r}, expected {col['family']!r} for collection {args.collection!r}")
+            except (rec.RecipeError, FileNotFoundError, OSError) as e:
+                errors = [str(e)]
+                r = None
             if errors:
                 print(f"FAIL {path}")
                 for e in errors:
                     print(f"  {e}")
-                return 1
-            r["lineage"] = lineage or {}
+                bad += 1
+                continue
+            r["lineage"] = r.get("lineage") or {}
             recipes.append(r)
+        if bad:
+            return 1
         data = cat.new_round(args.collection, args.brief, recipes)
         print(f"{args.collection} round {data['n']}: {', '.join(data['variants'])}")
         if args.no_build:
             return 0
-        return _build(cat, profile, args.collection, data["n"], None)
+        return _build(cat, profile, args.collection, data["n"], None, render=not args.no_render)
     if args.action == "build":
-        return _build(cat, profile, args.collection, _round_n(cat, args.collection, args.round), args.only)
+        return _build(cat, profile, args.collection, _round_n(cat, args.collection, args.round), args.only,
+                      render=not args.no_render)
     if args.action == "fix":
-        rounds.replace_recipe(cat, args.collection, args.variant, rec.load(args.recipe))
-        return _build(cat, profile, args.collection, parse_round(args.variant), [args.variant])
+        specs = registry.load(profile.parts)
+        rounds.replace_recipe(cat, args.collection, args.variant, rec.load(args.recipe), specs=specs)
+        return _build(cat, profile, args.collection, parse_round(args.variant), [args.variant],
+                      render=not args.no_render)
     if args.action == "drop":
         data = cat.drop(args.collection, args.variant)
         print(f"dropped {args.variant}; round {data['n']}: {', '.join(data['variants'])}")
@@ -209,16 +251,39 @@ def cmd_round(args, profile) -> int:
     return 0
 
 
-def _build(cat: Catalog, profile, name: str, n: int, only) -> int:
-    reports = rounds.build_round(cat, profile, name, n, only)
+def _build(cat: Catalog, profile, name: str, n: int, only, render: bool = True) -> int:
+    reports = rounds.build_round(cat, profile, name, n, only, render=render)
     for r in reports:
         st = r.get("stats") or {}
         failed = [x["rule"] for x in r.get("rules", []) if not x["ok"]]
         print(f"  {'PASS' if r['ok'] else 'FAIL'} {r['id']}: {st.get('tris', '?')} tris"
               + (f"; failed {', '.join(failed)}" if failed else "")
               + ("".join(f"; {e[:200]}" for e in r.get("errors", []))))
+    round_sheet = cat.round_dir(name, n) / "round_sheet.png"
+    if round_sheet.is_file():
+        print(f"  round sheet: {round_sheet}")
     print(f"  sheets: {cat.round_dir(name, n) / '<id>' / 'sheet.png'}  (read every one before submitting)")
     return 0 if all(r["ok"] for r in reports) else 1
+
+
+def cmd_export(args, profile) -> int:
+    cat = Catalog(profile.catalog)
+    col = cat.collection(args.collection)
+    fam = profile.family(col["family"])
+    if args.out:
+        out_dir = Path(args.out)
+    elif fam.get("export_dir"):
+        out_dir = (profile.root / fam["export_dir"] / args.collection).resolve()
+    else:
+        out_dir = (profile.catalog / args.collection / "export").resolve()
+    manifest = cat.export(args.collection, out_dir, close=args.close)
+    vids = ", ".join(v["id"] for v in manifest["variants"])
+    print(f"exported {len(manifest['variants'])} variant(s) from {args.collection}: {vids}")
+    print(f"  out: {out_dir}")
+    print(f"  manifest: {out_dir / 'manifest.json'}")
+    if args.close:
+        print("  status: done")
+    return 0
 
 
 def cmd_status(args, profile) -> int:

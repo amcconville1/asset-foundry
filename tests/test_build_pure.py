@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from foundry import geom, parts, recipe as rec, rules, sheet, stats
+from foundry import geom, parts, profile as prof, recipe as rec, rules, sheet, stats
 from foundry.vec import Frame
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "weapon" / "greatsword.json"
@@ -191,3 +191,126 @@ def test_silhouette_scale_halves_with_twice_the_distance():
     a = sheet.silhouette_scale(3.0, 512, 8, 70, 1080)
     b = sheet.silhouette_scale(3.0, 512, 16, 70, 1080)
     assert a == pytest.approx(2 * b)
+
+
+# --- recipe validation & unsorted outlines --------------------------------
+
+def test_bools_and_bad_arities_are_rejected():
+    r = {"family": "x", "name": "t", "parts": [{"id": "b", "part": "block", "size": [True, 0.2, 0.2]}]}
+    assert any("3 numbers" in e for e in rec.check(r))
+    r["parts"][0]["size"] = [0.2, 0.2]
+    assert any("3 numbers" in e for e in rec.check(r))
+    r2 = sword()
+    r2["parts"][0]["outline"] = [[0, 1, 2], [1, 0, 0]]
+    assert any("2-number points" in e for e in rec.check(r2))
+    r2["parts"][0]["outline"] = [[False, 1], [1, 0]]
+    assert any("2-number points" in e for e in rec.check(r2))
+    r3 = {"family": "prop", "name": "p", "parts": [{"id": "s", "part": "loft", "sections": [[0, 1], [1, 1]]}]}
+    assert any("3-number points" in e for e in rec.check(r3))
+
+
+def test_placement_keys_are_validated():
+    r = {"family": "x", "name": "t", "parts": [
+        {"id": "b", "part": "block", "offset": [1, 2], "turn": True, "mirror": "yes", "region": "  "}
+    ]}
+    errs = rec.check(r)
+    assert any("'b'.offset" in e for e in errs)
+    assert any("'b'.turn" in e for e in errs)
+    assert any("'b'.mirror" in e for e in errs)
+    assert any("'b'.region" in e for e in errs)
+
+
+def test_unsorted_blade_outline_and_curve_at_match_sorted():
+    pts = [[0.0, 1.0], [0.8, 0.9], [1.0, 0.0]]
+    rev = list(reversed(pts))
+    assert geom.curve_at(rev, 0.4) == pytest.approx(geom.curve_at(pts, 0.4))
+    a, b = sword(), sword()
+    a["parts"][0]["outline"] = pts
+    b["parts"][0]["outline"] = rev
+    assert built(a)["mesh_hash"] == built(b)["mesh_hash"]
+
+
+# --- profile loading, validation & [style] --------------------------------
+
+def test_profile_resolves_parts_path_and_style_relative_to_base(tmp_path):
+    proj = tmp_path / "proj"
+    cfg_dir = proj / "config"
+    (proj / "custom_parts").mkdir(parents=True)
+    (proj / "docs").mkdir(parents=True)
+    bible = proj / "docs" / "bible.md"
+    bible.write_text("# Style\nBold silhouettes.\n", encoding="utf-8")
+    cfg = cfg_dir / "profile.toml"
+    cfg_dir.mkdir(parents=True)
+    cfg.write_text(
+        '[foundry]\nroot = ".."\nparts_path = "custom_parts"\n'
+        '[style]\nbible = ["docs/bible.md"]\nrules = ["Read at 30 m."]\n'
+        '[family.weapon]\ntri_budget = 400\nguidance = "Heavy blades."\nexport_dir = "assets/weapons"\n',
+        encoding="utf-8",
+    )
+    import sys
+    before = list(sys.path)
+    try:
+        p = prof.load(cfg)
+        assert p.root == proj.resolve()
+        assert str((proj / "custom_parts").resolve()) in sys.path
+        assert p.style["bible"] == [bible.resolve()]
+        assert p.style["rules"] == ["Read at 30 m."]
+        fam = p.family("weapon")
+        assert fam["guidance"] == "Heavy blades." and fam["export_dir"] == "assets/weapons"
+    finally:
+        sys.path[:] = before
+
+
+def test_profile_rejects_unknown_top_and_family_keys(tmp_path):
+    bad_top = tmp_path / "top.toml"
+    bad_top.write_text("[foundry]\nroot = '.'\n[bogus]\nx = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown key"):
+        prof.load(bad_top)
+
+    bad_fam = tmp_path / "fam.toml"
+    bad_fam.write_text("[family.weapon]\ntri_budgets = 500\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="tri_budgets"):
+        prof.load(bad_fam)
+
+    bad_style = tmp_path / "style.toml"
+    bad_style.write_text("[style]\nnote = 'x'\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown key"):
+        prof.load(bad_style)
+
+
+def test_example_profile_loads_cleanly():
+    p = prof.load(Path(__file__).parent.parent / "examples" / "profile.toml")
+    assert "weapon" in p.families and "prop" in p.families
+
+
+# --- round contact sheet --------------------------------------------------
+
+def test_compose_round_creates_sheet_and_skips_when_pillow_missing(tmp_path, monkeypatch):
+    from PIL import Image
+
+    rdir = tmp_path / "round-1"
+    for vid, ok, tris in (("r1-A", True, 120), ("r1-B", False, 650)):
+        vdir = rdir / vid
+        (vdir / "renders").mkdir(parents=True)
+        (vdir / "report.json").write_text(json.dumps({"ok": ok, "stats": {"tris": tris}}), encoding="utf-8")
+        Image.new("RGB", (64, 64), (100, 120, 140)).save(vdir / "renders" / "three_quarter.png")
+        Image.new("RGB", (64, 64), (255, 255, 255)).save(vdir / "renders" / "silhouette.png")
+    out = sheet.compose_round(rdir, ["r1-A", "r1-B"])
+    assert out is not None and out.is_file()
+    with Image.open(out) as im:
+        assert im.width > 0 and im.height > 0
+
+    # No renders -> returns None cleanly
+    empty = tmp_path / "round-2"
+    (empty / "r2-A").mkdir(parents=True)
+    assert sheet.compose_round(empty, ["r2-A"]) is None
+
+    # Pillow unavailable -> returns None gracefully
+    import builtins
+    real_import = builtins.__import__
+    def no_pil(name, *args, **kwargs):
+        if name == "PIL" or name.startswith("PIL."):
+            raise ImportError("no PIL")
+        return real_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", no_pil)
+    assert sheet.compose_round(rdir, ["r1-A"]) is None

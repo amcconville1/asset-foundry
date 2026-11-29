@@ -7,6 +7,7 @@ Errors say what was wrong and what is allowed; nothing unknown is ignored.
 from __future__ import annotations
 
 import json
+import math
 import random
 import zlib
 from dataclasses import dataclass, field
@@ -128,6 +129,7 @@ def _check_part(i: int, entry: Any, specs: dict, seen: set[str], anchors_by_id: 
             problem = _check_value(param, entry[key])
             if problem:
                 errors.append(f"{where}.{key}: {problem}")
+    errors.extend(_check_placement(where, entry))
     if i == 0 and "at" in entry:
         errors.append(f"{where}: the first part is the root and has no 'at'")
     if i > 0:
@@ -136,6 +138,27 @@ def _check_part(i: int, entry: Any, specs: dict, seen: set[str], anchors_by_id: 
         else:
             errors.extend(_check_ref(where, entry["at"], anchors_by_id))
     anchors_by_id[pid] = set(spec.anchors)
+    return errors
+
+
+def _is_num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _check_placement(where: str, entry: dict) -> list[str]:
+    errors = []
+    if "offset" in entry:
+        v = entry["offset"]
+        if not (isinstance(v, list) and len(v) == 3 and all(_is_num(x) for x in v)):
+            errors.append(f"{where}.offset: expected [x, y, z] (3 numbers), got {v!r}")
+    if "turn" in entry and not _is_num(entry["turn"]):
+        errors.append(f"{where}.turn: expected degrees (a number), got {entry['turn']!r}")
+    if "mirror" in entry and not isinstance(entry["mirror"], bool):
+        errors.append(f"{where}.mirror: expected true or false, got {entry['mirror']!r}")
+    if "region" in entry:
+        v = entry["region"]
+        if not (isinstance(v, str) and v.strip()):
+            errors.append(f"{where}.region: expected a non-empty region name, got {v!r}")
     return errors
 
 
@@ -153,7 +176,7 @@ def _check_ref(where: str, ref: Any, anchors_by_id: dict[str, set[str]]) -> list
 def _check_value(param: registry.Param, value: Any) -> str | None:
     kind = param.kind
     if kind in ("float", "int"):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if not _is_num(value):
             return f"expected a number, got {value!r}"
         if kind == "int" and not float(value).is_integer():
             return f"expected a whole number, got {value!r}"
@@ -165,13 +188,16 @@ def _check_value(param: registry.Param, value: Any) -> str | None:
         if not isinstance(value, str):
             return f"expected text, got {value!r}"
     elif kind == "vec":
-        if not (isinstance(value, list) and all(isinstance(v, (int, float)) for v in value)):
-            return f"expected a list of numbers, got {value!r}"
+        if not (isinstance(value, list) and len(value) == 3 and all(_is_num(v) for v in value)):
+            return f"expected [x, y, z] (3 numbers), got {value!r}"
         if param.min is not None and any(v < param.min for v in value):
             return f"every value must be at least {param.min}"
+        if param.max is not None and any(v > param.max for v in value):
+            return f"every value must be at most {param.max}"
     elif kind == "points":
-        if not (isinstance(value, list) and value and all(isinstance(r, list) and all(isinstance(v, (int, float)) for v in r) for r in value)):
-            return f"expected a list of number lists, e.g. {param.default!r}"
+        arity = len(param.default[0]) if isinstance(param.default, list) and param.default and isinstance(param.default[0], list) else 2
+        if not (isinstance(value, list) and value and all(isinstance(r, list) and len(r) == arity and all(_is_num(v) for v in r) for r in value)):
+            return f"expected a list of {arity}-number points, e.g. {param.default!r}"
     return None
 
 

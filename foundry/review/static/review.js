@@ -8,6 +8,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   config: null, collections: [], col: null, roundN: null, idx: 0,
   mode: "3d", markMode: null, compare: new Set(), undo: [], reviewer: "",
+  turntable: false, wireframe: false,
 };
 
 // ---- storage (a per-viewer convenience only; the catalog holds everything that matters)
@@ -42,10 +43,10 @@ async function init() {
   const [hashCol, hashRound, hashMode] = decodeURIComponent(location.hash.slice(1)).split("/");
   if (["3d", "sheet", "compare"].includes(hashMode)) state.mode = hashMode;
   const first = state.collections.find((c) => c.name === hashCol) || state.collections.find((c) => c.waiting) || state.collections[0];
+  wire();
   if (!first) { $("view").innerHTML = `<div class="empty">No collections in the catalog yet.</div>`; return; }
   sel.value = first.name;
   await load(first.name, hashRound ? Number(hashRound) : null);
-  wire();
 }
 
 async function load(name, roundN = null, keepIdx = false) {
@@ -103,7 +104,7 @@ function renderSide() {
   const lin = v.lineage || {};
   $("side").innerHTML = `
     <div><h2>${v.id}</h2><div class="muted">${escapeHtml(lin.brief || "")}</div></div>
-    ${lin.parents?.length ? `<div><h3>Made from</h3>${lin.parents.join(", ")}${lin.answers?.length ? `<div class="muted">answers: ${lin.answers.map(escapeHtml).join("; ")}</div>` : ""}</div>` : ""}
+    ${lin.parents?.length ? `<div><h3>Made from</h3>${lin.parents.map(escapeHtml).join(", ")}${lin.answers?.length ? `<div class="muted">answers: ${lin.answers.map(escapeHtml).join("; ")}</div>` : ""}</div>` : ""}
     <div><h3>Verdict</h3><div class="verdicts">
       <button class="like ${my.verdict === "like" ? "on" : ""}" data-v="like">Like <kbd>L</kbd></button>
       <button class="cut ${my.verdict === "cut" ? "on" : ""}" data-v="cut">Cut <kbd>X</kbd></button>
@@ -177,10 +178,23 @@ async function verdict(v) {
   render(state.mode === "compare");
 }
 
-async function saveVerdict(x, v, comment) {
-  const marks = mine(x).marks || [];
-  x.verdicts[state.reviewer] = await api("/api/verdict", { collection: state.col.name, variant: x.id, by: state.reviewer, verdict: v, comment, marks });
-  flash("Saved");
+let saving = Promise.resolve();
+function saveVerdict(x, v, comment) {
+  // Serialized through one promise queue so verdict, comment and mark edits never overwrite each other.
+  x.verdicts[state.reviewer] = { ...mine(x), verdict: v, comment };
+  saving = saving.then(async () => {
+    const my = mine(x);
+    const out = await api("/api/verdict", {
+      collection: state.col.name, variant: x.id, by: state.reviewer,
+      verdict: my.verdict ?? null, comment: my.comment ?? "", marks: my.marks || [],
+    });
+    const notes = new Map((mine(x).marks || []).map((m) => [m.n, m.note]));  // typed while saving
+    out.marks = (out.marks || []).map((m) => ({ ...m, note: notes.get(m.n) ?? m.note }));
+    x.verdicts[state.reviewer] = out;
+    if (x === current()) viewer.setMarks(out.marks);
+    flash("Saved");
+  }).catch((e) => flash("Not saved: " + e.message));
+  return saving;
 }
 
 async function undo() {
@@ -221,11 +235,65 @@ function flash(text) {
   if (el) { el.textContent = text; setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 1500); }
 }
 
+function toggleTurntable() {
+  state.turntable = !state.turntable;
+  if (state.turntable && state.mode !== "3d") { state.mode = "3d"; renderView(); }
+  viewer.setTurntable(state.turntable);
+  $("btnturn").classList.toggle("on", state.turntable);
+}
+
+function toggleWireframe() {
+  state.wireframe = !state.wireframe;
+  if (state.wireframe && state.mode !== "3d") { state.mode = "3d"; renderView(); }
+  viewer.setWireframe(state.wireframe);
+  $("btnwire").classList.toggle("on", state.wireframe);
+}
+
+let refreshing = false;
+async function refreshOnFocus() {
+  if (refreshing || document.activeElement?.matches("textarea, input")) return;
+  refreshing = true;
+  try {
+    state.collections = await api("/api/collections");
+    const sel = $("collection");
+    sel.innerHTML = state.collections.map((c) =>
+      `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}${c.waiting ? " (" + c.waiting + " waiting)" : ""}</option>`).join("");
+    if (!state.col) {
+      const first = state.collections.find((c) => c.waiting) || state.collections[0];
+      if (first) { sel.value = first.name; await load(first.name); }
+      return;
+    }
+    sel.value = state.col.name;
+    const prev = current();
+    const prevKey = prev ? `${prev.id}:${prev.stats?.mesh_hash || ""}` : "";
+    const fresh = await api("/api/collection/" + encodeURIComponent(state.col.name));
+    state.col = fresh;
+    const rs = fresh.rounds;
+    if (!rs.some((r) => r.n === state.roundN)) {
+      const ready = rs.filter((r) => r.status === "ready");
+      state.roundN = ready.length ? ready[ready.length - 1].n : rs.length ? rs[rs.length - 1].n : null;
+      state.idx = 0;
+    } else {
+      state.idx = Math.min(state.idx, Math.max(0, variants().length - 1));
+    }
+    const next = current();
+    const nextKey = next ? `${next.id}:${next.stats?.mesh_hash || ""}` : "";
+    render(nextKey !== prevKey);
+  } catch (e) {
+    // ignore transient focus refresh errors
+  } finally {
+    refreshing = false;
+  }
+}
+
 function wire() {
   $("tab3d").onclick = () => { state.mode = "3d"; renderView(); };
   $("tabsheet").onclick = () => { state.mode = "sheet"; renderView(); };
   $("tabcompare").onclick = () => { state.mode = "compare"; renderView(); };
+  $("btnturn").onclick = toggleTurntable;
+  $("btnwire").onclick = toggleWireframe;
   $("reviewed").onclick = markReviewed;
+  window.addEventListener("focus", refreshOnFocus);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (e.target.matches("textarea, input, select")) e.target.blur();
@@ -243,6 +311,7 @@ function wire() {
       c: () => $("comment")?.focus(), z: () => undo(),
       s: () => { state.mode = state.mode === "3d" ? "sheet" : "3d"; renderView(); },
       v: () => { state.mode = state.mode === "compare" ? "3d" : "compare"; renderView(); },
+      t: toggleTurntable, w: toggleWireframe,
       " ": () => current() && toggleCompare(current().id),
       p: () => setMarkMode("pin"), d: () => setMarkMode("drag"), a: () => setMarkMode("area"),
     };
@@ -275,22 +344,10 @@ async function addMark(m) {
   document.querySelector(`textarea[data-mark="${m.n}"]`)?.focus();
 }
 
-let saving = Promise.resolve();
 function saveMarks(x, marks) {
-  // One save at a time, each sending the latest list, so quick edits can't overwrite each other.
   setLocalMarks(x, marks);
-  saving = saving.then(async () => {
-    const my = mine(x);
-    const sent = my.marks || [];
-    const out = await api("/api/verdict", { collection: state.col.name, variant: x.id, by: state.reviewer,
-      verdict: my.verdict ?? null, comment: $("comment")?.value ?? my.comment ?? "", marks: sent });
-    const notes = new Map((mine(x).marks || []).map((m) => [m.n, m.note]));  // typed while saving
-    out.marks = (out.marks || []).map((m) => ({ ...m, note: notes.get(m.n) ?? m.note }));
-    x.verdicts[state.reviewer] = out;
-    if (x === current()) viewer.setMarks(out.marks);
-    flash("Saved");
-  }).catch((e) => flash("Not saved: " + e.message));
-  return saving;
+  const my = mine(x);
+  return saveVerdict(x, my.verdict ?? null, (x === current() ? $("comment")?.value : undefined) ?? my.comment ?? "");
 }
 
 function setLocalMarks(x, marks) {
@@ -330,9 +387,19 @@ function wireMarks(x) {
 const viewer = (() => {
   let renderer, scene, camera, controls, model = null, host = null, loading = 0, mode = null;
   let overlay, svg, markGroup, labels = [], meshes = [], drag = null, lasso = null;
+  let turntable = false, wireframe = false;
   const loader = new GLTFLoader();
   const ray = new THREE.Raycaster();
   let onMark = () => {};
+
+  function disposeTree(obj) {
+    if (!obj) return;
+    obj.traverse((o) => {
+      o.geometry?.dispose?.();
+      if (Array.isArray(o.material)) o.material.forEach((m) => m?.dispose?.());
+      else o.material?.dispose?.();
+    });
+  }
 
   function setup() {
     renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -348,6 +415,8 @@ const viewer = (() => {
     camera = new THREE.PerspectiveCamera(35, 1, 0.01, 200);
     controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.autoRotateSpeed = 2.0;
+    controls.autoRotate = turntable;
     overlay = document.createElement("div");
     overlay.className = "overlay";
     overlay.innerHTML = `<svg class="lasso"></svg>`;
@@ -417,7 +486,7 @@ const viewer = (() => {
       const to = ray.ray.intersectPlane(drag.plane, new THREE.Vector3());
       if (!to) return;
       drag.to = to;
-      if (drag.helper) markGroup.remove(drag.helper);
+      if (drag.helper) { markGroup.remove(drag.helper); disposeTree(drag.helper); }
       drag.helper = arrow(drag.from, to, 0xffd166);
       markGroup.add(drag.helper);
     } else if (lasso) {
@@ -429,7 +498,7 @@ const viewer = (() => {
     if (drag) {
       const d = drag;
       drag = null;
-      if (d.helper) markGroup.remove(d.helper);
+      if (d.helper) { markGroup.remove(d.helper); disposeTree(d.helper); }
       if (d.to && d.to.distanceTo(d.from) > 0.005) onMark({ kind: "drag", part: d.part, from: arr(d.from), to: arr(d.to) });
     } else if (lasso) {
       const poly = lasso;
@@ -475,6 +544,7 @@ const viewer = (() => {
 
   function setMarks(marks) {
     if (!scene) return;
+    markGroup.children.forEach(disposeTree);
     markGroup.clear();
     labels.forEach((l) => l.el.remove());
     labels = [];
@@ -526,15 +596,18 @@ const viewer = (() => {
     resize();
     const ticket = ++loading;
     loader.load(url, (gltf) => {
-      if (ticket !== loading) return;  // a newer variant was picked meanwhile
-      if (model) scene.remove(model);
+      if (ticket !== loading) { disposeTree(gltf.scene); return; }  // a newer variant was picked meanwhile
+      if (model) { scene.remove(model); disposeTree(model); }
       model = gltf.scene;
       meshes = [];
       model.traverse((o) => {
         if (o.isMesh) {
-          const name = o.material?.name || "";
+          const oldMat = o.material;
+          const name = oldMat?.name || "";
           const t = tints[name] || [0.6, 0.6, 0.6];
-          o.material = new THREE.MeshStandardMaterial({ color: new THREE.Color(...t), flatShading: true, roughness: 0.7, name });
+          o.material = new THREE.MeshStandardMaterial({ color: new THREE.Color(...t), flatShading: true, roughness: 0.7, wireframe, name });
+          if (Array.isArray(oldMat)) oldMat.forEach((m) => m?.dispose?.());
+          else oldMat?.dispose?.();
           meshes.push(o);
         }
       });
@@ -560,8 +633,16 @@ const viewer = (() => {
     controls.enabled = !m;
     renderer.domElement.style.cursor = m ? "crosshair" : "";
   }
+  function setTurntable(on) {
+    turntable = on;
+    if (controls) controls.autoRotate = on;
+  }
+  function setWireframe(on) {
+    wireframe = on;
+    for (const m of meshes) m.material.wireframe = on;
+  }
   function detach() { host = null; }
-  return { show, detach, setMode, setMarks };
+  return { show, detach, setMode, setMarks, setTurntable, setWireframe };
 })();
 
 init().catch((e) => { $("view").innerHTML = `<div class="empty">Could not load: ${escapeHtml(e.message)}</div>`; });

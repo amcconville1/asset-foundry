@@ -7,10 +7,10 @@ import urllib.request
 
 import pytest
 
-from foundry import rounds
+from foundry import cli, rounds
 from foundry.catalog import Catalog, CatalogError, letters, read, write
 from foundry.profile import Profile
-from foundry.review.server import serve
+from foundry.review.server import DEFAULT_PORT, serve
 
 
 def recipe(name, brief="", parents=()):
@@ -239,3 +239,179 @@ def test_verdicts_store_resolved_marks_and_feedback_reads_them(cat):
     cat.mark_reviewed("swords", 1)
     text = rounds.feedback_text(rounds.feedback(cat, "swords"))
     assert "arrow +0.200 m along to_tip (changes length)" in text and '"longer, to here"' in text
+
+
+# --- new bug fixes & features (rounds, brief, export, cli, port) -------------
+
+def test_round_note_rejects_empty_reviewer(cat, server):
+    with pytest.raises(CatalogError, match="reviewer"):
+        cat.set_round_note("swords", 1, "   ", "note")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        post(server + "/api/round-note", {"collection": "swords", "round": 1, "by": "  ", "note": "x"})
+    assert e.value.code == 400
+
+
+def test_default_review_port_is_8766():
+    assert DEFAULT_PORT == 8766
+
+
+def test_cli_catches_errors_cleanly_without_tracebacks(tmp_path, capsys):
+    assert cli.main(["check", str(tmp_path / "missing.json")]) == 1
+    assert "FAIL" in capsys.readouterr().out
+
+    assert cli.main(["build", str(tmp_path / "missing.json"), "--no-render"]) == 1
+    assert "error:" in capsys.readouterr().out
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not json", encoding="utf-8")
+    assert cli.main(["build", str(bad_json), "--no-render"]) == 1
+    assert "error:" in capsys.readouterr().out
+
+    bad_prof = tmp_path / "bad.toml"
+    bad_prof.write_text("[unknown]\nx = 1\n", encoding="utf-8")
+    assert cli.main(["--profile", str(bad_prof), "status"]) == 1
+    assert "error:" in capsys.readouterr().out
+
+    assert cli.main(["parts", "nonexistent_part"]) == 1
+    assert "error:" in capsys.readouterr().out
+
+
+def test_round_new_checks_family_and_reports_all_bad_recipes_in_batch(tmp_path, capsys):
+    prof_path = tmp_path / "profile.toml"
+    prof_path.write_text('[foundry]\nroot = "."\ncatalog = "cat"\n[family.weapon]\ntri_budget = 500\n', encoding="utf-8")
+    assert cli.main(["--profile", str(prof_path), "new", "swords", "--family", "weapon", "--ask", "swords"]) == 0
+    capsys.readouterr()
+
+    wrong_fam = tmp_path / "a.json"
+    wrong_fam.write_text(json.dumps({"family": "prop", "name": "a", "parts": [{"id": "b", "part": "block"}]}), encoding="utf-8")
+    bad_part = tmp_path / "b.json"
+    bad_part.write_text(json.dumps({"family": "weapon", "name": "b", "parts": [{"id": "x", "part": "nope"}]}), encoding="utf-8")
+
+    rc = cli.main(["--profile", str(prof_path), "round", "new", "swords", str(wrong_fam), str(bad_part), "--brief", "try", "--no-build"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "a.json" in out and "expected 'weapon'" in out
+    assert "b.json" in out and "unknown part 'nope'" in out
+
+
+def test_round_fix_validates_before_writing_and_bad_only_fails(tmp_path, capsys):
+    prof_path = tmp_path / "profile.toml"
+    prof_path.write_text('[foundry]\nroot = "."\ncatalog = "cat"\n[family.weapon]\ntri_budget = 500\n', encoding="utf-8")
+    assert cli.main(["--profile", str(prof_path), "new", "swords", "--family", "weapon", "--ask", "swords"]) == 0
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"family": "weapon", "name": "g", "parts": [{"id": "b", "part": "block"}]}), encoding="utf-8")
+    assert cli.main(["--profile", str(prof_path), "round", "new", "swords", str(good), "--brief", "r1", "--no-render"]) == 0
+    capsys.readouterr()
+
+    # round fix with bad recipe must fail and keep existing recipe.json intact
+    cat = Catalog(tmp_path / "cat")
+    before = read(cat.variant_dir("swords", "r1-A") / "recipe.json")
+    bad_fix = tmp_path / "bad_fix.json"
+    bad_fix.write_text(json.dumps({"family": "prop", "name": "bad", "parts": [{"id": "b", "part": "block"}]}), encoding="utf-8")
+    assert cli.main(["--profile", str(prof_path), "round", "fix", "swords", "r1-A", str(bad_fix), "--no-render"]) == 1
+    assert read(cat.variant_dir("swords", "r1-A") / "recipe.json") == before
+
+    # round build --only <bad_id> must return 1 with a clear error
+    capsys.readouterr()
+    assert cli.main(["--profile", str(prof_path), "round", "build", "swords", "--only", "r1-Z", "--no-render"]) == 1
+    assert "unknown variant" in capsys.readouterr().out
+
+
+def test_brief_includes_style_bible_parts_and_round_feedback_with_parents(tmp_path, capsys):
+    bible = tmp_path / "art-bible.md"
+    bible.write_text("# Visual Rules\nAlways keep strong silhouettes.\n", encoding="utf-8")
+    prof_path = tmp_path / "profile.toml"
+    prof_path.write_text(
+        '[foundry]\nroot = "."\ncatalog = "cat"\n'
+        '[style]\nbible = ["art-bible.md", "missing.md"]\nrules = ["Bold primary forms."]\n'
+        '[family.weapon]\ntri_budget = 500\nsockets = ["grip"]\nguidance = "Heavy blades."\nround_first = 6\nround_next = 3\n',
+        encoding="utf-8",
+    )
+    assert cli.main(["--profile", str(prof_path), "new", "swords", "--family", "weapon", "--ask", "heavy swords"]) == 0
+    capsys.readouterr()
+
+    # Round 0 brief (no rounds yet)
+    assert cli.main(["--profile", str(prof_path), "brief", "swords"]) == 0
+    txt = capsys.readouterr().out
+    assert "Bold primary forms." in txt
+    assert "Always keep strong silhouettes." in txt
+    assert "MISSING" in txt
+    assert "Heavy blades." in txt
+    assert "blade (" in txt and "round 1 (target: 6 variants)" in txt
+    assert "foundry round new swords" in txt
+
+    # Add a reviewed round with a liked variant + mark + cut variant
+    cat = Catalog(tmp_path / "cat")
+    cat.new_round("swords", "r1", [SWORD, recipe("cut_one")])
+    for vid in ("r1-A", "r1-B"):
+        fake_build(cat, "swords", vid)
+    write(cat.variant_dir("swords", "r1-A") / "parts.json", sword_parts())
+    tip = next(p for p in sword_parts()["parts"] if p["id"] == "blade")["anchors"]["tip"]["origin"]
+    cat.submit("swords", 1)
+    cat.set_verdict("swords", "r1-A", "ana", "like", "great mass", [
+        {"kind": "drag", "n": 1, "part": "blade", "from": gl(tip), "to": gl([tip[0], tip[1], tip[2] + 0.15]), "note": "stretch"}
+    ])
+    cat.set_verdict("swords", "r1-B", "ana", "cut", "too plain")
+    cat.mark_reviewed("swords", 1)
+
+    assert cli.main(["--profile", str(prof_path), "brief", "swords", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["next_round"] == 2 and data["target_variants"] == 3
+    assert "r1-A" in data["parent_recipes"] and "r1-B" not in data["parent_recipes"]
+    assert data["parent_recipes"]["r1-A"]["name"] == "greatsword"
+
+    assert cli.main(["--profile", str(prof_path), "brief", "swords"]) == 0
+    txt2 = capsys.readouterr().out
+    assert "arrow +0.150 m along to_tip" in txt2 and '"stretch"' in txt2
+    assert "## Parent recipes" in txt2 and '"greatsword"' in txt2
+
+
+def test_export_copies_use_variants_writes_manifest_and_closes(tmp_path, capsys):
+    prof_path = tmp_path / "profile.toml"
+    prof_path.write_text(
+        '[foundry]\nroot = "."\ncatalog = "cat"\n'
+        '[family.weapon]\ntri_budget = 500\nexport_dir = "exported"\n',
+        encoding="utf-8",
+    )
+    cat = Catalog(tmp_path / "cat")
+    cat.create("swords", "weapon", "heavy swords")
+    cat.new_round("swords", "r1", [recipe("a", "wide", ["r0-A"]), recipe("b", "thin")])
+    for vid in ("r1-A", "r1-B"):
+        vdir = cat.variant_dir("swords", vid)
+        write(vdir / "report.json", {"ok": True, "mesh_hash": f"hash-{vid}", "stats": {"tris": 200, "size": [0.5, 0.1, 2.0]}})
+        write(vdir / "parts.json", {"mesh_hash": f"hash-{vid}", "parts": []})
+        (vdir / "sheet.png").write_bytes(b"\x89PNG")
+        (vdir / "model.glb").write_bytes(b"glTF-binary")
+    cat.submit("swords", 1)
+
+    # No 'use' variants yet -> refuses
+    assert cli.main(["--profile", str(prof_path), "export", "swords"]) == 1
+    assert "no variants marked 'use'" in capsys.readouterr().out
+
+    cat.set_verdict("swords", "r1-A", "ana", "use", "ship it")
+    cat.set_verdict("swords", "r1-B", "ana", "cut", "nope")
+    cat.mark_reviewed("swords", 1)
+
+    assert cli.main(["--profile", str(prof_path), "export", "swords", "--close"]) == 0
+    out_txt = capsys.readouterr().out
+    assert "exported 1 variant(s)" in out_txt and "status: done" in out_txt
+
+    dest = tmp_path / "exported" / "swords"
+    manifest = read(dest / "manifest.json")
+    assert manifest["collection"] == "swords" and len(manifest["variants"]) == 1
+    v0 = manifest["variants"][0]
+    assert v0["id"] == "r1-A" and v0["mesh_hash"] == "hash-r1-A" and v0["lineage"]["parents"] == ["r0-A"]
+    for fname in ("model.glb", "recipe.json", "parts.json", "report.json"):
+        assert (dest / "r1-A" / fname).is_file()
+    assert not (dest / "r1-B").exists()
+    assert cat.collection("swords")["status"] == "done"
+
+
+def test_review_ui_static_assets_have_toggles_disposal_and_escaping(server):
+    html = get(server + "/")[1].decode("utf-8")
+    js = get(server + "/static/review.js")[1].decode("utf-8")
+    assert 'id="btnturn"' in html and 'id="btnwire"' in html
+    assert "disposeTree" in js and "autoRotate" in js and "wireframe" in js
+    assert "lin.parents.map(escapeHtml)" in js
+    assert 'window.addEventListener("focus"' in js
+    assert js.count("let saving = Promise.resolve()") == 1

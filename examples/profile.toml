@@ -15,6 +15,14 @@ parallel = 4                 # Blender processes at once
 near = { distance = 3.0, fov = 60.0, screen_h = 1080 }
 far = { distance = 30.0, fov = 60.0, screen_h = 1080 }
 
+# Optional art direction folded into `foundry brief`.
+[style]
+# bible = ["docs/art-bible.md"]   # markdown/text docs read into every brief (relative to root)
+# rules = [
+#   "Bold primary silhouettes; skip fine surface noise that vanishes at 30 m.",
+#   "Use named regions only; keep silhouettes asymmetric or clearly stepped.",
+# ]
+
 [family.weapon]
 tri_budget = 500
 sockets = ["grip"]
@@ -23,6 +31,8 @@ size_max = 3.2
 extent = 3.0                 # metres the turnaround shows, the same for every variant
 round_first = 12             # variants in a first round
 round_next = 4               # variants in each later round
+# guidance = "Heavy proportions; wide blade reads cleanly in silhouette."
+# export_dir = "out/export/weapons"
 
 [family.prop]
 tri_budget = 800
@@ -30,6 +40,8 @@ tri_budget = 800
 round_first = 8
 round_next = 4
 region_tints = { glass = [0.55, 0.75, 0.8] }
+# guidance = "Grounded bases; readable silhouette from 15 m."
+# export_dir = "out/export/props"
 
 # Commands run on round events; {collection}, {round} and {catalog} are filled in.
 [hooks]

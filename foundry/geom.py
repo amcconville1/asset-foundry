@@ -149,13 +149,16 @@ def scaled(section: list[Point2], sx: float, sy: float) -> list[Point2]:
 
 
 def curve_at(points: list[list[float]], t: float) -> float:
-    """Piecewise-linear value at t from [[t, value], ...] sorted by t."""
-    if t <= points[0][0]:
-        return points[0][1]
-    for (t0, v0), (t1, v1) in zip(points, points[1:]):
+    """Piecewise-linear value at t from [[t, value], ...] (sorted by t)."""
+    if not points:
+        raise ValueError("curve_at needs at least one point")
+    pts = sorted(points, key=lambda p: p[0])
+    if t <= pts[0][0]:
+        return pts[0][1]
+    for (t0, v0), (t1, v1) in zip(pts, pts[1:]):
         if t <= t1:
             return vec.lerp(v0, v1, 0.0 if t1 == t0 else (t - t0) / (t1 - t0))
-    return points[-1][1]
+    return pts[-1][1]
 
 
 def box_uvs(mesh: Mesh) -> list[list[Point2]]:
