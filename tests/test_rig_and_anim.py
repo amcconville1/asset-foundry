@@ -33,6 +33,17 @@ def test_humanoid_proportions_rejects_invalid():
         rig.validate_proportions({"hip_height": 1.6, "shoulder_height": 1.4})
 
 
+def test_humanoid_features_validation():
+    feats = rig.validate_features({"shading": "faceted", "head_style": "hooded", "chest_scale": 1.15})
+    assert feats["shading"] == "faceted"
+    assert feats["head_style"] == "hooded"
+    assert feats["chest_scale"] == pytest.approx(1.15)
+    with pytest.raises(ValueError, match="unknown rig feature"):
+        rig.validate_features({"cape_magic": True})
+    with pytest.raises(ValueError, match="not in"):
+        rig.validate_features({"shading": "cel_neon"})
+
+
 def test_cycle_expansion_produces_seamless_loop():
     spec = {
         "name": "test_pack",

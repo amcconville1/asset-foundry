@@ -253,13 +253,19 @@ def _apply_spine_and_pelvis(rig: bpy.types.Object, bm: dict, key: dict) -> None:
         pb.matrix_basis = pb.matrix_basis @ turn.to_matrix().to_4x4()
         bpy.context.view_layer.update()
 
-    # Optional clavicle drop/shrug (positive drops shoulders, negative shrugs up)
+    # Optional clavicle drop/shrug and shoulder protraction/retraction (`shoulder_yaw_r` / `shoulder_yaw_l`)
     sh_drop = float(key.get("shoulder_drop", 0.0))
-    if abs(sh_drop) > 1e-4:
-        for s, sign in (("l", 1.0), ("r", -1.0)):
-            cl = rig.pose.bones.get(bm[f"clavicle_{s}"])
-            if cl:
-                cl.matrix_basis = cl.matrix_basis @ Euler((0.0, 0.0, math.radians(-sign * sh_drop))).to_matrix().to_4x4()
+    for s, sign in (("l", 1.0), ("r", -1.0)):
+        cl = rig.pose.bones.get(bm[f"clavicle_{s}"])
+        if not cl:
+            continue
+        sh_yaw = float(key.get(f"shoulder_yaw_{s}", 0.0))
+        if abs(sh_drop) > 1e-4 or abs(sh_yaw) > 1e-4:
+            cl.matrix_basis = cl.matrix_basis @ Euler((
+                math.radians(sh_yaw),
+                0.0,
+                math.radians(-sign * sh_drop),
+            )).to_matrix().to_4x4()
 
     # Head look (counter-rotates slightly or uses explicit yaw/pitch)
     head_pitch = float(key.get("head_pitch", -bend * 0.45))
@@ -340,13 +346,20 @@ def bake_ik_clip(rig: bpy.types.Object, bm: dict, rest_info: dict, clip: dict, f
             aim_r_w = char_to_world(aim_r_c).normalized() if aim_r_c is not None else None
             aim_l_w = char_to_world(aim_l_c).normalized() if aim_l_c is not None else None
 
-        # Reach check against live posed shoulder
-        for side, s, wrist_w in (("R", "r", hr_w), ("L", "l", hl_w)):
+        # Soft reach clamp against live posed shoulder (keeps wide shoulder-driven arcs cleanly extended without IK snap!)
+        soft_clamp = bool(clip.get("clamp_arm_reach", True))
+        clamped_w = {"R": hr_w, "L": hl_w}
+        for side, s in (("R", "r"), ("L", "l")):
             sh_now = rig.matrix_world @ rig.pose.bones[bm[f"upper_arm_{s}"]].head
             reach = rest_info["arms"][side]["reach"]
-            dist = (wrist_w - sh_now).length
-            if dist > reach + 0.03:
-                reach_warnings.append(f"f{f} {side}: {dist:.2f}m > reach {reach:.2f}m")
+            vec = clamped_w[side] - sh_now
+            dist = vec.length
+            if dist > reach * 0.985:
+                if soft_clamp and dist > 1e-5:
+                    clamped_w[side] = sh_now + vec.normalized() * (reach * 0.985)
+                if dist > reach + 0.08:
+                    reach_warnings.append(f"f{f} {side}: {dist:.2f}m > reach {reach:.2f}m")
+        hr_w, hl_w = clamped_w["R"], clamped_w["L"]
 
         _key_loc(targets["handR"], hr_w, f)
         _key_loc(targets["handL"], hl_w, f)

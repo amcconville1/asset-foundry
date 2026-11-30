@@ -1,4 +1,4 @@
-"""Procedural heroic humanoid skeleton & base body builder.
+"""Procedural heroic humanoid skeleton & sculpted base body builder.
 
 Convention (Blender world space, exported with glTF Y-up):
 - +Z is up, -Y is character forward, -X is character right, +X is character left.
@@ -32,6 +32,42 @@ DEFAULT_PROPORTIONS: dict[str, float] = {
     "torso_width": 0.35,
     "limb_thickness": 1.0,
     "a_pose_deg": 28.0,
+}
+
+DEFAULT_FEATURES: dict[str, object] = {
+    "shading": "smooth",           # smooth | faceted | soft_planar
+    "torso_garment": "shirt",      # bare_athletic | shirt | doublet | vest | smock | coat
+    "hem_style": "short",          # tucked | short | belted_skirt | split_coat | asym_sash
+    "collar_style": "crew",        # none | crew | v_neck | high_collar | scarf_wrap | hood_down | shoulder_cape | shoulder_wrap
+    "sleeve_style": "full",        # bare | short | rolled | full | fitted | layered_cuff
+    "boot_style": "ankle_boot",    # bare | low_shoe | ankle_boot | tall_boot | wrapped_puttee | heavy_cuffed
+    "head_style": "short_hair",    # sculpted_clean | short_hair | swept_hair | hooded | broad_jaw | bandana_brow
+    "belt_style": "wide_leather",  # none | rope | wide_leather | double_strap | sash | baldric
+    "chest_scale": 1.0,
+    "waist_scale": 1.0,
+    "hip_scale": 1.0,
+    "head_scale": 1.0,
+    "jaw_width": 1.0,
+}
+
+_ENUM_FEATURES: dict[str, tuple[str, ...]] = {
+    "shading": ("smooth", "faceted", "soft_planar"),
+    "torso_garment": ("bare_athletic", "shirt", "doublet", "vest", "smock", "coat"),
+    "hem_style": ("tucked", "short", "belted_skirt", "split_coat", "asym_sash"),
+    "collar_style": (
+        "none",
+        "crew",
+        "v_neck",
+        "high_collar",
+        "scarf_wrap",
+        "hood_down",
+        "shoulder_cape",
+        "shoulder_wrap",
+    ),
+    "sleeve_style": ("bare", "short", "rolled", "full", "fitted", "layered_cuff"),
+    "boot_style": ("bare", "low_shoe", "ankle_boot", "tall_boot", "wrapped_puttee", "heavy_cuffed"),
+    "head_style": ("sculpted_clean", "short_hair", "swept_hair", "hooded", "broad_jaw", "bandana_brow"),
+    "belt_style": ("none", "rope", "wide_leather", "double_strap", "sash", "baldric"),
 }
 
 SOCKET_BONES: tuple[str, ...] = (
@@ -91,6 +127,27 @@ def validate_proportions(raw: dict | None) -> dict[str, float]:
     if props["shoulder_height"] + props["head_height"] * 0.85 > props["height"] + 0.05:
         raise ValueError("shoulder_height + head_height exceeds total height")
     return props
+
+
+def validate_features(raw: dict | None) -> dict[str, object]:
+    """Merge optional humanoid anatomy/silhouette features with defaults."""
+    feats = dict(DEFAULT_FEATURES)
+    if not raw:
+        return feats
+    for k, v in raw.items():
+        if k not in feats:
+            raise ValueError(f"unknown rig feature {k!r}; known: {sorted(feats)}")
+        if k in _ENUM_FEATURES:
+            sv = str(v)
+            if sv not in _ENUM_FEATURES[k]:
+                raise ValueError(f"rig feature {k!r}={sv!r} not in {_ENUM_FEATURES[k]}")
+            feats[k] = sv
+        else:
+            fv = float(v)
+            if not (0.5 <= fv <= 1.8):
+                raise ValueError(f"rig feature {k!r} must be in [0.5, 1.8] (got {fv})")
+            feats[k] = fv
+    return feats
 
 
 def compute_joints(props: dict[str, float]) -> dict[str, dict]:
@@ -175,10 +232,8 @@ def compute_joints(props: dict[str, float]) -> dict[str, dict]:
         wh = bones[f"hand_{suffix}"]["head"]
         wt = bones[f"hand_{suffix}"]["tail"]
         palm = ((wh[0] + wt[0]) * 0.5, (wh[1] + wt[1]) * 0.5, (wh[2] + wt[2]) * 0.5)
-        # Socket points along palm forward (-Y) so weapon grips align cleanly.
         bones[f"socket_hand_{suffix}"] = b(palm, (palm[0], palm[1] - 0.14, palm[2]), f"hand_{suffix}", False, False)
 
-    # Left forearm socket for buckler / kite shield mounting.
     fa_h = bones["lower_arm_l"]["head"]
     fa_t = bones["lower_arm_l"]["tail"]
     fa_mid = ((fa_h[0] + fa_t[0]) * 0.5, (fa_h[1] + fa_t[1]) * 0.5, (fa_h[2] + fa_t[2]) * 0.5)
@@ -190,7 +245,6 @@ def compute_joints(props: dict[str, float]) -> dict[str, dict]:
         False,
     )
 
-    # Back & hip sheath sockets.
     td = p["torso_depth"] * 0.5
     tw = p["torso_width"] * 0.5
     bones["socket_back"] = b(
@@ -218,18 +272,54 @@ def compute_joints(props: dict[str, float]) -> dict[str, dict]:
     return bones
 
 
+def _compose_turnaround(out_dir: Path, title: str, subtitle: str) -> Path | None:
+    """Stitch front / 3/4 / side / back renders into a clean 4-view turnaround sheet."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    views = [
+        ("Front", out_dir / "renders" / "front.png"),
+        ("3/4 Front", out_dir / "renders" / "three_quarter.png"),
+        ("Side", out_dir / "renders" / "side.png"),
+        ("Back", out_dir / "renders" / "back.png"),
+    ]
+    loaded = [(label, Image.open(p).convert("RGB")) for label, p in views if p.is_file()]
+    if not loaded:
+        return None
+    w, h = loaded[0][1].size
+    header_h = 54
+    label_h = 26
+    pad = 10
+    sheet_w = pad + len(loaded) * (w + pad)
+    sheet_h = header_h + h + label_h + pad
+    sheet = Image.new("RGB", (sheet_w, sheet_h), (24, 28, 36))
+    draw = ImageDraw.Draw(sheet)
+    draw.text((pad + 4, 8), title, fill=(238, 242, 248))
+    draw.text((pad + 4, 30), subtitle, fill=(156, 170, 192))
+    for i, (label, im) in enumerate(loaded):
+        x = pad + i * (w + pad)
+        sheet.paste(im, (x, header_h))
+        draw.text((x + 6, header_h + h + 5), label, fill=(205, 214, 226))
+    out_path = out_dir / "turnaround.png"
+    sheet.save(out_path)
+    return out_path
+
+
 def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True) -> dict:
     """Build a procedural humanoid rig `.glb` in Blender and write `rig_report.json`."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     name = str(spec.get("name", "humanoid_rig"))
     props = validate_proportions(spec.get("proportions"))
+    features = validate_features(spec.get("features"))
     joints = compute_joints(props)
 
     job = {
         "name": name,
         "out_dir": str(out_dir.resolve()),
         "proportions": props,
+        "features": features,
         "joints": joints,
         "materials": spec.get("materials", {}),
         "body_style": spec.get("body_style", "heroic"),
@@ -250,15 +340,27 @@ def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True) -> d
     if not res.get("ok"):
         raise RuntimeError(f"rig job error:\n{res.get('error', proc.stdout[-1500:])}")
 
+    files = list(res.get("files", []))
+    tris = int(res.get("tris", 0))
+    if render:
+        subtitle = (
+            f"height {props['height']:.2f}m  |  {tris} tris  |  "
+            f"style: {features['torso_garment']} / {features['shading']} / {features['head_style']}"
+        )
+        sheet = _compose_turnaround(out_dir, name, subtitle)
+        if sheet is not None:
+            files.append("turnaround.png")
+
     report = {
         "ok": True,
         "name": name,
         "proportions": props,
+        "features": features,
         "bones": list(joints.keys()),
         "bone_count": len(joints),
         "arm_reach_m": round(props["upper_arm"] + props["lower_arm"], 4),
-        "files": res.get("files", []),
-        "tris": res.get("tris", 0),
+        "files": files,
+        "tris": tris,
     }
-    (out_dir / "rig_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    (out_dir / "rig_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

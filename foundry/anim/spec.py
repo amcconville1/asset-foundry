@@ -317,23 +317,28 @@ def expand_swing(clip: dict) -> list[dict]:
 
     # Circular arc definition in character space [right, forward, up]
     # Angle 0 deg = straight forward (+Y), +90 deg = character right (+X), -90 deg = character left (-X)
-    arc_center = list(clip.get("arc_center", [0.02, 0.08, 1.16]))
-    arc_radius = float(clip.get("arc_radius", 0.36))
-    arc_start = float(clip.get("arc_start_deg", 78.0))
-    arc_end = float(clip.get("arc_end_deg", -72.0))
+    # Centered near shoulder height with wide radius so swings drive from the shoulder (near-straight extended arm).
+    arc_center = list(clip.get("arc_center", [0.06, 0.08, 1.36]))
+    arc_radius = float(clip.get("arc_radius", 0.56))
+    arc_start = float(clip.get("arc_start_deg", 108.0))
+    arc_end = float(clip.get("arc_end_deg", -94.0))
     plane_roll = float(clip.get("plane_roll_deg", 0.0))    # tilt arc diagonally (or 90 deg for overhead vertical!)
     plane_pitch = float(clip.get("plane_pitch_deg", 0.0))  # pitch arc up/down
     blade_lag_deg = float(clip.get("blade_lag_deg", 26.0)) # blade trails during windup, snaps ahead at contact!
     blade_pitch_deg = float(clip.get("blade_pitch_deg", 6.0))
+    shoulder_drive = float(clip.get("shoulder_drive_deg", 16.0))
 
-    twist_windup = float(clip.get("twist_windup", 42.0))
-    twist_follow = float(clip.get("twist_follow", -40.0))
+    twist_windup = float(clip.get("twist_windup", 46.0))
+    twist_follow = float(clip.get("twist_follow", -44.0))
+    pelvis_windup = float(clip.get("pelvis_windup", twist_windup * 0.45))
+    pelvis_follow = float(clip.get("pelvis_follow", twist_follow * 0.45))
     bend_windup = float(clip.get("bend_windup", 6.0))
     bend_impact = float(clip.get("bend_impact", 20.0))
     drop_windup = float(clip.get("drop_windup", 0.08))
     drop_impact = float(clip.get("drop_impact", 0.14))
     lunge_fwd = float(clip.get("lunge_fwd", 0.16))
     lunge_foot = str(clip.get("lunge_foot", "R"))
+    elbow_lift = float(clip.get("elbow_lift", 0.24))
 
     two_hand = clip.get("two_handed_grip")
     off_guard = clip.get("off_hand_guard")
@@ -399,31 +404,55 @@ def expand_swing(clip: dict) -> list[dict]:
             twist = _lerp(twist_follow, guard_twist, t)
             bend = _lerp(bend_impact * 0.75, guard_bend, t)
 
-        # Hip drop, forward lunge & step (leading by 2 frames!)
+        # Hip drop, pelvis twist, forward lunge & step (leading by 2 frames!)
         if stage_hip <= 1.0:
             drop = _lerp(guard_drop, drop_windup, stage_hip)
-            lunge = _lerp(0.0, -0.04, stage_hip)
+            lunge = _lerp(0.0, -0.05, stage_hip)
+            p_twist = _lerp(guard_twist * 0.35, pelvis_windup, stage_hip)
+            sh_yaw = _lerp(0.0, shoulder_drive * (-sweep_dir), stage_hip)
         elif stage_hip <= 2.04:
             s = min(1.0, stage_hip - 1.0)
             drop = _lerp(drop_windup, drop_impact, _smootherstep(s))
-            lunge = _lerp(-0.04, lunge_fwd, _smootherstep(min(1.0, s * 1.4)))
+            lunge = _lerp(-0.05, lunge_fwd, _smootherstep(min(1.0, s * 1.4)))
+            p_twist = _lerp(pelvis_windup, pelvis_follow, s)
+            sh_yaw = _lerp(shoulder_drive * (-sweep_dir), shoulder_drive * sweep_dir, _smootherstep(min(1.0, s * 1.15)))
         else:
             t = min(1.0, (stage_hip - 2.04) / 0.96)
             drop = _lerp(drop_impact, guard_drop, t)
             lunge = _lerp(lunge_fwd, 0.0, t)
+            p_twist = _lerp(pelvis_follow, guard_twist * 0.35, t)
+            sh_yaw = _lerp(shoulder_drive * sweep_dir, 0.0, t)
 
-        step_l = [-0.08, 0.14 + (lunge if lunge_foot == "L" else 0.0), 0.0]
-        step_r = [0.09, -0.12 + (lunge if lunge_foot == "R" else 0.0), 0.0]
+        step_l = [-0.09, 0.14 + (lunge if lunge_foot == "L" else 0.0), 0.0]
+        step_r = [0.10, -0.12 + (lunge if lunge_foot == "R" else 0.0), 0.0]
+
+        # Open elbow pole out & up in the swing plane so the cut drives from the shoulder, never pinned to ribs!
+        active_w = math.sin(min(1.0, max(0.0, stage_arm - 0.15) / 1.95) * math.pi)
+        elbow_r = [
+            round(0.68 + hand_r[0] * 0.42, 4),
+            round(-0.42 + hand_r[1] * 0.20, 4),
+            round(1.18 + elbow_lift * active_w + max(0.0, hand_r[2] - 1.25) * 0.65, 4),
+        ]
+        elbow_l = [
+            round(-0.62 + (-0.15 * active_w if two_hand is not None else 0.0), 4),
+            round(-0.45 + (0.20 * active_w if two_hand is not None else 0.0), 4),
+            round(1.18 + (elbow_lift * 0.85 * active_w if two_hand is not None else 0.0), 4),
+        ]
 
         key: dict = {
             "f": f,
             "hand_r": [round(c, 4) for c in hand_r],
             "aim_r": [round(c, 4) for c in aim_r],
             "drop": round(drop, 4),
-            "shift": [0.0, round(lunge * 0.55, 4)],
+            "shift": [0.0, round(lunge * 0.58, 4)],
+            "pelvis_twist": round(p_twist, 2),
+            "pelvis_roll": round(whip_vel * sweep_dir * -4.0, 2),
             "bend": round(bend, 2),
             "twist": round(twist, 2),
-            "lean": round(whip_vel * sweep_dir * -6.0, 2),
+            "lean": round(whip_vel * sweep_dir * -7.5, 2),
+            "head_yaw": round(-(twist + p_twist) * 0.72, 2),
+            "shoulder_yaw_r": round(sh_yaw, 2),
+            "elbow": {"R": elbow_r, "L": elbow_l},
             "step": {
                 "L": [round(c, 4) for c in step_l],
                 "R": [round(c, 4) for c in step_r],
