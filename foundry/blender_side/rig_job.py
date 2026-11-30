@@ -207,26 +207,27 @@ def build_heroic_body(name: str, props: dict, joints: dict, mat_overrides: dict)
 
     # 1. Pelvis / hips & belted waist + heroic V-taper torso
     torso_rings = [
-        (Vector((0.0, 0.0, hip_z - 0.07)), tw * 0.72, td * 0.66),
-        (Vector((0.0, 0.0, hip_z + 0.01)), tw * 0.84, td * 0.76),
-        (Vector((0.0, 0.0, hip_z + 0.11)), tw * 0.78, td * 0.70),   # waist taper
-        (Vector((0.0, -0.01, hip_z + 0.24)), tw * 0.96, td * 0.88), # lower ribcage
-        (Vector((0.0, -0.015, sh_z - 0.10)), tw * 1.12, td * 0.98), # broad heroic chest
-        (Vector((0.0, -0.005, sh_z + 0.01)), tw * 1.02, td * 0.78), # upper chest / trapezius
+        (Vector((0.0, 0.0, hip_z - 0.09)), tw * 0.88, td * 0.78),
+        (Vector((0.0, 0.0, hip_z + 0.01)), tw * 0.90, td * 0.80),
+        (Vector((0.0, 0.0, hip_z + 0.11)), tw * 0.80, td * 0.72),   # athletic waist taper
+        (Vector((0.0, -0.01, hip_z + 0.25)), tw * 1.00, td * 0.90), # lower ribcage
+        (Vector((0.0, -0.015, sh_z - 0.09)), tw * 1.24, td * 1.00), # broad heroic chest meeting deltoids
+        (Vector((0.0, -0.005, sh_z + 0.02)), tw * 1.12, td * 0.80), # upper chest / trapezius
         (Vector((0.0, 0.0, neck_h.z + 0.01)), tw * 0.44, td * 0.46),
     ]
     _add_loft(bm, torso_rings, idx["tunic"], segs=16)
 
     # Belt / sash band around waist
     belt_rings = [
-        (Vector((0.0, 0.0, hip_z + 0.03)), tw * 0.87, td * 0.79),
-        (Vector((0.0, 0.0, hip_z + 0.095)), tw * 0.85, td * 0.77),
+        (Vector((0.0, 0.0, hip_z + 0.02)), tw * 0.95, td * 0.84),
+        (Vector((0.0, 0.0, hip_z + 0.095)), tw * 0.91, td * 0.82),
     ]
     _add_loft(bm, belt_rings, idx["leather"], segs=16)
-    # Short tunic skirt hem below belt (clean silhouette for traveller base)
+    # Flared traveller tunic skirt overlapping upper hips cleanly
     hem_rings = [
-        (Vector((0.0, 0.0, hip_z - 0.16)), tw * 0.94, td * 0.84),
-        (Vector((0.0, 0.0, hip_z + 0.02)), tw * 0.86, td * 0.78),
+        (Vector((0.0, 0.0, hip_z - 0.19)), tw * 1.12, td * 0.94),
+        (Vector((0.0, 0.0, hip_z - 0.06)), tw * 1.02, td * 0.88),
+        (Vector((0.0, 0.0, hip_z + 0.03)), tw * 0.93, td * 0.83),
     ]
     _add_loft(bm, hem_rings, idx["tunic"], segs=16)
 
