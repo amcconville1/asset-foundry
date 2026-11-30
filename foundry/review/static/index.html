@@ -70,6 +70,11 @@ aside h3 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-s
 .empty { padding: 40px; color: var(--dim); text-align: center; }
 .saved { font-size: 12px; color: var(--dim); min-height: 16px; }
 .help { font-size: 12px; color: var(--dim); }
+.anim-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px;
+  border-top: 1px solid var(--line); background: var(--panel); }
+.anim-bar[hidden] { display: none; }
+.anim-bar input[type="range"] { flex: 1; min-width: 120px; padding: 0; }
+.anim-time { font: 12px ui-monospace, monospace; color: var(--dim); min-width: 84px; text-align: right; }
 @media (max-width: 900px) {
   main { grid-template-columns: 1fr; grid-template-rows: auto 50vh auto; }
   .strip { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -103,6 +108,19 @@ aside h3 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-s
         <span class="help"><kbd>←</kbd><kbd>→</kbd> move · <kbd>L</kbd> like · <kbd>X</kbd> cut · <kbd>U</kbd> use · <kbd>0</kbd> clear · <kbd>C</kbd> comment · <kbd>Space</kbd> compare · <kbd>T</kbd> spin · <kbd>W</kbd> wire · <kbd>P</kbd> pin · <kbd>D</kbd> arrow · <kbd>A</kbd> lasso · <kbd>Z</kbd> undo</span>
       </div>
       <div class="view" id="view"></div>
+      <div class="anim-bar" id="animBar" hidden>
+        <button id="animPlay" title="Play / Pause animation">Pause</button>
+        <select id="animClip" aria-label="Animation clip"></select>
+        <select id="animSpeed" aria-label="Playback speed">
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.5">1.5x</option>
+        </select>
+        <input id="animScrub" type="range" min="0" max="1000" value="0" aria-label="Timeline">
+        <span class="anim-time" id="animTime">0.00 / 0.00s</span>
+        <select id="animAdditive" aria-label="Additive mood layer" hidden></select>
+      </div>
     </div>
     <aside id="side"></aside>
   </main>

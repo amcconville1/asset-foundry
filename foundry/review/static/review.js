@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   config: null, collections: [], col: null, roundN: null, idx: 0,
   mode: "3d", markMode: null, compare: new Set(), undo: [], reviewer: "",
-  turntable: false, wireframe: false,
+  turntable: false, wireframe: false, direct: null,
 };
 
 // ---- storage (a per-viewer convenience only; the catalog holds everything that matters)
@@ -35,6 +35,13 @@ async function init() {
   state.reviewer = recall("reviewer") || state.config.reviewer || "";
   $("reviewer").value = state.reviewer;
   $("reviewer").addEventListener("change", () => { state.reviewer = $("reviewer").value.trim(); remember("reviewer", state.reviewer); render(); });
+  const direct = await api("/api/direct").catch(() => ({ active: false }));
+  if (direct && direct.active) {
+    state.direct = direct;
+    wire();
+    renderDirect();
+    return;
+  }
   state.collections = await api("/api/collections");
   const sel = $("collection");
   sel.innerHTML = state.collections.map((c) =>
@@ -47,6 +54,49 @@ async function init() {
   if (!first) { $("view").innerHTML = `<div class="empty">No collections in the catalog yet.</div>`; return; }
   sel.value = first.name;
   await load(first.name, hashRound ? Number(hashRound) : null);
+}
+
+function renderDirect() {
+  const d = state.direct;
+  $("collection").innerHTML = `<option>${escapeHtml(d.name)}</option>`;
+  $("collection").disabled = true;
+  $("status").textContent = "preview";
+  $("reviewed").disabled = true;
+  const clips = d.report?.clips || [];
+  $("strip").innerHTML = clips.length
+    ? clips.map((c, i) => `<button class="thumb ${i === 0 ? "sel" : ""}" data-clip="${escapeHtml(c.name)}" style="padding:8px;text-align:left">
+        <div><strong>${escapeHtml(c.name)}</strong></div>
+        <div class="muted" style="font-size:12px">${escapeHtml(c.kind || "")} · ${(c.duration_s ?? 0).toFixed(2)}s</div></button>`).join("")
+    : `<div class="muted" style="padding:8px">${escapeHtml(d.name)}</div>`;
+  $("strip").querySelectorAll("[data-clip]").forEach((el) => {
+    el.onclick = () => {
+      $("strip").querySelectorAll("[data-clip]").forEach((b) => b.classList.remove("sel"));
+      el.classList.add("sel");
+      if (state.mode !== "3d") { state.mode = "3d"; renderDirectView(); }
+      viewer.playClip(el.dataset.clip);
+    };
+  });
+  $("side").innerHTML = `<div><h2>${escapeHtml(d.name)}</h2><div class="muted">Direct preview mode</div></div>` +
+    (clips.length ? `<div><h3>Clips (${clips.length})</h3>${clips.map((c) =>
+      `<div style="margin-bottom:4px"><strong>${escapeHtml(c.name)}</strong> <span class="muted">${(c.duration_s ?? 0).toFixed(2)}s${c.contact_fraction != null ? ` · peak@${c.contact_fraction}` : ""}</span></div>`).join("")}</div>` : "");
+  renderDirectView();
+}
+
+function renderDirectView() {
+  const d = state.direct;
+  const view = $("view");
+  for (const id of ["tab3d", "tabsheet", "tabcompare"]) $(id).classList.toggle("on", { tab3d: "3d", tabsheet: "sheet", tabcompare: "compare" }[id] === state.mode);
+  if (state.mode === "sheet" && d.sheet) {
+    viewer.detach();
+    view.innerHTML = `<img class="sheet" src="${d.sheet}" alt="sheet">`;
+  } else if (d.glb) {
+    viewer.show(view, d.glb, {}, [], () => {});
+  } else if (d.sheet) {
+    viewer.detach();
+    view.innerHTML = `<img class="sheet" src="${d.sheet}" alt="sheet">`;
+  } else {
+    view.innerHTML = `<div class="empty">No preview .glb or sheet found.</div>`;
+  }
 }
 
 async function load(name, roundN = null, keepIdx = false) {
@@ -130,6 +180,7 @@ function renderSide() {
 }
 
 function renderView() {
+  if (state.direct) { renderDirectView(); return; }
   if (state.col) history.replaceState(null, "", `#${state.col.name}/${state.roundN ?? ""}/${state.mode}`);
   for (const id of ["tab3d", "tabsheet", "tabcompare"]) $(id).classList.toggle("on", { tab3d: "3d", tabsheet: "sheet", tabcompare: "compare" }[id] === state.mode);
   const v = current();
@@ -383,14 +434,120 @@ function wireMarks(x) {
   });
 }
 
-// ---- 3D viewer: one renderer, reused; the per-part model so a click knows its part
+// ---- 3D viewer: one renderer, reused; supports both static per-part models and animated rigs
 const viewer = (() => {
   let renderer, scene, camera, controls, model = null, host = null, loading = 0, mode = null;
   let overlay, svg, markGroup, labels = [], meshes = [], drag = null, lasso = null;
   let turntable = false, wireframe = false;
+  let mixer = null, clips = [], activeAction = null, additiveAction = null;
+  let playing = true, speed = 1.0, scrubbing = false, animWired = false;
+  const clock = new THREE.Clock();
   const loader = new GLTFLoader();
   const ray = new THREE.Raycaster();
   let onMark = () => {};
+
+  function wireAnimBar() {
+    if (animWired) return;
+    animWired = true;
+    const playBtn = $("animPlay");
+    const clipSel = $("animClip");
+    const spdSel = $("animSpeed");
+    const scrub = $("animScrub");
+    const addSel = $("animAdditive");
+    if (!playBtn || !clipSel) return;
+    playBtn.onclick = () => {
+      playing = !playing;
+      playBtn.textContent = playing ? "Pause" : "Play";
+      if (activeAction) activeAction.paused = !playing;
+    };
+    clipSel.onchange = () => playClip(clipSel.value);
+    spdSel.onchange = () => { speed = Number(spdSel.value) || 1.0; };
+    scrub.addEventListener("pointerdown", () => { scrubbing = true; });
+    scrub.addEventListener("pointerup", () => { scrubbing = false; });
+    scrub.addEventListener("input", () => {
+      if (!activeAction || !mixer) return;
+      const dur = activeAction.getClip().duration || 0.001;
+      activeAction.time = (Number(scrub.value) / 1000) * dur;
+      mixer.update(0);
+      updateAnimTime();
+    });
+    addSel.onchange = () => setAdditiveClip(addSel.value);
+  }
+
+  function updateAnimTime() {
+    const tEl = $("animTime");
+    const scrub = $("animScrub");
+    if (!activeAction || !tEl) return;
+    const dur = Math.max(activeAction.getClip().duration, 0.001);
+    const cur = ((activeAction.time % dur) + dur) % dur;
+    tEl.textContent = `${cur.toFixed(2)} / ${dur.toFixed(2)}s`;
+    if (scrub && !scrubbing) scrub.value = String(Math.round((cur / dur) * 1000));
+  }
+
+  function setAdditiveClip(name) {
+    if (additiveAction) { additiveAction.stop(); additiveAction = null; }
+    if (!name || !mixer) return;
+    const src = clips.find((c) => c.name === name);
+    if (!src) return;
+    const addClip = src.clone();
+    THREE.AnimationUtils.makeClipAdditive(addClip);
+    additiveAction = mixer.clipAction(addClip);
+    additiveAction.blendMode = THREE.AdditiveAnimationBlendMode;
+    additiveAction.setEffectiveWeight(1.0);
+    additiveAction.play();
+  }
+
+  function playClip(name) {
+    if (!mixer || !clips.length) return;
+    const clip = clips.find((c) => c.name === name) || clips[0];
+    if (!clip) return;
+    if (activeAction) activeAction.stop();
+    activeAction = mixer.clipAction(clip);
+    activeAction.reset();
+    activeAction.paused = !playing;
+    activeAction.play();
+    const sel = $("animClip");
+    if (sel) sel.value = clip.name;
+    updateAnimTime();
+  }
+
+  function setupAnimations(gltfClips) {
+    wireAnimBar();
+    const bar = $("animBar");
+    if (mixer) { mixer.stopAllAction(); mixer = null; }
+    activeAction = null;
+    additiveAction = null;
+    clips = gltfClips || [];
+    if (!clips.length || !model) {
+      if (bar) bar.hidden = true;
+      return;
+    }
+    mixer = new THREE.AnimationMixer(model);
+    const baseClips = clips.filter((c) => !/^(State_|Additive_)/i.test(c.name));
+    const addClips = clips.filter((c) => /^(State_|Additive_)/i.test(c.name));
+    const shownBase = baseClips.length ? baseClips : clips;
+    const clipSel = $("animClip");
+    if (clipSel) {
+      clipSel.innerHTML = shownBase.map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join("");
+    }
+    const addSel = $("animAdditive");
+    if (addSel) {
+      if (addClips.length) {
+        addSel.hidden = false;
+        addSel.innerHTML = `<option value="">Mood: None</option>` +
+          addClips.map((c) => `<option value="${escapeHtml(c.name)}">Mood: ${escapeHtml(c.name)}</option>`).join("");
+      } else {
+        addSel.hidden = true;
+        addSel.innerHTML = "";
+      }
+    }
+    playing = true;
+    const playBtn = $("animPlay");
+    if (playBtn) playBtn.textContent = "Pause";
+    if (bar) bar.hidden = false;
+    clock.getDelta();
+    playClip(shownBase[0].name);
+  }
 
   function disposeTree(obj) {
     if (!obj) return;
@@ -428,6 +585,11 @@ const viewer = (() => {
     new ResizeObserver(resize).observe(document.body);
     renderer.setAnimationLoop(() => {
       if (!host) return;
+      const dt = Math.min(clock.getDelta(), 0.1);
+      if (mixer && playing && !scrubbing) {
+        mixer.update(dt * speed);
+        updateAnimTime();
+      }
       controls.update();
       renderer.render(scene, camera);
       placeLabels();
@@ -604,10 +766,14 @@ const viewer = (() => {
         if (o.isMesh) {
           const oldMat = o.material;
           const name = oldMat?.name || "";
-          const t = tints[name] || [0.6, 0.6, 0.6];
-          o.material = new THREE.MeshStandardMaterial({ color: new THREE.Color(...t), flatShading: true, roughness: 0.7, wireframe, name });
-          if (Array.isArray(oldMat)) oldMat.forEach((m) => m?.dispose?.());
-          else oldMat?.dispose?.();
+          const t = tints[name];
+          if (t && !o.isSkinnedMesh) {
+            o.material = new THREE.MeshStandardMaterial({ color: new THREE.Color(...t), flatShading: true, roughness: 0.7, wireframe, name });
+            if (Array.isArray(oldMat)) oldMat.forEach((m) => m?.dispose?.());
+            else oldMat?.dispose?.();
+          } else if (o.material) {
+            o.material.wireframe = wireframe;
+          }
           meshes.push(o);
         }
       });
@@ -615,6 +781,7 @@ const viewer = (() => {
       model.updateMatrixWorld(true);
       frame(model);
       setMarks(marks);
+      setupAnimations(gltf.animations || []);
     }, undefined, () => { el.innerHTML = `<div class="empty">No parts.glb for this variant.</div>`; host = null; });
   }
   function frame(obj) {
@@ -641,8 +808,12 @@ const viewer = (() => {
     wireframe = on;
     for (const m of meshes) m.material.wireframe = on;
   }
-  function detach() { host = null; }
-  return { show, detach, setMode, setMarks, setTurntable, setWireframe };
+  function detach() {
+    host = null;
+    const bar = $("animBar");
+    if (bar) bar.hidden = true;
+  }
+  return { show, detach, setMode, setMarks, setTurntable, setWireframe, playClip };
 })();
 
 init().catch((e) => { $("view").innerHTML = `<div class="empty">Could not load: ${escapeHtml(e.message)}</div>`; });

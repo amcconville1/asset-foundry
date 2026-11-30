@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import blender_run, build as builder, parts as registry, profile as prof, recipe as rec, rounds
+from . import anim as animator, blender_run, build as builder, parts as registry, profile as prof, recipe as rec, rig as rigger, rounds
 from .catalog import Catalog, CatalogError, parse_round
 from .review.server import DEFAULT_PORT
 
@@ -93,12 +93,25 @@ def main(argv: list[str] | None = None) -> int:
     v = sub.add_parser("review", parents=[sub_common], help="open the review page")
     v.add_argument("--port", type=int, default=DEFAULT_PORT)
     v.add_argument("--as", dest="reviewer", default=os.environ.get("FOUNDRY_REVIEWER", ""))
+    v.add_argument("--dir", dest="direct_dir", default=None, help="preview an animation/rig output folder directly")
     v.add_argument("--no-open", action="store_true")
+
+    rg = sub.add_parser("rig", parents=[sub_common], help="build a procedural humanoid rig .glb from a spec")
+    rg.add_argument("spec")
+    rg.add_argument("--out", required=True, help="output folder for rig.glb and renders")
+    rg.add_argument("--no-render", action="store_true", help="skip workbench renders")
+
+    an = sub.add_parser("anim", parents=[sub_common], help="bake poses, cycles and additive clips onto a rig")
+    an.add_argument("spec")
+    an.add_argument("--out", required=True, help="output folder for animations.glb, preview.glb and anim_sheet.png")
+    an.add_argument("--rig", default=None, help="override rig .glb path from spec")
+    an.add_argument("--no-render", action="store_true", help="skip motion strip renders")
+    an.add_argument("--frames-per-strip", type=int, default=6, help="frames rendered per clip strip")
 
     args = ap.parse_args(argv)
     commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "new": cmd_new,
                 "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
-                "export": cmd_export, "review": cmd_review}
+                "export": cmd_export, "review": cmd_review, "rig": cmd_rig, "anim": cmd_anim}
     try:
         profile = prof.load(args.profile)
         return commands[args.cmd](args, profile)
@@ -322,12 +335,49 @@ def cmd_feedback(args, profile) -> int:
     return 0
 
 
+def cmd_rig(args, profile) -> int:
+    spec_path = Path(args.spec)
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    out = Path(args.out)
+    rep = rigger.build_rig(spec, out, profile=profile, render=not args.no_render)
+    print(f"PASS {rep['name']}: {rep['bone_count']} bones, {rep['tris']} tris, reach {rep['arm_reach_m']:.2f} m")
+    print(f"  out: {out / 'rig.glb'}")
+    return 0
+
+
+def cmd_anim(args, profile) -> int:
+    spec_path = Path(args.spec).resolve()
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    out = Path(args.out)
+    rep = animator.bake_animations(
+        spec,
+        out,
+        profile=profile,
+        base_dir=spec_path.parent,
+        rig_override=args.rig,
+        render=not args.no_render,
+        frames_per_strip=args.frames_per_strip,
+    )
+    print(f"PASS {rep['name']}: {len(rep['clips'])} clips in {rep['seconds']} s")
+    for c in rep["clips"]:
+        cf = f", peak@{c['contact_fraction']:.2f}" if c.get("contact_fraction") is not None else ""
+        w = f" ({len(c['reach_warnings'])} reach warn)" if c.get("reach_warnings") else ""
+        print(f"  - {c['name']} [{c['kind']}] {c['duration_s']:.2f}s{cf}{w}")
+    print(f"  out: {out / 'animations.glb'}")
+    if rep.get("sheet"):
+        print(f"  look: {out / rep['sheet']}")
+    return 0
+
+
 def cmd_review(args, profile) -> int:
     import webbrowser
 
     from .review.server import serve
 
-    server = serve(Catalog(profile.catalog), profile, args.port, args.reviewer)
+    direct = Path(args.direct_dir).resolve() if args.direct_dir else None
+    if direct is not None and not direct.is_dir():
+        raise FileNotFoundError(f"preview directory not found: {direct}")
+    server = serve(Catalog(profile.catalog), profile, args.port, args.reviewer, direct_dir=direct)
     url = f"http://127.0.0.1:{args.port}/"
     print(f"review page: {url}  (Ctrl+C to stop)")
     if not args.no_open:

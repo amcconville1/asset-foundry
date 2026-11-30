@@ -1,0 +1,264 @@
+"""Procedural heroic humanoid skeleton & base body builder.
+
+Convention (Blender world space, exported with glTF Y-up):
+- +Z is up, -Y is character forward, -X is character right, +X is character left.
+- Exported via glTF (`export_yup=True`): +Y up, +Z forward, -X right, +X left.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+from .. import blender_run
+
+RIG_JOB_SCRIPT = Path(__file__).resolve().parent.parent / "blender_side" / "rig_job.py"
+
+DEFAULT_PROPORTIONS: dict[str, float] = {
+    "height": 1.82,
+    "hip_height": 0.95,
+    "shoulder_height": 1.48,
+    "shoulder_width": 0.44,
+    "hip_width": 0.21,
+    "upper_arm": 0.31,
+    "lower_arm": 0.28,
+    "hand_len": 0.11,
+    "thigh_ratio": 0.52,
+    "foot_height": 0.08,
+    "foot_length": 0.24,
+    "head_height": 0.22,
+    "torso_depth": 0.24,
+    "torso_width": 0.35,
+    "limb_thickness": 1.0,
+    "a_pose_deg": 28.0,
+}
+
+SOCKET_BONES: tuple[str, ...] = (
+    "socket_hand_r",
+    "socket_hand_l",
+    "socket_forearm_l",
+    "socket_back",
+    "socket_hip_l",
+    "socket_hip_r",
+)
+
+BONE_NAMES: tuple[str, ...] = (
+    "root",
+    "pelvis",
+    "spine_01",
+    "spine_02",
+    "spine_03",
+    "neck",
+    "head",
+    "clavicle_l",
+    "upper_arm_l",
+    "lower_arm_l",
+    "hand_l",
+    "clavicle_r",
+    "upper_arm_r",
+    "lower_arm_r",
+    "hand_r",
+    "thigh_l",
+    "shin_l",
+    "foot_l",
+    "toe_l",
+    "thigh_r",
+    "shin_r",
+    "foot_r",
+    "toe_r",
+    *SOCKET_BONES,
+)
+
+
+def validate_proportions(raw: dict | None) -> dict[str, float]:
+    """Merge user overrides with defaults and validate anatomical invariants."""
+    props = dict(DEFAULT_PROPORTIONS)
+    if raw:
+        for k, v in raw.items():
+            if k not in props:
+                raise ValueError(f"unknown rig proportion {k!r}; known: {sorted(props)}")
+            props[k] = float(v)
+    for k, v in props.items():
+        if k != "a_pose_deg" and v <= 0.0:
+            raise ValueError(f"rig proportion {k!r} must be positive (got {v})")
+    if not (0.0 <= props["a_pose_deg"] <= 60.0):
+        raise ValueError(f"a_pose_deg must be in [0, 60] (got {props['a_pose_deg']})")
+    if not (0.35 <= props["thigh_ratio"] <= 0.65):
+        raise ValueError(f"thigh_ratio must be in [0.35, 0.65] (got {props['thigh_ratio']})")
+    if not (props["foot_height"] < props["hip_height"] < props["shoulder_height"] < props["height"]):
+        raise ValueError("proportions must satisfy foot_height < hip_height < shoulder_height < height")
+    if props["shoulder_height"] + props["head_height"] * 0.85 > props["height"] + 0.05:
+        raise ValueError("shoulder_height + head_height exceeds total height")
+    return props
+
+
+def compute_joints(props: dict[str, float]) -> dict[str, dict]:
+    """Compute exact Blender-space head/tail coordinates, parents, and rolls for every bone.
+
+    Returns `{bone_name: {"head": [x,y,z], "tail": [x,y,z], "parent": str|None, "connected": bool, "deform": bool}}`.
+    """
+    p = validate_proportions(props)
+    h = p["height"]
+    hip_z = p["hip_height"]
+    sh_z = p["shoulder_height"]
+    foot_z = p["foot_height"]
+    head_h = p["head_height"]
+
+    neck_base_z = sh_z + 0.04
+    neck_top_z = h - head_h
+    if neck_top_z <= neck_base_z + 0.03:
+        neck_top_z = neck_base_z + 0.05
+
+    spine_span = neck_base_z - (hip_z + 0.05)
+    s1_z = hip_z + 0.05
+    s2_z = s1_z + spine_span * 0.34
+    s3_z = s1_z + spine_span * 0.68
+
+    sh_x = p["shoulder_width"] * 0.5
+    hip_x = p["hip_width"] * 0.5
+    leg_span = hip_z - foot_z
+    knee_z = hip_z - leg_span * p["thigh_ratio"]
+    ankle_z = foot_z
+    ball_y = -p["foot_length"] * 0.52
+    toe_y = -p["foot_length"] * 0.82
+
+    a_rad = math.radians(p["a_pose_deg"])
+    ca, sa = math.cos(a_rad), math.sin(a_rad)
+    ua, la, hl = p["upper_arm"], p["lower_arm"], p["hand_len"]
+
+    def b(head, tail, parent, connected=False, deform=True):
+        return {
+            "head": [round(c, 5) for c in head],
+            "tail": [round(c, 5) for c in tail],
+            "parent": parent,
+            "connected": connected,
+            "deform": deform,
+        }
+
+    bones: dict[str, dict] = {}
+    bones["root"] = b((0.0, 0.0, 0.0), (0.0, -0.20, 0.0), None, False, False)
+    bones["pelvis"] = b((0.0, 0.0, hip_z), (0.0, 0.0, s1_z), "root", False, True)
+    bones["spine_01"] = b((0.0, 0.0, s1_z), (0.0, 0.0, s2_z), "pelvis", True, True)
+    bones["spine_02"] = b((0.0, 0.0, s2_z), (0.0, 0.0, s3_z), "spine_01", True, True)
+    bones["spine_03"] = b((0.0, 0.0, s3_z), (0.0, 0.0, neck_base_z), "spine_02", True, True)
+    bones["neck"] = b((0.0, 0.0, neck_base_z), (0.0, 0.0, neck_top_z), "spine_03", True, True)
+    bones["head"] = b((0.0, 0.0, neck_top_z), (0.0, 0.0, h), "neck", True, True)
+
+    for suffix, sign in (("l", 1.0), ("r", -1.0)):
+        clav_h = (sign * 0.04, 0.0, sh_z - 0.01)
+        sh_pt = (sign * sh_x, 0.0, sh_z)
+        # Slight posterior elbow bend (+Y) gives 2-bone IK a reliable natural bend direction.
+        elb_pt = (sign * (sh_x + ua * ca), 0.015, sh_z - ua * sa)
+        wrist_pt = (sign * (sh_x + (ua + la) * ca), -0.01, sh_z - (ua + la) * sa)
+        hand_tip = (sign * (sh_x + (ua + la + hl) * ca), -0.015, sh_z - (ua + la + hl) * sa)
+
+        bones[f"clavicle_{suffix}"] = b(clav_h, sh_pt, "spine_03", False, True)
+        bones[f"upper_arm_{suffix}"] = b(sh_pt, elb_pt, f"clavicle_{suffix}", True, True)
+        bones[f"lower_arm_{suffix}"] = b(elb_pt, wrist_pt, f"upper_arm_{suffix}", True, True)
+        bones[f"hand_{suffix}"] = b(wrist_pt, hand_tip, f"lower_arm_{suffix}", True, True)
+
+        # Legs: subtle forward knee offset (-Y) gives leg IK an unambiguous natural bend.
+        hip_pt = (sign * hip_x, 0.0, hip_z - 0.02)
+        knee_pt = (sign * (hip_x * 0.96), -0.02, knee_z)
+        ankle_pt = (sign * (hip_x * 0.92), 0.01, ankle_z)
+        ball_pt = (sign * (hip_x * 0.92), ball_y, 0.02)
+        toe_pt = (sign * (hip_x * 0.92), toe_y, 0.02)
+
+        bones[f"thigh_{suffix}"] = b(hip_pt, knee_pt, "pelvis", False, True)
+        bones[f"shin_{suffix}"] = b(knee_pt, ankle_pt, f"thigh_{suffix}", True, True)
+        bones[f"foot_{suffix}"] = b(ankle_pt, ball_pt, f"shin_{suffix}", True, True)
+        bones[f"toe_{suffix}"] = b(ball_pt, toe_pt, f"foot_{suffix}", True, True)
+
+    # Weapon & equipment socket bones: clean local frames, non-deforming.
+    for suffix, sign in (("r", -1.0), ("l", 1.0)):
+        wh = bones[f"hand_{suffix}"]["head"]
+        wt = bones[f"hand_{suffix}"]["tail"]
+        palm = ((wh[0] + wt[0]) * 0.5, (wh[1] + wt[1]) * 0.5, (wh[2] + wt[2]) * 0.5)
+        # Socket points along palm forward (-Y) so weapon grips align cleanly.
+        bones[f"socket_hand_{suffix}"] = b(palm, (palm[0], palm[1] - 0.14, palm[2]), f"hand_{suffix}", False, False)
+
+    # Left forearm socket for buckler / kite shield mounting.
+    fa_h = bones["lower_arm_l"]["head"]
+    fa_t = bones["lower_arm_l"]["tail"]
+    fa_mid = ((fa_h[0] + fa_t[0]) * 0.5, (fa_h[1] + fa_t[1]) * 0.5, (fa_h[2] + fa_t[2]) * 0.5)
+    bones["socket_forearm_l"] = b(
+        (fa_mid[0], fa_mid[1] - 0.05, fa_mid[2]),
+        (fa_mid[0], fa_mid[1] - 0.18, fa_mid[2]),
+        "lower_arm_l",
+        False,
+        False,
+    )
+
+    # Back & hip sheath sockets.
+    td = p["torso_depth"] * 0.5
+    tw = p["torso_width"] * 0.5
+    bones["socket_back"] = b(
+        (0.0, td + 0.03, s3_z + 0.06),
+        (0.0, td + 0.03, s3_z + 0.22),
+        "spine_03",
+        False,
+        False,
+    )
+    bones["socket_hip_l"] = b(
+        (tw * 0.65, 0.02, hip_z - 0.02),
+        (tw * 0.65, -0.14, hip_z - 0.08),
+        "pelvis",
+        False,
+        False,
+    )
+    bones["socket_hip_r"] = b(
+        (-tw * 0.65, 0.02, hip_z - 0.02),
+        (-tw * 0.65, -0.14, hip_z - 0.08),
+        "pelvis",
+        False,
+        False,
+    )
+
+    return bones
+
+
+def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True) -> dict:
+    """Build a procedural humanoid rig `.glb` in Blender and write `rig_report.json`."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = str(spec.get("name", "humanoid_rig"))
+    props = validate_proportions(spec.get("proportions"))
+    joints = compute_joints(props)
+
+    job = {
+        "name": name,
+        "out_dir": str(out_dir.resolve()),
+        "proportions": props,
+        "joints": joints,
+        "materials": spec.get("materials", {}),
+        "body_style": spec.get("body_style", "heroic"),
+        "render": bool(render),
+        "size": int(spec.get("render_size", 512)),
+    }
+    job_path = out_dir / "rig_job.json"
+    job_path.write_text(json.dumps(job, indent=1), encoding="utf-8")
+
+    blender_cfg = getattr(profile, "blender", None) if profile is not None else None
+    exe = blender_run.find(blender_cfg)
+    proc = blender_run.run(exe, RIG_JOB_SCRIPT, [str(job_path)])
+
+    res_path = out_dir / "result.json"
+    if not res_path.is_file():
+        raise RuntimeError(f"rig job failed (rc={proc.returncode}):\n{proc.stdout[-1500:]}")
+    res = json.loads(res_path.read_text(encoding="utf-8"))
+    if not res.get("ok"):
+        raise RuntimeError(f"rig job error:\n{res.get('error', proc.stdout[-1500:])}")
+
+    report = {
+        "ok": True,
+        "name": name,
+        "proportions": props,
+        "bones": list(joints.keys()),
+        "bone_count": len(joints),
+        "arm_reach_m": round(props["upper_arm"] + props["lower_arm"], 4),
+        "files": res.get("files", []),
+        "tris": res.get("tris", 0),
+    }
+    (out_dir / "rig_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    return report

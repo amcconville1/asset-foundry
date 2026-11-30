@@ -30,7 +30,7 @@ mimetypes.add_type("model/gltf-binary", ".glb")
 mimetypes.add_type("text/javascript", ".js")
 
 
-def make_handler(cat: Catalog, profile: Profile, default_reviewer: str):
+def make_handler(cat: Catalog, profile: Profile, default_reviewer: str, direct_dir: Path | None = None):
     lock = threading.Lock()  # one writer at a time; files are small
 
     class Handler(BaseHTTPRequestHandler):
@@ -46,6 +46,13 @@ def make_handler(cat: Catalog, profile: Profile, default_reviewer: str):
                     return self._file(STATIC / "index.html")
                 if path.startswith("/static/"):
                     return self._file(_inside(STATIC, path[len("/static/"):]))
+                if path == "/api/direct":
+                    return self._json(_direct_info(direct_dir))
+                if path.startswith("/direct/") and direct_dir is not None:
+                    target = _inside(direct_dir, path[len("/direct/"):])
+                    if target.suffix.lower() not in SERVED:
+                        return self._error(HTTPStatus.FORBIDDEN, "not a served file type")
+                    return self._file(target)
                 if path == "/api/collections":
                     return self._json(_collections(cat))
                 if path == "/api/config":
@@ -139,8 +146,25 @@ def _tints(profile: Profile) -> dict:
     return out
 
 
+def _direct_info(direct_dir: Path | None) -> dict:
+    """Metadata for direct-folder preview mode (`foundry review --dir <folder>`)."""
+    if direct_dir is None or not direct_dir.is_dir():
+        return {"active": False}
+    glb = next((n for n in ("preview.glb", "animations.glb", "rig.glb", "model.glb", "parts.glb") if (direct_dir / n).is_file()), None)
+    sheet = next((n for n in ("anim_sheet.png", "sheet.png") if (direct_dir / n).is_file()), None)
+    report_p = next((direct_dir / n for n in ("anim_report.json", "rig_report.json", "report.json") if (direct_dir / n).is_file()), None)
+    report = json.loads(report_p.read_text(encoding="utf-8")) if report_p else {}
+    return {
+        "active": True,
+        "name": report.get("name") or direct_dir.name,
+        "glb": f"/direct/{glb}" if glb else None,
+        "sheet": f"/direct/{sheet}" if sheet else None,
+        "report": report,
+    }
+
+
 DEFAULT_PORT = 8766
 
 
-def serve(cat: Catalog, profile: Profile, port: int = DEFAULT_PORT, reviewer: str = "") -> ThreadingHTTPServer:
-    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(cat, profile, reviewer))
+def serve(cat: Catalog, profile: Profile, port: int = DEFAULT_PORT, reviewer: str = "", direct_dir: Path | None = None) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(cat, profile, reviewer, direct_dir=direct_dir))

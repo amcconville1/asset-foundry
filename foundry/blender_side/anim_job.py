@@ -1,0 +1,732 @@
+"""Runs inside Blender to bake pose, cycle, and additive animation clips onto a humanoid rig.
+
+Exports:
+- `animations.glb`: clean rig + baked animation actions (engine-ready).
+- `preview.glb`: rig + optional preview armor/props + baked animation actions (for 3D review).
+- `renders/<clip>_f<idx>.png`: optional motion contact-sheet frames.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import traceback
+
+import bpy
+from mathutils import Euler, Matrix, Quaternion, Vector
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import job as job_utils
+
+EASES = {
+    "linear": ("LINEAR", "AUTO"),
+    "smooth": ("BEZIER", "AUTO"),
+    "in": ("CUBIC", "EASE_IN"),
+    "out": ("CUBIC", "EASE_OUT"),
+}
+
+
+def char_to_world(v) -> Vector:
+    """Character space [right, forward, up] -> Blender world (-X right, -Y forward, +Z up)."""
+    return Vector((-float(v[0]), -float(v[1]), float(v[2])))
+
+
+def action_fcurves(action):
+    """Iterate F-curves across Blender 4.4+/5.x layered channelbags or legacy fcurves."""
+    if hasattr(action, "layers") and action.layers:
+        for layer in action.layers:
+            for strip in layer.strips:
+                for bag in strip.channelbags:
+                    yield from bag.fcurves
+    else:
+        yield from getattr(action, "fcurves", [])
+
+
+def main():
+    job_path = sys.argv[sys.argv.index("--") + 1]
+    cfg = json.load(open(job_path, encoding="utf-8"))
+    out_dir = cfg["out_dir"]
+    os.makedirs(os.path.join(out_dir, "renders"), exist_ok=True)
+    result = {"ok": False, "clips": [], "files": []}
+    try:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        fps = int(cfg.get("fps", 30))
+        bpy.context.scene.render.fps = fps
+
+        rig, base_meshes = import_rig(cfg["rig"])
+        bm = cfg["bone_map"]
+        for pb in rig.pose.bones:
+            pb.rotation_mode = "QUATERNION"
+
+        rest_info = capture_rest_info(rig, bm)
+
+        baked_actions = []
+        clip_reports = []
+        for clip in cfg["clips"]:
+            if clip["kind"] == "additive":
+                act, rep = bake_additive_clip(rig, bm, clip, fps)
+            else:
+                act, rep = bake_ik_clip(rig, bm, rest_info, clip, fps)
+            baked_actions.append(act)
+            clip_reports.append(rep)
+
+        # Remove any non-baked scratch actions
+        baked_set = set(baked_actions)
+        for act in list(bpy.data.actions):
+            if act not in baked_set:
+                bpy.data.actions.remove(act)
+
+        # Reset pose before exporting animations.glb
+        reset_pose(rig)
+        anim_glb = os.path.join(out_dir, "animations.glb")
+        export_animated(anim_glb, [rig, *base_meshes])
+        result["files"].append("animations.glb")
+
+        # Attach optional preview armor & weapon props for preview.glb and strip renders
+        preview_objs = list(base_meshes)
+        extra_objs = []
+        if cfg.get("armor") or cfg.get("props"):
+            extra_objs.extend(attach_preview_armor(rig, cfg.get("armor") or []))
+            extra_objs.extend(attach_preview_props(rig, bm, cfg.get("props") or []))
+            preview_objs.extend(extra_objs)
+
+        reset_pose(rig)
+        preview_glb = os.path.join(out_dir, "preview.glb")
+        export_animated(preview_glb, [rig, *preview_objs])
+        result["files"].append("preview.glb")
+
+        if cfg.get("render", True):
+            n_frames = int(cfg.get("frames_per_strip", 6))
+            size = int(cfg.get("render_size", 320))
+            render_strips(rig, preview_objs, baked_actions, clip_reports, out_dir, fps, n_frames, size)
+            for rep in clip_reports:
+                for fr in rep.get("strip_frames", []):
+                    result["files"].append(fr["file"])
+
+        result["clips"] = clip_reports
+        result["ok"] = True
+    except Exception:
+        result["error"] = traceback.format_exc()
+    json.dump(result, open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8"), indent=1)
+
+
+def import_rig(rig_path: str):
+    bpy.ops.import_scene.gltf(filepath=rig_path, bone_heuristic="BLENDER")
+    armatures = [o for o in bpy.context.view_layer.objects if o.type == "ARMATURE"]
+    if not armatures:
+        raise ValueError(f"rig {rig_path!r} contains no ARMATURE")
+    rig = armatures[0]
+    meshes = [o for o in bpy.context.view_layer.objects if o.type == "MESH"]
+    # Clear any actions imported with the rig so only newly baked clips are exported
+    for act in list(bpy.data.actions):
+        bpy.data.actions.remove(act)
+    rig.animation_data_clear()
+    return rig, meshes
+
+
+def reset_pose(rig: bpy.types.Object) -> None:
+    if rig.animation_data:
+        rig.animation_data.action = None
+    for pb in rig.pose.bones:
+        pb.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+
+
+def capture_rest_info(rig: bpy.types.Object, bm: dict) -> dict:
+    reset_pose(rig)
+    info = {"feet": {}, "arms": {}, "chest_rest": (rig.matrix_world @ rig.pose.bones[bm["spine_03"]].matrix).copy()}
+    for side, s in (("R", "r"), ("L", "l")):
+        shin = rig.pose.bones[bm[f"shin_{s}"]]
+        foot = rig.pose.bones[bm[f"foot_{s}"]]
+        toe = rig.pose.bones[bm[f"toe_{s}"]]
+        foot_w = rig.matrix_world @ foot.matrix
+        toe_w = rig.matrix_world @ toe.matrix
+        info["feet"][side] = {
+            "ankle": (rig.matrix_world @ shin.tail).copy(),
+            "ball": toe_w.to_translation().copy(),
+            "across": Vector((1.0, 0.0, 0.0)),  # world +X runs left-to-right across the foot
+            "foot_q": foot_w.to_quaternion().copy(),
+            "toe_q": toe_w.to_quaternion().copy(),
+        }
+        ua = rig.pose.bones[bm[f"upper_arm_{s}"]]
+        la = rig.pose.bones[bm[f"lower_arm_{s}"]]
+        info["arms"][side] = {
+            "reach": ua.length + la.length,
+            "rest_wrist": (rig.matrix_world @ la.tail).copy(),
+            "shoulder": (rig.matrix_world @ ua.head).copy(),
+        }
+    return info
+
+
+def _compute_pole_angle(rig: bpy.types.Object, upper_name: str, lower_name: str, pole_world: Vector) -> float:
+    """Compute exact Blender IK pole_angle so the 2-bone joint bends directly toward `pole_world`."""
+    upper = rig.pose.bones[upper_name]
+    lower = rig.pose.bones[lower_name]
+    a = rig.matrix_world @ upper.head
+    b = rig.matrix_world @ lower.head
+    c = rig.matrix_world @ lower.tail
+    chain = (c - a)
+    if chain.length < 1e-5:
+        return 0.0
+    chain.normalize()
+    # Natural bend direction of upper bone's local +X projected perpendicular to chain
+    bone_x = (rig.matrix_world @ upper.matrix).to_3x3().col[0].normalized()
+    bone_x_perp = bone_x - chain * bone_x.dot(chain)
+    # Desired direction from chain toward the pole target (or toward rest elbow/knee bend)
+    to_pole = pole_world - a
+    pole_perp = to_pole - chain * to_pole.dot(chain)
+    if bone_x_perp.length < 1e-5 or pole_perp.length < 1e-5:
+        return 0.0
+    bone_x_perp.normalize()
+    pole_perp.normalize()
+    cos_a = max(-1.0, min(1.0, bone_x_perp.dot(pole_perp)))
+    ang = math.acos(cos_a)
+    if bone_x_perp.cross(pole_perp).dot(chain) < 0.0:
+        ang = -ang
+    return ang
+
+
+def _make_empty(name: str) -> bpy.types.Object:
+    obj = bpy.data.objects.new(name, None)
+    obj.rotation_mode = "QUATERNION"
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def _key_loc(obj: bpy.types.Object, pos: Vector, frame: int) -> None:
+    obj.location = pos
+    obj.keyframe_insert("location", frame=frame)
+
+
+def _key_rot(obj: bpy.types.Object, q: Quaternion, frame: int) -> None:
+    obj.rotation_quaternion = q
+    obj.keyframe_insert("rotation_quaternion", frame=frame)
+
+
+def _remove_constraints(rig: bpy.types.Object) -> None:
+    for pb in rig.pose.bones:
+        for c in list(pb.constraints):
+            pb.constraints.remove(c)
+
+
+def _apply_spine_and_pelvis(rig: bpy.types.Object, bm: dict, key: dict) -> None:
+    for pb in rig.pose.bones:
+        pb.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+
+    pelvis = rig.pose.bones[bm["pelvis"]]
+    shift_r, shift_f = key.get("shift", (0.0, 0.0))
+    move = char_to_world((shift_r, shift_f, -float(key.get("drop", 0.0))))
+    pelvis.matrix = Matrix.Translation(move) @ pelvis.matrix
+    bpy.context.view_layer.update()
+
+    # Spine bend (forward around +X), twist (right around -Y), lean (right around +Z)
+    spine_names = [bm["spine_01"], bm["spine_02"], bm["spine_03"]]
+    bend = float(key.get("bend", 0.0))
+    twist = float(key.get("twist", 0.0))
+    lean = float(key.get("lean", 0.0))
+    share = 1.0 / len(spine_names)
+    for name in spine_names:
+        pb = rig.pose.bones[name]
+        turn = Euler((
+            math.radians(bend * share),
+            math.radians(-twist * share),
+            math.radians(lean * share),
+        ))
+        pb.matrix_basis = pb.matrix_basis @ turn.to_matrix().to_4x4()
+        bpy.context.view_layer.update()
+
+    # Optional clavicle drop/shrug (positive drops shoulders, negative shrugs up)
+    sh_drop = float(key.get("shoulder_drop", 0.0))
+    if abs(sh_drop) > 1e-4:
+        for s, sign in (("l", 1.0), ("r", -1.0)):
+            cl = rig.pose.bones.get(bm[f"clavicle_{s}"])
+            if cl:
+                cl.matrix_basis = cl.matrix_basis @ Euler((0.0, 0.0, math.radians(-sign * sh_drop))).to_matrix().to_4x4()
+
+    # Head look (counter-rotates slightly or uses explicit yaw/pitch)
+    head_pitch = float(key.get("head_pitch", -bend * 0.45))
+    head_yaw = float(key.get("head_yaw", -twist * 0.40))
+    neck = rig.pose.bones.get(bm["neck"])
+    head = rig.pose.bones.get(bm["head"])
+    if neck:
+        neck.matrix_basis = neck.matrix_basis @ Euler((math.radians(head_pitch * 0.35), math.radians(-head_yaw * 0.35), 0.0)).to_matrix().to_4x4()
+    if head:
+        head.matrix_basis = head.matrix_basis @ Euler((math.radians(head_pitch * 0.65), math.radians(-head_yaw * 0.65), 0.0)).to_matrix().to_4x4()
+    bpy.context.view_layer.update()
+
+
+def _resolve_hands(key: dict, rest_info: dict, clip: dict) -> tuple[Vector, Vector, Vector | None, Vector | None]:
+    """Return character-space (hand_r, hand_l, aim_r, aim_l) for a keyframe."""
+    def_hr = clip.get("default_hand_r")
+    def_hl = clip.get("default_hand_l")
+    hr = Vector(key["hand_r"]) if "hand_r" in key else (Vector(def_hr) if def_hr else Vector((0.32, 0.14, 1.08)))
+    aim_r = Vector(key["aim_r"]) if "aim_r" in key else (Vector(clip["default_aim_r"]) if clip.get("default_aim_r") else None)
+    two_h = key.get("two_handed_grip", clip.get("two_handed_grip"))
+    if two_h is not None and aim_r is not None and aim_r.length > 1e-5:
+        hl = hr - aim_r.normalized() * float(two_h)
+        aim_l = aim_r.copy()
+    else:
+        hl = Vector(key["hand_l"]) if "hand_l" in key else (Vector(def_hl) if def_hl else Vector((-0.32, 0.14, 1.08)))
+        aim_l = Vector(key["aim_l"]) if "aim_l" in key else (Vector(clip["default_aim_l"]) if clip.get("default_aim_l") else None)
+    return hr, hl, aim_r, aim_l
+
+
+def bake_ik_clip(rig: bpy.types.Object, bm: dict, rest_info: dict, clip: dict, fps: int):
+    """Bake a `"poses"` or `"cycle"` clip using 2-bone IK + weapon tracking + level feet."""
+    reset_pose(rig)
+    level_feet = bool(clip.get("level_feet", True))
+    keys = clip["keys"]
+    has_aim_r = any("aim_r" in k for k in keys) or bool(clip.get("default_aim_r"))
+    has_aim_l = (
+        any("aim_l" in k or "two_handed_grip" in k for k in keys)
+        or clip.get("two_handed_grip") is not None
+        or bool(clip.get("default_aim_l"))
+    )
+
+    t_names = ["handR", "handL", "poleR", "poleL", "footR", "footL", "kneeR", "kneeL"]
+    if has_aim_r:
+        t_names.append("aimR")
+    if has_aim_l:
+        t_names.append("aimL")
+    if level_feet:
+        t_names.extend(["soleR", "soleL", "toeR", "toeL"])
+    targets = {n: _make_empty(n) for n in t_names}
+
+    # Compute exact rest-pose pole angles for each arm and leg chain!
+    default_poles = {
+        "R": char_to_world(clip.get("elbow_pole", {}).get("R", (0.55, -0.55, 1.15))),
+        "L": char_to_world(clip.get("elbow_pole", {}).get("L", (-0.55, -0.55, 1.15))),
+    }
+    arm_pole_angles = {}
+    leg_pole_angles = {}
+    for side, s in (("R", "r"), ("L", "l")):
+        # For arms at rest (A-pose), bend goes slightly backward (+Y world = [0, -1, 0] char)
+        sh_w = rest_info["arms"][side]["shoulder"]
+        rest_arm_pole = sh_w + Vector((0.0, 0.8, -0.2))
+        arm_pole_angles[side] = _compute_pole_angle(rig, bm[f"upper_arm_{s}"], bm[f"lower_arm_{s}"], rest_arm_pole)
+        # For legs at rest, knee bends forward (-Y world)
+        hip_w = rig.matrix_world @ rig.pose.bones[bm[f"thigh_{s}"]].head
+        rest_leg_pole = hip_w + Vector((0.0, -0.8, -0.3))
+        leg_pole_angles[side] = _compute_pole_angle(rig, bm[f"thigh_{s}"], bm[f"shin_{s}"], rest_leg_pole)
+
+    # First pass: compute spine/pelvis poses & IK target positions for every key (before constraints)
+    chest_rest = rest_info["chest_rest"]
+    poses = {}
+    reach_warnings = []
+    for key in keys:
+        f = int(key["f"])
+        _apply_spine_and_pelvis(rig, bm, key)
+        chest_now = rig.matrix_world @ rig.pose.bones[bm["spine_03"]].matrix
+        carry = chest_now @ chest_rest.inverted()
+
+        hr_c, hl_c, aim_r_c, aim_l_c = _resolve_hands(key, rest_info, clip)
+        # Apply chest carry if `carry_hands` is true (default False for absolute character-space authoring,
+        # or True when specified so torso twist carries weapon cleanly!)
+        carry_hands = bool(key.get("carry_hands", clip.get("carry_hands", False)))
+        if carry_hands:
+            hr_w = carry @ char_to_world(hr_c)
+            hl_w = carry @ char_to_world(hl_c)
+            aim_r_w = (carry.to_3x3() @ char_to_world(aim_r_c)).normalized() if aim_r_c is not None else None
+            aim_l_w = (carry.to_3x3() @ char_to_world(aim_l_c)).normalized() if aim_l_c is not None else None
+        else:
+            hr_w = char_to_world(hr_c)
+            hl_w = char_to_world(hl_c)
+            aim_r_w = char_to_world(aim_r_c).normalized() if aim_r_c is not None else None
+            aim_l_w = char_to_world(aim_l_c).normalized() if aim_l_c is not None else None
+
+        # Reach check against live posed shoulder
+        for side, s, wrist_w in (("R", "r", hr_w), ("L", "l", hl_w)):
+            sh_now = rig.matrix_world @ rig.pose.bones[bm[f"upper_arm_{s}"]].head
+            reach = rest_info["arms"][side]["reach"]
+            dist = (wrist_w - sh_now).length
+            if dist > reach + 0.03:
+                reach_warnings.append(f"f{f} {side}: {dist:.2f}m > reach {reach:.2f}m")
+
+        _key_loc(targets["handR"], hr_w, f)
+        _key_loc(targets["handL"], hl_w, f)
+        if has_aim_r:
+            _key_loc(targets["aimR"], hr_w + (aim_r_w if aim_r_w is not None else Vector((0.0, -1.0, 0.0))), f)
+        if has_aim_l:
+            _key_loc(targets["aimL"], hl_w + (aim_l_w if aim_l_w is not None else Vector((0.0, -1.0, 0.0))), f)
+
+        elbows = key.get("elbow") or {}
+        steps = key.get("step") or {}
+        toes = key.get("toes") or {}
+        for side in ("R", "L"):
+            pole_w = char_to_world(elbows[side]) if side in elbows else (carry @ default_poles[side])
+            _key_loc(targets["pole" + side], pole_w, f)
+
+            st = rest_info["feet"][side]
+            ankle = st["ankle"].copy()
+            foot_q = st["foot_q"].copy()
+            toe_deg = float(toes.get(side, 0.0))
+            if abs(toe_deg) > 1e-3 and level_feet:
+                lift_q = Quaternion(st["across"], math.radians(toe_deg))
+                ankle = st["ball"] + lift_q @ (ankle - st["ball"])
+                foot_q = lift_q @ foot_q
+            step_v = steps.get(side, (0.0, 0.0, 0.0))
+            ankle = ankle + char_to_world(step_v)
+            _key_loc(targets["foot" + side], ankle, f)
+            if level_feet:
+                _key_rot(targets["sole" + side], foot_q, f)
+                _key_rot(targets["toe" + side], st["toe_q"], f)
+            _key_loc(targets["knee" + side], ankle + char_to_world((0.0, 0.9, 0.45)), f)
+
+        poses[f] = {pb.name: pb.matrix_basis.copy() for pb in rig.pose.bones}
+
+    # Insert FK spine/pelvis/head keyframes
+    rig.animation_data_clear()
+    for f, pose in poses.items():
+        for pb in rig.pose.bones:
+            pb.matrix_basis = pose[pb.name]
+            pb.keyframe_insert("location", frame=f)
+            pb.keyframe_insert("rotation_quaternion", frame=f)
+
+    # Apply per-key easing across all target & rig curves (Blender 5.1 channelbag safe!)
+    ease_modes = {int(k["f"]): EASES.get(k.get("ease", "smooth"), EASES["smooth"]) for k in keys}
+    for obj in [*targets.values(), rig]:
+        ad = obj.animation_data
+        if not ad or not ad.action:
+            continue
+        for fc in action_fcurves(ad.action):
+            for kp in fc.keyframe_points:
+                kp.interpolation, kp.easing = ease_modes.get(round(kp.co.x), EASES["smooth"])
+
+    # Attach IK & tracking constraints
+    for side, s in (("R", "r"), ("L", "l")):
+        ik_a = rig.pose.bones[bm[f"lower_arm_{s}"]].constraints.new("IK")
+        ik_a.target = targets["hand" + side]
+        ik_a.chain_count = 2
+        ik_a.pole_target = targets["pole" + side]
+        ik_a.pole_angle = arm_pole_angles[side]
+
+        ik_l = rig.pose.bones[bm[f"shin_{s}"]].constraints.new("IK")
+        ik_l.target = targets["foot" + side]
+        ik_l.chain_count = 2
+        ik_l.pole_target = targets["knee" + side]
+        ik_l.pole_angle = leg_pole_angles[side]
+
+    if has_aim_r:
+        tr = rig.pose.bones[bm["hand_r"]].constraints.new("DAMPED_TRACK")
+        tr.target = targets["aimR"]
+        tr.track_axis = "TRACK_Z"
+    if has_aim_l:
+        tl = rig.pose.bones[bm["hand_l"]].constraints.new("DAMPED_TRACK")
+        tl.target = targets["aimL"]
+        tl.track_axis = "TRACK_Z"
+    if level_feet:
+        for side, s in (("R", "r"), ("L", "l")):
+            cf = rig.pose.bones[bm[f"foot_{s}"]].constraints.new("COPY_ROTATION")
+            cf.target = targets["sole" + side]
+            ct = rig.pose.bones[bm[f"toe_{s}"]].constraints.new("COPY_ROTATION")
+            ct.target = targets["toe" + side]
+
+    # Bake full visual pose into a clean standalone Action
+    last = int(clip["frames"])
+    bpy.context.scene.frame_start = 0
+    bpy.context.scene.frame_end = last
+    bpy.context.view_layer.objects.active = rig
+    for obj in bpy.context.view_layer.objects:
+        obj.select_set(obj == rig)
+    bpy.ops.object.mode_set(mode="POSE")
+    bpy.ops.pose.select_all(action="SELECT")
+    bpy.ops.nla.bake(
+        frame_start=0,
+        frame_end=last,
+        only_selected=False,
+        visual_keying=True,
+        clear_constraints=False,
+        use_current_action=False,
+        bake_types={"POSE"},
+    )
+    bpy.ops.object.mode_set(mode="OBJECT")
+    baked = rig.animation_data.action
+    baked.name = clip["name"]
+    baked.use_fake_user = True
+
+    _remove_constraints(rig)
+    for obj in targets.values():
+        bpy.data.objects.remove(obj, do_unlink=True)
+
+    cf = measure_contact_fraction(rig, bm["hand_r"], baked)
+    rep = {
+        "name": clip["name"],
+        "kind": clip["kind"],
+        "frames": last,
+        "loop": bool(clip.get("loop", False)),
+        "duration_s": round(last / fps, 3),
+        "contact_fraction": round(cf, 3),
+        "reach_warnings": reach_warnings,
+    }
+    return baked, rep
+
+
+def bake_additive_clip(rig: bpy.types.Object, bm: dict, clip: dict, fps: int):
+    """Bake an additive posture/mood layer as pure rest-relative bone deltas (zero IK)."""
+    reset_pose(rig)
+    rig.animation_data_clear()
+    rig.animation_data_create()
+    act = bpy.data.actions.new(clip["name"])
+    act.use_fake_user = True
+    rig.animation_data.action = act
+
+    last = int(clip["frames"])
+    spine_bend = float(clip.get("spine_bend", 0.0))
+    spine_lean = float(clip.get("spine_lean", 0.0))
+    head_pitch = float(clip.get("head_pitch", 0.0))
+    head_yaw = float(clip.get("head_yaw", 0.0))
+    shoulder_drop = float(clip.get("shoulder_drop", 0.0))
+    shoulder_roll = float(clip.get("shoulder_roll", 0.0))
+    arm_spread = float(clip.get("arm_spread", 0.0))
+    hip_drop = float(clip.get("hip_drop", 0.0))
+    breath_amp = float(clip.get("breath_amp", 2.0))
+    breath_cycles = float(clip.get("breath_cycles", 1.0))
+    tremor_amp = float(clip.get("tremor_amp", 0.0))
+
+    spine_names = [bm["spine_01"], bm["spine_02"], bm["spine_03"]]
+    pelvis = rig.pose.bones[bm["pelvis"]]
+    neck = rig.pose.bones.get(bm["neck"])
+    head = rig.pose.bones.get(bm["head"])
+
+    for f in range(last + 1):
+        phase = f / max(last, 1)
+        breath = math.sin(2.0 * math.pi * breath_cycles * phase)
+        tremor = math.sin(2.0 * math.pi * 6.0 * phase) * tremor_amp if tremor_amp > 0.0 else 0.0
+
+        # Subtle pelvis drop delta (in pelvis local +Y = up, so -hip_drop lowers hips)
+        if abs(hip_drop) > 1e-5 or abs(breath_amp) > 1e-5:
+            pelvis.location = Vector((0.0, -hip_drop + breath * 0.004 * breath_amp, 0.0))
+            pelvis.keyframe_insert("location", frame=f)
+
+        # Spine bend + breathing heave + optional aggressive tremor
+        cur_bend = spine_bend + breath * breath_amp
+        share = 1.0 / len(spine_names)
+        for name in spine_names:
+            pb = rig.pose.bones[name]
+            pb.rotation_quaternion = Euler((
+                math.radians(cur_bend * share),
+                math.radians(tremor * 0.5),
+                math.radians(spine_lean * share),
+            )).to_quaternion()
+            pb.keyframe_insert("rotation_quaternion", frame=f)
+
+        # Head pitch/yaw counter/droop
+        if neck:
+            neck.rotation_quaternion = Euler((math.radians(head_pitch * 0.35), math.radians(-head_yaw * 0.35), 0.0)).to_quaternion()
+            neck.keyframe_insert("rotation_quaternion", frame=f)
+        if head:
+            head.rotation_quaternion = Euler((
+                math.radians(head_pitch * 0.65 - breath * breath_amp * 0.3),
+                math.radians(-head_yaw * 0.65 - tremor),
+                0.0,
+            )).to_quaternion()
+            head.keyframe_insert("rotation_quaternion", frame=f)
+
+        # Shoulders & upper arms
+        for s, sign in (("l", 1.0), ("r", -1.0)):
+            cl = rig.pose.bones.get(bm[f"clavicle_{s}"])
+            if cl:
+                cl.rotation_quaternion = Euler((
+                    math.radians(shoulder_roll + breath * breath_amp * 0.35),
+                    0.0,
+                    math.radians(-sign * (shoulder_drop + breath * breath_amp * 0.45)),
+                )).to_quaternion()
+                cl.keyframe_insert("rotation_quaternion", frame=f)
+            ua = rig.pose.bones.get(bm[f"upper_arm_{s}"])
+            if ua and abs(arm_spread) > 1e-4:
+                ua.rotation_quaternion = Euler((
+                    0.0,
+                    0.0,
+                    math.radians(sign * arm_spread),
+                )).to_quaternion()
+                ua.keyframe_insert("rotation_quaternion", frame=f)
+
+    rep = {
+        "name": clip["name"],
+        "kind": "additive",
+        "frames": last,
+        "loop": bool(clip.get("loop", True)),
+        "duration_s": round(last / fps, 3),
+        "contact_fraction": None,
+        "reach_warnings": [],
+    }
+    return act, rep
+
+
+def measure_contact_fraction(rig: bpy.types.Object, hand_bone: str, action: bpy.types.Action, samples: int = 120) -> float:
+    rig.animation_data_create()
+    rig.animation_data.action = action
+    start, end = action.frame_range
+    if end <= start:
+        return 0.0
+    scene = bpy.context.scene
+    prev, best, best_at = None, -1.0, 0.0
+    for i in range(samples + 1):
+        t = start + (end - start) * i / samples
+        scene.frame_set(int(t), subframe=t - int(t))
+        pos = (rig.matrix_world @ rig.pose.bones[hand_bone].head).copy()
+        if prev is not None:
+            spd = (pos - prev).length
+            if spd > best:
+                best, best_at = spd, (t - start) / (end - start)
+        prev = pos
+    return best_at
+
+
+def attach_preview_armor(rig: bpy.types.Object, armor_paths: list[str]) -> list[bpy.types.Object]:
+    """Import pre-skinned armor .glb meshes and bind their Armature modifier to `rig`."""
+    attached = []
+    for path in armor_paths:
+        if not os.path.isfile(path):
+            continue
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=path, bone_heuristic="BLENDER")
+        imported = [o for o in bpy.data.objects if o not in before]
+        for o in imported:
+            if o.type == "MESH":
+                o.parent = rig
+                o.matrix_parent_inverse = rig.matrix_world.inverted()
+                for m in list(o.modifiers):
+                    if m.type == "ARMATURE":
+                        o.modifiers.remove(m)
+                mod = o.modifiers.new("Armature", "ARMATURE")
+                mod.object = rig
+                attached.append(o)
+        for o in imported:
+            if o.type != "MESH" and o.name in bpy.data.objects:
+                bpy.data.objects.remove(o, do_unlink=True)
+    return attached
+
+
+def attach_preview_props(rig: bpy.types.Object, bm: dict, props: list[dict]) -> list[bpy.types.Object]:
+    """Import prop .glb meshes (weapons, shields) and bone-parent them cleanly to socket bones."""
+    attached = []
+    reset_pose(rig)
+    for spec in props:
+        path = spec["path"]
+        if not os.path.isfile(path):
+            continue
+        bone_key = spec.get("bone", "socket_hand_r")
+        bone_name = bm.get(bone_key, bone_key)
+        if bone_name not in rig.data.bones:
+            continue
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=path, bone_heuristic="BLENDER")
+        imported = [o for o in bpy.data.objects if o not in before]
+        meshes = [o for o in imported if o.type == "MESH"]
+        # Join multi-part prop meshes cleanly so one rigid transform drives the prop
+        if len(meshes) > 1:
+            bpy.ops.object.select_all(action="DESELECT")
+            for m in meshes:
+                m.select_set(True)
+            bpy.context.view_layer.objects.active = meshes[0]
+            bpy.ops.object.join()
+            meshes = [bpy.context.view_layer.objects.active]
+        for o in imported:
+            if o not in meshes and o.name in bpy.data.objects:
+                bpy.data.objects.remove(o, do_unlink=True)
+        if not meshes:
+            continue
+        obj = meshes[0]
+        # Reset object world matrix, then apply Blender-Z-up -> bone-+Y alignment (-90° X) plus user offset/rot
+        obj.parent = rig
+        obj.parent_type = "BONE"
+        obj.parent_bone = bone_name
+        # In Blender BONE parenting, origin sits at the bone's TAIL by default; shift back by -bone.length along Y to sit at HEAD (palm)!
+        bone_len = rig.data.bones[bone_name].length
+        off = Vector(spec.get("offset", (0.0, 0.0, 0.0)))
+        rot_deg = spec.get("rot_deg", (0.0, 0.0, 0.0))
+        scale = float(spec.get("scale", 1.0))
+        # Align prop +Z (blade up) to bone +Y (head->tail): rotate -90 deg around X
+        base_rot = Euler((math.radians(-90.0), 0.0, 0.0)).to_matrix().to_4x4()
+        user_rot = Euler([math.radians(a) for a in rot_deg]).to_matrix().to_4x4()
+        local_m = (
+            Matrix.Translation(Vector((0.0, -bone_len, 0.0)) + off)
+            @ base_rot
+            @ user_rot
+            @ Matrix.Scale(scale, 4)
+        )
+        obj.matrix_parent_inverse = Matrix.Identity(4)
+        obj.matrix_basis = local_m
+        attached.append(obj)
+    return attached
+
+
+def export_animated(path: str, objects: list[bpy.types.Object]) -> None:
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in objects:
+        if obj.name in bpy.data.objects:
+            obj.select_set(True)
+    with job_utils.long_path_isdir():
+        bpy.ops.export_scene.gltf(
+            filepath=os.path.normpath(path),
+            export_format="GLB",
+            use_selection=True,
+            export_animations=True,
+            export_animation_mode="ACTIONS",
+            export_force_sampling=True,
+            export_frame_step=1,
+            export_skins=True,
+            export_morph=False,
+            export_yup=True,
+            export_apply=False,
+        )
+
+
+def render_strips(
+    rig: bpy.types.Object,
+    meshes: list[bpy.types.Object],
+    actions: list[bpy.types.Action],
+    reports: list[dict],
+    out_dir: str,
+    fps: int,
+    n_frames: int,
+    size: int,
+) -> None:
+    """Render N evenly spaced 3/4 workbench frames per clip for fast contact-sheet inspection."""
+    scene = bpy.context.scene
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.render.resolution_x = scene.render.resolution_y = size
+    world = bpy.data.worlds.new("AnimWorld")
+    scene.world = world
+    job_utils.style(scene, world, "shaded")
+
+    # Add a subtle ground disc so stance, hip drop, and foot planting read immediately
+    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=1.25, depth=0.02, location=(0.0, 0.0, -0.01))
+    floor = bpy.context.active_object
+    fmat = bpy.data.materials.new("Ground")
+    fmat.diffuse_color = (0.24, 0.26, 0.29, 1.0)
+    floor.data.materials.append(fmat)
+
+    # Frame around a generous 2.6m vertical hero bounding box so weapons & overhead swings never clip
+    centre = Vector((0.0, -0.05, 1.08))
+    extent = 2.65
+    cam = job_utils.camera(extent)
+    # Hero 3/4 view showing both depth and silhouette
+    job_utils.aim(cam, centre, Vector((-0.58, 0.78, -0.22)), extent)
+
+    rig.animation_data_create()
+    for act, rep in zip(actions, reports):
+        rig.animation_data.action = act
+        last = max(1, int(rep["frames"]))
+        # Sample frames across [0..last] (for loops stop slightly before last so frame 0 != last duplicate)
+        span = last - 1 if rep.get("loop") and last > n_frames else last
+        sample_frames = [round(span * i / max(1, n_frames - 1)) for i in range(n_frames)]
+        strip = []
+        for idx, fr in enumerate(sample_frames):
+            scene.frame_set(fr)
+            bpy.context.view_layer.update()
+            rel = f"renders/{rep['name']}_f{idx:02d}.png"
+            scene.render.filepath = os.path.join(out_dir, rel)
+            bpy.ops.render.render(write_still=True)
+            strip.append({"frame": fr, "time_s": round(fr / fps, 3), "file": rel})
+        rep["strip_frames"] = strip
+
+    bpy.data.objects.remove(floor, do_unlink=True)
+
+
+if __name__ == "__main__":
+    main()
