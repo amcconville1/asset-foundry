@@ -1,6 +1,12 @@
-"""Animation bundle spec validation and procedural locomotion cycle keyframe generator.
+"""Animation bundle spec validation and biomechanical procedural motion generators.
 
 All coordinates in clip specs use intuitive character space `[right, forward, up]` in metres.
+Supports four clip kinds:
+- `poses`: explicit keyframes with IK/FK solving and curve easing.
+- `cycle`: dense 16-phase biomechanical Walk/Jog/Sprint gait generator with inertia-lagged weapon carry.
+- `swing`: dense per-frame circular/spherical weapon-arc generator with hip-lead, torso-whip,
+           wrist blade-lag/snap, and damped follow-through settle.
+- `additive`: pure rest-relative bone deltas for posture/mood layers.
 """
 
 from __future__ import annotations
@@ -10,7 +16,7 @@ import math
 from pathlib import Path
 
 VALID_EASES = {"linear", "smooth", "in", "out"}
-VALID_KINDS = {"poses", "cycle", "additive"}
+VALID_KINDS = {"poses", "cycle", "swing", "additive"}
 
 DEFAULT_BONE_MAP: dict[str, str] = {
     "root": "root",
@@ -45,24 +51,85 @@ DEFAULT_BONE_MAP: dict[str, str] = {
 }
 
 
-def expand_cycle(clip: dict) -> list[dict]:
-    """Expand a `kind: "cycle"` locomotion spec into 9 seamlessly looping keyframes.
+def _smootherstep(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 
-    Standard 8-phase gait cycle (contact -> down -> passing -> up -> mirror contact -> ... -> contact)
-    with optional upper-body weapon carry overrides so armed runs stay poised and grounded.
+
+def _lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+def _lerp3(a: list[float], b: list[float], t: float) -> list[float]:
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+
+
+def _norm3(v: list[float]) -> list[float]:
+    n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if n < 1e-6:
+        return [0.0, 1.0, 0.0]
+    return [v[0] / n, v[1] / n, v[2] / n]
+
+
+def _rot_vec(v: list[float], roll_deg: float, pitch_deg: float, yaw_deg: float) -> list[float]:
+    """Rotate character-space vector [r, f, u] by roll (about forward), pitch (about right), yaw (about up)."""
+    x, y, z = v
+    # Roll around forward (+Y)
+    if abs(roll_deg) > 1e-5:
+        cr, sr = math.cos(math.radians(roll_deg)), math.sin(math.radians(roll_deg))
+        x, z = x * cr - z * sr, x * sr + z * cr
+    # Pitch around right (+X): positive pitches forward (+Y) up (+Z)
+    if abs(pitch_deg) > 1e-5:
+        cp, sp = math.cos(math.radians(pitch_deg)), math.sin(math.radians(pitch_deg))
+        y, z = y * cp - z * sp, y * sp + z * cp
+    # Yaw around up (+Z): positive turns forward (+Y) right (+X)
+    if abs(yaw_deg) > 1e-5:
+        cy, sy = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+        x, y = x * cy + y * sy, -x * sy + y * cy
+    return [x, y, z]
+
+
+def _gait_foot(phase: float, stride: float, lift: float, stance_duty: float) -> tuple[float, float, float]:
+    """Asymmetric biomechanical foot curve for one leg (phase in [0, 1)).
+
+    During [0, stance_duty): foot glides smoothly backward on the ground from +stride/2 to -stride/2
+    with late push-off heel lift.
+    During [stance_duty, 1): foot whips briskly forward through swing with natural arc height.
+    Returns `(forward_m, up_m, toe_lift_deg)`.
     """
+    p = phase % 1.0
+    half = stride * 0.5
+    if p < stance_duty:
+        u = p / stance_duty
+        # Smooth ground contact travel (planted foot moves steadily back relative to hips)
+        fwd = half - stride * u
+        up = 0.0
+        # Heel lifts cleanly during the final 35% of stance (toe-off propulsion)
+        toe = _smootherstep((u - 0.65) / 0.35) * 34.0 if u > 0.65 else 0.0
+        return fwd, up, toe
+    u = (p - stance_duty) / (1.0 - stance_duty)
+    # Brisk minimum-jerk forward swing with slightly earlier apex for athletic knee drive
+    fwd = -half + stride * _smootherstep(u)
+    up = math.sin(math.pi * (u ** 0.85)) * lift
+    toe = (1.0 - _smootherstep(u / 0.35)) * 28.0 if u < 0.35 else 0.0
+    return fwd, up, toe
+
+
+def expand_cycle(clip: dict) -> list[dict]:
+    """Expand a `kind: "cycle"` locomotion spec into dense, seamlessly looping biomechanical keyframes."""
     frames = int(clip["frames"])
-    stride = float(clip.get("stride_length", 0.56))
-    half_s = stride * 0.5
+    stride = float(clip.get("stride_length", 0.72))
     width = float(clip.get("stride_width", 0.03))
-    lift = float(clip.get("lift_height", 0.14))
-    base_drop = float(clip.get("hip_drop", 0.05))
-    bob = float(clip.get("hip_bob", 0.035))
-    sway = float(clip.get("hip_sway", 0.025))
-    bend = float(clip.get("torso_lean", 12.0))
-    twist_amp = float(clip.get("torso_twist", 10.0))
-    arm_swing = float(clip.get("arm_swing", 0.24))
-    carry_bob = float(clip.get("carry_bob_scale", 0.45))
+    lift = float(clip.get("lift_height", 0.16))
+    stance_duty = float(clip.get("stance_duty", 0.44))
+    base_drop = float(clip.get("hip_drop", 0.07))
+    bob = float(clip.get("hip_bob", 0.042))
+    sway = float(clip.get("hip_sway", 0.028))
+    bend = float(clip.get("torso_lean", 14.0))
+    twist_amp = float(clip.get("torso_twist", 11.0))
+    lean_amp = float(clip.get("torso_roll", 3.5))
+    arm_swing = float(clip.get("arm_swing", 0.28))
+    carry_bob = float(clip.get("carry_bob_scale", 0.55))
 
     carry_r = clip.get("carry_hand_r")
     carry_aim_r = clip.get("carry_aim_r")
@@ -71,35 +138,39 @@ def expand_cycle(clip: dict) -> list[dict]:
     two_hand = clip.get("two_handed_grip")
     elbow = clip.get("elbow")
 
+    # Dense sampling (at least 16 intervals, capped at frames so every frame is strictly increasing)
+    steps = min(frames, max(12, min(16, frames)))
     keys: list[dict] = []
-    # 8 intervals -> 9 keys (index 0 and 8 are identical phase for seamless loop)
-    for idx in range(9):
-        phase = idx / 8.0
+    for idx in range(steps + 1):
+        phase = idx / steps
         f = round(frames * phase)
+        if keys and f <= keys[-1]["f"]:
+            continue
         ang = 2.0 * math.pi * phase
-        # Left foot forward at phase=0, Right foot forward at phase=0.5
-        lf_fwd = math.cos(ang) * half_s
-        rf_fwd = -math.cos(ang) * half_s
-        # Swing foot lifts during its forward swing (sin > 0 for R, sin < 0 for L)
-        rf_up = max(0.0, math.sin(ang)) * lift
-        lf_up = max(0.0, -math.sin(ang)) * lift
-        # Heel lift during push-off
-        rf_toe = max(0.0, math.sin(ang - 0.55)) * 28.0
-        lf_toe = max(0.0, -math.sin(ang - 0.55)) * 28.0
-        # Double-frequency vertical bob (lowest at down phase ~1/8 & 5/8, highest at up ~3/8 & 7/8)
-        vert_bob = -math.sin(2.0 * ang) * bob
+        # Left leg strikes at phase=0.0, Right leg strikes at phase=0.5
+        lf_fwd, lf_up, lf_toe = _gait_foot(phase, stride, lift, stance_duty)
+        rf_fwd, rf_up, rf_toe = _gait_foot(phase + 0.5, stride, lift, stance_duty)
+
+        # Double-frequency hip vertical bounce: dips right after heel-strike (weight absorption), rises mid-stance
+        vert_bob = -math.sin(2.0 * ang + 0.35) * bob
         drop = base_drop - vert_bob
-        # Weight shifts over stance leg
+        # Weight shifts over the grounded stance leg
         lat_shift = -math.sin(ang) * sway
-        # Counter-rotation: chest twists opposite hips (right shoulder forward when left leg forward)
+        # Counter-rotation: chest twists opposite hip stride, slight athletic roll into stance leg
         twist = -math.cos(ang) * twist_amp
+        roll = math.sin(ang) * lean_amp
+
+        # Inertia-lagged weapon bob (lags ~45 deg behind hip bounce so heavy weapons feel weighty!)
+        lag_bob = -math.sin(2.0 * ang - 0.45) * bob * carry_bob
+        lag_sway = math.cos(ang - 0.35) * 0.028
 
         key: dict = {
             "f": f,
             "drop": round(drop, 4),
             "shift": [round(lat_shift, 4), 0.0],
-            "bend": round(bend + math.sin(2.0 * ang) * 2.0, 2),
+            "bend": round(bend + math.sin(2.0 * ang) * 2.4, 2),
             "twist": round(twist, 2),
+            "lean": round(roll, 2),
             "step": {
                 "L": [round(-width, 4), round(lf_fwd, 4), round(lf_up, 4)],
                 "R": [round(width, 4), round(rf_fwd, 4), round(rf_up, 4)],
@@ -108,49 +179,232 @@ def expand_cycle(clip: dict) -> list[dict]:
                 "L": round(lf_toe, 1),
                 "R": round(rf_toe, 1),
             },
-            "ease": "smooth",
+            "ease": "linear" if steps >= 12 else "smooth",
         }
         if carry_r is not None:
-            # Slight rhythmic heave on the carried weapon hand
-            dz = vert_bob * carry_bob
-            df = math.cos(ang) * 0.025
             key["hand_r"] = [
-                round(carry_r[0], 4),
-                round(carry_r[1] + df, 4),
-                round(carry_r[2] + dz, 4),
+                round(carry_r[0] + lag_sway * 0.6, 4),
+                round(carry_r[1] + lag_sway, 4),
+                round(carry_r[2] + lag_bob, 4),
             ]
         else:
             key["hand_r"] = [
                 0.28,
-                round(0.08 + math.cos(ang) * arm_swing, 4),
-                round(1.06 + abs(math.cos(ang)) * 0.07, 4),
+                round(0.08 + math.cos(ang - 0.15) * arm_swing, 4),
+                round(1.04 + max(0.0, math.cos(ang - 0.15)) * 0.12, 4),
             ]
 
         if carry_aim_r is not None:
-            key["aim_r"] = list(carry_aim_r)
+            # Subtle dynamic pitch/yaw breathe on blade aim while running
+            aim_wobble = _rot_vec(list(carry_aim_r), 0.0, math.sin(2.0 * ang - 0.4) * 4.5, math.cos(ang) * 5.0)
+            key["aim_r"] = [round(c, 4) for c in _norm3(aim_wobble)]
 
         if two_hand is not None:
             key["two_handed_grip"] = float(two_hand)
         elif carry_l is not None:
-            dz = vert_bob * carry_bob
-            df = -math.cos(ang) * 0.02
             key["hand_l"] = [
-                round(carry_l[0], 4),
-                round(carry_l[1] + df, 4),
-                round(carry_l[2] + dz, 4),
+                round(carry_l[0] - lag_sway * 0.5, 4),
+                round(carry_l[1] - lag_sway * 0.8, 4),
+                round(carry_l[2] + lag_bob, 4),
             ]
             if carry_aim_l is not None:
                 key["aim_l"] = list(carry_aim_l)
         else:
             key["hand_l"] = [
                 -0.28,
-                round(0.08 - math.cos(ang) * arm_swing, 4),
-                round(1.06 + abs(math.cos(ang)) * 0.07, 4),
+                round(0.08 - math.cos(ang - 0.15) * arm_swing, 4),
+                round(1.04 + max(0.0, -math.cos(ang - 0.15)) * 0.12, 4),
             ]
 
         if elbow:
             key["elbow"] = copy.deepcopy(elbow)
         keys.append(key)
+
+    # Guarantee exact final frame matches frame 0 for seamless looping
+    if keys[-1]["f"] != frames:
+        end_k = copy.deepcopy(keys[0])
+        end_k["f"] = frames
+        keys.append(end_k)
+    else:
+        for k_name in ("drop", "shift", "bend", "twist", "lean", "step", "toes", "hand_r", "hand_l", "aim_r", "aim_l"):
+            if k_name in keys[0]:
+                keys[-1][k_name] = copy.deepcopy(keys[0][k_name])
+    return keys
+
+
+def _swing_progress(u: float, windup: float, contact: float, follow: float) -> tuple[float, float]:
+    """Biomechanical swing progress `s` in [-0.12..1.08] and normalized angular velocity `vel` in [-1..1].
+
+    - [0..windup]: smooth coil back from neutral guard (or ready) to `s = 0.0` (loaded windup)
+    - [windup..contact]: explosive cubic whip acceleration through impact (`s = 0.0 -> 0.62`)
+    - [contact..follow]: powerful follow-through sweep (`s = 0.62 -> 1.0`, slight overshoot `1.04`)
+    - [follow..1.0]: smooth damped settle back toward guard
+    """
+    u = max(0.0, min(1.0, u))
+    if u <= windup:
+        t = u / max(windup, 1e-4)
+        # Smooth ease into loaded coil
+        return _smootherstep(t), 0.0
+    if u <= contact:
+        t = (u - windup) / max(contact - windup, 1e-4)
+        # Explosive whip: accelerates hard into impact (ease-in cubic)
+        p = t * t * (2.2 - 1.2 * t)
+        vel = min(1.0, t * 1.4)
+        return 1.0 + p * 0.62, vel
+    if u <= follow:
+        t = (u - contact) / max(follow - contact, 1e-4)
+        # Decelerating follow-through with slight organic overshoot
+        p = 1.0 - (1.0 - t) ** 2.4
+        vel = max(0.0, 1.0 - t * 1.15)
+        return 1.62 + p * 0.42, vel
+    t = (u - follow) / max(1.0 - follow, 1e-4)
+    return 2.04 + _smootherstep(t) * 0.96, 0.0
+
+
+def expand_swing(clip: dict) -> list[dict]:
+    """Expand a `kind: "swing"` spec into dense per-frame curved-arc biomechanical keyframes.
+
+    The sword hand travels along a true circular arc around `arc_center` tilted by `plane_roll_deg`
+    and `plane_pitch_deg`, while hips & spine lead the arms by 1-2 frames and the blade tip lags
+    during windup then whips ahead at contact for genuine weight and snap.
+    """
+    frames = int(clip["frames"])
+    windup_f = float(clip.get("windup_frac", 0.28))
+    contact_f = float(clip.get("contact_frac", 0.50))
+    follow_f = float(clip.get("follow_frac", 0.72))
+
+    # Guard start/end poses (so swings start & finish seamlessly from/into Combat Idle!)
+    guard_hand = list(clip.get("guard_hand_r", [0.14, 0.28, 1.10]))
+    guard_aim = _norm3(list(clip.get("guard_aim_r", [-0.30, 0.70, 0.64])))
+    guard_twist = float(clip.get("guard_twist", 12.0))
+    guard_bend = float(clip.get("guard_bend", 10.0))
+    guard_drop = float(clip.get("guard_drop", 0.09))
+
+    # Circular arc definition in character space [right, forward, up]
+    # Angle 0 deg = straight forward (+Y), +90 deg = character right (+X), -90 deg = character left (-X)
+    arc_center = list(clip.get("arc_center", [0.02, 0.08, 1.16]))
+    arc_radius = float(clip.get("arc_radius", 0.36))
+    arc_start = float(clip.get("arc_start_deg", 78.0))
+    arc_end = float(clip.get("arc_end_deg", -72.0))
+    plane_roll = float(clip.get("plane_roll_deg", 0.0))    # tilt arc diagonally (or 90 deg for overhead vertical!)
+    plane_pitch = float(clip.get("plane_pitch_deg", 0.0))  # pitch arc up/down
+    blade_lag_deg = float(clip.get("blade_lag_deg", 26.0)) # blade trails during windup, snaps ahead at contact!
+    blade_pitch_deg = float(clip.get("blade_pitch_deg", 6.0))
+
+    twist_windup = float(clip.get("twist_windup", 42.0))
+    twist_follow = float(clip.get("twist_follow", -40.0))
+    bend_windup = float(clip.get("bend_windup", 6.0))
+    bend_impact = float(clip.get("bend_impact", 20.0))
+    drop_windup = float(clip.get("drop_windup", 0.08))
+    drop_impact = float(clip.get("drop_impact", 0.14))
+    lunge_fwd = float(clip.get("lunge_fwd", 0.16))
+    lunge_foot = str(clip.get("lunge_foot", "R"))
+
+    two_hand = clip.get("two_handed_grip")
+    off_guard = clip.get("off_hand_guard")
+    off_peak = clip.get("off_hand_peak", off_guard)
+    off_aim = clip.get("off_aim")
+
+    sweep_dir = 1.0 if arc_end >= arc_start else -1.0
+
+    def eval_arc(angle_deg: float, extra_aim_deg: float) -> tuple[list[float], list[float]]:
+        rad = math.radians(angle_deg)
+        # Base unit point on horizontal arc: 0 deg -> +Y (forward), +90 -> +X (right)
+        local_pt = [math.sin(rad) * arc_radius, math.cos(rad) * arc_radius, 0.0]
+        pt_rot = _rot_vec(local_pt, plane_roll, plane_pitch, 0.0)
+        hand = [arc_center[i] + pt_rot[i] for i in range(3)]
+
+        # Radial outward + tangential whip blade direction
+        aim_rad = math.radians(angle_deg + extra_aim_deg)
+        local_aim = [math.sin(aim_rad), math.cos(aim_rad), math.sin(math.radians(blade_pitch_deg))]
+        aim = _norm3(_rot_vec(local_aim, plane_roll, plane_pitch, 0.0))
+        return hand, aim
+
+    keys: list[dict] = []
+    for f in range(frames + 1):
+        u = f / max(frames, 1)
+        # Kinetic chain phase shifts: hips lead by 2 frames, spine leads by 1 frame!
+        u_hip = min(1.0, (f + 2.0) / max(frames, 1)) if f < frames else 1.0
+        u_spine = min(1.0, (f + 1.0) / max(frames, 1)) if f < frames else 1.0
+
+        stage_arm, whip_vel = _swing_progress(u, windup_f, contact_f, follow_f)
+        stage_spine, _ = _swing_progress(u_spine, windup_f, contact_f, follow_f)
+        stage_hip, _ = _swing_progress(u_hip, windup_f, contact_f, follow_f)
+
+        # Evaluate circular arc hand + blade aim with lag-to-snap wrist whip!
+        if stage_arm <= 1.0:
+            # Smooth windup from guard into arc_start (blade lags behind sweep direction)
+            start_hand, start_aim = eval_arc(arc_start, -sweep_dir * blade_lag_deg)
+            hand_r = _lerp3(guard_hand, start_hand, stage_arm)
+            aim_r = _norm3(_lerp3(guard_aim, start_aim, stage_arm))
+        elif stage_arm <= 2.04:
+            # True circular sweep along arc from arc_start -> arc_end!
+            s = min(1.04, stage_arm - 1.0)
+            ang = _lerp(arc_start, arc_end, s)
+            # Blade lags during early whip, snaps sharply ahead through contact and follow-through!
+            blade_offset = _lerp(-sweep_dir * blade_lag_deg, sweep_dir * (blade_lag_deg * 0.85), _smootherstep(min(1.0, s * 1.25)))
+            hand_r, aim_r = eval_arc(ang, blade_offset)
+        else:
+            # Smooth settle back from arc_end to combat guard
+            t = min(1.0, (stage_arm - 2.04) / 0.96)
+            end_hand, end_aim = eval_arc(arc_end, sweep_dir * (blade_lag_deg * 0.7))
+            hand_r = _lerp3(end_hand, guard_hand, t)
+            aim_r = _norm3(_lerp3(end_aim, guard_aim, t))
+
+        # Spine twist & bend (leading the arms by 1 frame!)
+        if stage_spine <= 1.0:
+            twist = _lerp(guard_twist, twist_windup, stage_spine)
+            bend = _lerp(guard_bend, bend_windup, stage_spine)
+        elif stage_spine <= 2.04:
+            s = min(1.04, stage_spine - 1.0)
+            twist = _lerp(twist_windup, twist_follow, min(1.0, s))
+            bend = _lerp(bend_windup, bend_impact, math.sin(min(1.0, s) * math.pi * 0.75))
+        else:
+            t = min(1.0, (stage_spine - 2.04) / 0.96)
+            twist = _lerp(twist_follow, guard_twist, t)
+            bend = _lerp(bend_impact * 0.75, guard_bend, t)
+
+        # Hip drop, forward lunge & step (leading by 2 frames!)
+        if stage_hip <= 1.0:
+            drop = _lerp(guard_drop, drop_windup, stage_hip)
+            lunge = _lerp(0.0, -0.04, stage_hip)
+        elif stage_hip <= 2.04:
+            s = min(1.0, stage_hip - 1.0)
+            drop = _lerp(drop_windup, drop_impact, _smootherstep(s))
+            lunge = _lerp(-0.04, lunge_fwd, _smootherstep(min(1.0, s * 1.4)))
+        else:
+            t = min(1.0, (stage_hip - 2.04) / 0.96)
+            drop = _lerp(drop_impact, guard_drop, t)
+            lunge = _lerp(lunge_fwd, 0.0, t)
+
+        step_l = [-0.08, 0.14 + (lunge if lunge_foot == "L" else 0.0), 0.0]
+        step_r = [0.09, -0.12 + (lunge if lunge_foot == "R" else 0.0), 0.0]
+
+        key: dict = {
+            "f": f,
+            "hand_r": [round(c, 4) for c in hand_r],
+            "aim_r": [round(c, 4) for c in aim_r],
+            "drop": round(drop, 4),
+            "shift": [0.0, round(lunge * 0.55, 4)],
+            "bend": round(bend, 2),
+            "twist": round(twist, 2),
+            "lean": round(whip_vel * sweep_dir * -6.0, 2),
+            "step": {
+                "L": [round(c, 4) for c in step_l],
+                "R": [round(c, 4) for c in step_r],
+            },
+            "ease": "linear",
+        }
+        if two_hand is not None:
+            key["two_handed_grip"] = float(two_hand)
+        elif off_guard is not None:
+            t_off = math.sin(min(1.0, max(0.0, stage_arm - 0.5) / 1.5) * math.pi)
+            hl = _lerp3(off_guard, off_peak, t_off)
+            key["hand_l"] = [round(c, 4) for c in hl]
+            if off_aim is not None:
+                key["aim_l"] = list(off_aim)
+        keys.append(key)
+
     return keys
 
 
@@ -177,6 +431,8 @@ def expand_clip(clip: dict) -> dict:
 
     if kind == "cycle":
         out["keys"] = expand_cycle(out)
+    elif kind == "swing":
+        out["keys"] = expand_swing(out)
     elif kind == "poses":
         keys = out.get("keys")
         if not isinstance(keys, list) or len(keys) < 2:
@@ -217,7 +473,6 @@ def validate_anim_spec(spec: dict, base_dir: Path | None = None, rig_override: s
     bone_map.update(spec.get("bone_map") or {})
     out["bone_map"] = bone_map
 
-    # Resolve optional preview props & armor relative to spec file folder
     props = []
     for p in spec.get("props") or []:
         pc = copy.deepcopy(p)

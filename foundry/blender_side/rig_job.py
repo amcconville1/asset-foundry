@@ -182,8 +182,92 @@ def _add_bone_capsule(bm: bmesh.types.BMesh, p0: Vector, p1: Vector,
         f1.smooth = True
 
 
+def _add_joint_sphere(bm: bmesh.types.BMesh, center: Vector, rx: float, ry: float, rz: float,
+                      mat_idx: int, segs: int = 10, rings: int = 6) -> None:
+    """Add a smooth ellipsoidal joint bridge (deltoid, hip, knee) so limbs never show hard seams."""
+    ring_verts = []
+    for r in range(1, rings):
+        phi = math.pi * r / rings
+        sp, cp = math.sin(phi), math.cos(phi)
+        rv = []
+        for i in range(segs):
+            ang = 2.0 * math.pi * i / segs
+            pt = Vector((
+                center.x + rx * sp * math.cos(ang),
+                center.y + ry * sp * math.sin(ang),
+                center.z + rz * cp,
+            ))
+            rv.append(bm.verts.new(pt))
+        ring_verts.append(rv)
+    top_v = bm.verts.new(center + Vector((0.0, 0.0, rz)))
+    bot_v = bm.verts.new(center + Vector((0.0, 0.0, -rz)))
+    for i in range(segs):
+        j = (i + 1) % segs
+        f = bm.faces.new((top_v, ring_verts[0][i], ring_verts[0][j]))
+        f.material_index = mat_idx
+        f.smooth = True
+    for r0, r1 in zip(ring_verts, ring_verts[1:]):
+        for i in range(segs):
+            j = (i + 1) % segs
+            f = bm.faces.new((r0[i], r1[i], r1[j], r0[j]))
+            f.material_index = mat_idx
+            f.smooth = True
+    for i in range(segs):
+        j = (i + 1) % segs
+        f = bm.faces.new((ring_verts[-1][i], bot_v, ring_verts[-1][j]))
+        f.material_index = mat_idx
+        f.smooth = True
+
+
+def _add_continuous_limb(
+    bm: bmesh.types.BMesh,
+    stations: list[tuple[Vector, float, float, int]],
+    segs: int = 12,
+) -> None:
+    """Build one continuous smooth-shaded limb tube across multiple joints (zero mid-limb caps/seams)."""
+    if len(stations) < 2:
+        return
+    ring_verts = []
+    prev_x = None
+    for idx_s, (pt, rx, ry, _mat) in enumerate(stations):
+        if idx_s == 0:
+            tan = (stations[1][0] - pt).normalized()
+        elif idx_s == len(stations) - 1:
+            tan = (pt - stations[-2][0]).normalized()
+        else:
+            tan = (stations[idx_s + 1][0] - stations[idx_s - 1][0]).normalized()
+        if prev_x is None:
+            ref = Vector((0.0, -1.0, 0.0)) if abs(tan.y) < 0.92 else Vector((1.0, 0.0, 0.0))
+            x_ax = ref.cross(tan).normalized()
+        else:
+            x_ax = prev_x - tan * prev_x.dot(tan)
+            x_ax = x_ax.normalized() if x_ax.length > 1e-5 else Vector((1.0, 0.0, 0.0))
+        y_ax = tan.cross(x_ax).normalized()
+        prev_x = x_ax
+        rv = []
+        for i in range(segs):
+            ang = 2.0 * math.pi * i / segs
+            p = pt + x_ax * (rx * math.cos(ang)) + y_ax * (ry * math.sin(ang))
+            rv.append(bm.verts.new(p))
+        ring_verts.append(rv)
+
+    for idx_s, (r0, r1) in enumerate(zip(ring_verts, ring_verts[1:])):
+        mat_idx = stations[idx_s + 1][3]
+        for i in range(segs):
+            j = (i + 1) % segs
+            f = bm.faces.new((r0[i], r0[j], r1[j], r1[i]))
+            f.material_index = mat_idx
+            f.smooth = True
+    f0 = bm.faces.new(list(reversed(ring_verts[0])))
+    f0.material_index = stations[0][3]
+    f0.smooth = True
+    f1 = bm.faces.new(ring_verts[-1])
+    f1.material_index = stations[-1][3]
+    f1.smooth = True
+
+
 def build_heroic_body(name: str, props: dict, joints: dict, mat_overrides: dict) -> bpy.types.Object:
-    """Build a clean, heroic-proportion articulated humanoid mesh aligned exactly to `joints`."""
+    """Build a clean, heroic-proportion continuous humanoid mesh aligned exactly to `joints`."""
     colors = {**DEFAULT_COLORS, **(mat_overrides or {})}
     mat_order = ["tunic", "trousers", "leather", "skin", "accent"]
     mats = [
@@ -207,141 +291,105 @@ def build_heroic_body(name: str, props: dict, joints: dict, mat_overrides: dict)
 
     # 1. Pelvis / hips & belted waist + heroic V-taper torso
     torso_rings = [
-        (Vector((0.0, 0.0, hip_z - 0.09)), tw * 0.88, td * 0.78),
-        (Vector((0.0, 0.0, hip_z + 0.01)), tw * 0.90, td * 0.80),
-        (Vector((0.0, 0.0, hip_z + 0.11)), tw * 0.80, td * 0.72),   # athletic waist taper
-        (Vector((0.0, -0.01, hip_z + 0.25)), tw * 1.00, td * 0.90), # lower ribcage
-        (Vector((0.0, -0.015, sh_z - 0.09)), tw * 1.24, td * 1.00), # broad heroic chest meeting deltoids
-        (Vector((0.0, -0.005, sh_z + 0.02)), tw * 1.12, td * 0.80), # upper chest / trapezius
-        (Vector((0.0, 0.0, neck_h.z + 0.01)), tw * 0.44, td * 0.46),
+        (Vector((0.0, 0.0, hip_z - 0.10)), tw * 0.90, td * 0.80),
+        (Vector((0.0, 0.0, hip_z + 0.01)), tw * 0.92, td * 0.82),
+        (Vector((0.0, 0.0, hip_z + 0.11)), tw * 0.82, td * 0.74),   # athletic waist taper
+        (Vector((0.0, -0.01, hip_z + 0.25)), tw * 1.02, td * 0.90), # lower ribcage
+        (Vector((0.0, -0.015, sh_z - 0.09)), tw * 1.28, td * 1.02), # broad heroic chest
+        (Vector((0.0, -0.005, sh_z + 0.02)), tw * 1.18, td * 0.84), # upper chest / trapezius
+        (Vector((0.0, 0.0, neck_h.z + 0.02)), tw * 0.48, td * 0.48),
     ]
     _add_loft(bm, torso_rings, idx["tunic"], segs=16)
 
-    # Belt / sash band around waist
+    # Collar / shoulder mantle wrap bridging chest & neck cleanly
+    collar_rings = [
+        (Vector((0.0, 0.0, sh_z - 0.02)), tw * 1.16, td * 0.88),
+        (Vector((0.0, 0.0, neck_h.z + 0.015)), tw * 0.54, td * 0.54),
+    ]
+    _add_loft(bm, collar_rings, idx["leather"], segs=16)
+
+    # Belt / sash band + buckle accent
     belt_rings = [
-        (Vector((0.0, 0.0, hip_z + 0.02)), tw * 0.95, td * 0.84),
-        (Vector((0.0, 0.0, hip_z + 0.095)), tw * 0.91, td * 0.82),
+        (Vector((0.0, 0.0, hip_z + 0.015)), tw * 0.98, td * 0.86),
+        (Vector((0.0, 0.0, hip_z + 0.095)), tw * 0.94, td * 0.84),
     ]
     _add_loft(bm, belt_rings, idx["leather"], segs=16)
-    # Flared traveller tunic skirt overlapping upper hips cleanly
+    # Flared tunic hem overlapping upper hips smoothly
     hem_rings = [
-        (Vector((0.0, 0.0, hip_z - 0.19)), tw * 1.12, td * 0.94),
-        (Vector((0.0, 0.0, hip_z - 0.06)), tw * 1.02, td * 0.88),
-        (Vector((0.0, 0.0, hip_z + 0.03)), tw * 0.93, td * 0.83),
+        (Vector((0.0, 0.0, hip_z - 0.22)), tw * 1.18, td * 0.98),
+        (Vector((0.0, 0.0, hip_z - 0.08)), tw * 1.06, td * 0.90),
+        (Vector((0.0, 0.0, hip_z + 0.03)), tw * 0.96, td * 0.85),
     ]
     _add_loft(bm, hem_rings, idx["tunic"], segs=16)
 
     # 2. Neck & sculpted heroic head
     neck_rings = [
-        (Vector((0.0, 0.0, neck_h.z - 0.01)), 0.058 * thick, 0.058 * thick),
-        (Vector((0.0, -0.005, neck_t.z + 0.01)), 0.052 * thick, 0.054 * thick),
+        (Vector((0.0, 0.0, neck_h.z - 0.01)), 0.060 * thick, 0.060 * thick),
+        (Vector((0.0, -0.005, neck_t.z + 0.015)), 0.052 * thick, 0.054 * thick),
     ]
     _add_loft(bm, neck_rings, idx["skin"], segs=12)
 
     head_h = head_t.z - neck_t.z
     head_rings = [
-        (Vector((0.0, -0.015, neck_t.z + head_h * 0.02)), 0.052, 0.062),  # jaw/chin
-        (Vector((0.0, -0.020, neck_t.z + head_h * 0.25)), 0.074, 0.088),  # cheekbones
-        (Vector((0.0, -0.012, neck_t.z + head_h * 0.55)), 0.084, 0.098),  # brow/cranium
-        (Vector((0.0, 0.002, neck_t.z + head_h * 0.82)), 0.074, 0.086),   # upper cranium
-        (Vector((0.0, 0.006, head_t.z)), 0.032, 0.036),                   # crown
+        (Vector((0.0, -0.015, neck_t.z + head_h * 0.02)), 0.052, 0.062),
+        (Vector((0.0, -0.020, neck_t.z + head_h * 0.25)), 0.074, 0.088),
+        (Vector((0.0, -0.012, neck_t.z + head_h * 0.55)), 0.084, 0.098),
+        (Vector((0.0, 0.002, neck_t.z + head_h * 0.82)), 0.074, 0.086),
+        (Vector((0.0, 0.006, head_t.z)), 0.032, 0.036),
     ]
     _add_loft(bm, head_rings, idx["skin"], segs=14)
 
-    # 3. Arms (deltoid cap, bicep, bracer forearm, gloved hand)
+    # 3. Continuous seamless arms (shoulder dome -> bicep -> elbow -> leather bracer -> gloved hand)
     for side in ("l", "r"):
         sh = Vector(joints[f"upper_arm_{side}"]["head"])
         el = Vector(joints[f"upper_arm_{side}"]["tail"])
         wr = Vector(joints[f"lower_arm_{side}"]["tail"])
         ht = Vector(joints[f"hand_{side}"]["tail"])
-        # Upper arm + deltoid shoulder cap
-        _add_bone_capsule(
-            bm, sh, el,
-            [
-                (-0.08, 0.048 * thick, 0.048 * thick),
-                (0.06, 0.066 * thick, 0.064 * thick),
-                (0.32, 0.058 * thick, 0.056 * thick),
-                (0.70, 0.050 * thick, 0.049 * thick),
-                (1.02, 0.044 * thick, 0.044 * thick),
-            ],
-            idx["tunic"],
-            segs=10,
-        )
-        # Forearm / leather bracer
-        _add_bone_capsule(
-            bm, el, wr,
-            [
-                (-0.04, 0.044 * thick, 0.044 * thick),
-                (0.22, 0.049 * thick, 0.047 * thick),
-                (0.65, 0.041 * thick, 0.039 * thick),
-                (1.02, 0.035 * thick, 0.032 * thick),
-            ],
-            idx["leather"],
-            segs=10,
-        )
-        # Gloved hand
-        _add_bone_capsule(
-            bm, wr, ht,
-            [
-                (-0.04, 0.032 * thick, 0.028 * thick),
-                (0.45, 0.040 * thick, 0.028 * thick),
-                (0.95, 0.034 * thick, 0.022 * thick),
-            ],
-            idx["leather"],
-            segs=8,
-        )
+        _add_joint_sphere(bm, sh, 0.070 * thick, 0.068 * thick, 0.068 * thick, idx["tunic"], segs=12, rings=6)
+        arm_stations = [
+            (sh.lerp(el, -0.06), 0.056 * thick, 0.056 * thick, idx["tunic"]),
+            (sh.lerp(el, 0.14), 0.066 * thick, 0.064 * thick, idx["tunic"]),
+            (sh.lerp(el, 0.48), 0.056 * thick, 0.055 * thick, idx["tunic"]),
+            (sh.lerp(el, 0.86), 0.049 * thick, 0.048 * thick, idx["tunic"]),
+            (el, 0.047 * thick, 0.046 * thick, idx["tunic"]),
+            (el.lerp(wr, 0.14), 0.050 * thick, 0.048 * thick, idx["leather"]),
+            (el.lerp(wr, 0.52), 0.044 * thick, 0.042 * thick, idx["leather"]),
+            (el.lerp(wr, 0.90), 0.036 * thick, 0.033 * thick, idx["leather"]),
+            (wr, 0.034 * thick, 0.030 * thick, idx["leather"]),
+            (wr.lerp(ht, 0.45), 0.040 * thick, 0.028 * thick, idx["leather"]),
+            (ht, 0.030 * thick, 0.020 * thick, idx["leather"]),
+        ]
+        _add_continuous_limb(bm, arm_stations, segs=10)
 
-    # 4. Legs (thigh, shin/greave boot, foot)
+    # 4. Continuous seamless legs (hip -> thigh -> knee -> boot cuff -> ankle) + sculpted boot foot
     for side in ("l", "r"):
         hp = Vector(joints[f"thigh_{side}"]["head"])
         kn = Vector(joints[f"thigh_{side}"]["tail"])
         an = Vector(joints[f"shin_{side}"]["tail"])
-        ba = Vector(joints[f"foot_{side}"]["tail"])
         to = Vector(joints[f"toe_{side}"]["tail"])
+        _add_joint_sphere(bm, hp, 0.088 * thick, 0.086 * thick, 0.086 * thick, idx["trousers"], segs=12, rings=6)
+        leg_stations = [
+            (hp.lerp(kn, -0.04), 0.082 * thick, 0.084 * thick, idx["trousers"]),
+            (hp.lerp(kn, 0.22), 0.088 * thick, 0.090 * thick, idx["trousers"]),
+            (hp.lerp(kn, 0.62), 0.074 * thick, 0.076 * thick, idx["trousers"]),
+            (hp.lerp(kn, 0.92), 0.062 * thick, 0.064 * thick, idx["trousers"]),
+            (kn, 0.060 * thick, 0.063 * thick, idx["trousers"]),
+            (kn.lerp(an, 0.16), 0.062 * thick, 0.065 * thick, idx["trousers"]),
+            (kn.lerp(an, 0.30), 0.066 * thick, 0.068 * thick, idx["leather"]),
+            (kn.lerp(an, 0.56), 0.058 * thick, 0.060 * thick, idx["leather"]),
+            (kn.lerp(an, 0.88), 0.047 * thick, 0.049 * thick, idx["leather"]),
+            (an, 0.048 * thick, 0.050 * thick, idx["leather"]),
+        ]
+        _add_continuous_limb(bm, leg_stations, segs=12)
 
-        _add_bone_capsule(
-            bm, hp, kn,
-            [
-                (-0.06, 0.072 * thick, 0.074 * thick),
-                (0.18, 0.086 * thick, 0.088 * thick),
-                (0.60, 0.074 * thick, 0.076 * thick),
-                (1.02, 0.058 * thick, 0.060 * thick),
-            ],
-            idx["trousers"],
-            segs=12,
-        )
-        # Upper shin + taller boot cuff
-        knee_mid = kn.lerp(an, 0.32)
-        _add_bone_capsule(
-            bm, kn, knee_mid,
-            [
-                (-0.04, 0.058 * thick, 0.060 * thick),
-                (0.50, 0.062 * thick, 0.064 * thick),
-                (1.04, 0.060 * thick, 0.062 * thick),
-            ],
-            idx["trousers"],
-            segs=10,
-        )
-        _add_bone_capsule(
-            bm, knee_mid, an,
-            [
-                (-0.04, 0.064 * thick, 0.066 * thick),
-                (0.35, 0.058 * thick, 0.060 * thick),
-                (0.85, 0.046 * thick, 0.048 * thick),
-                (1.05, 0.046 * thick, 0.048 * thick),
-            ],
-            idx["leather"],
-            segs=10,
-        )
-        # Boot foot from heel to toe
-        heel = Vector((an.x, an.y + 0.055, 0.042))
-        foot_tip = Vector((to.x, to.y - 0.025, 0.032))
+        heel = Vector((an.x, an.y + 0.058, 0.044))
+        foot_tip = Vector((to.x, to.y - 0.028, 0.032))
         _add_bone_capsule(
             bm, heel, foot_tip,
             [
-                (0.0, 0.046 * thick, 0.042 * thick),
-                (0.35, 0.050 * thick, 0.044 * thick),
-                (0.75, 0.052 * thick, 0.036 * thick),
+                (0.0, 0.048 * thick, 0.044 * thick),
+                (0.35, 0.052 * thick, 0.046 * thick),
+                (0.75, 0.054 * thick, 0.038 * thick),
                 (1.0, 0.042 * thick, 0.024 * thick),
             ],
             idx["leather"],

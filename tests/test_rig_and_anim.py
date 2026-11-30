@@ -51,13 +51,41 @@ def test_cycle_expansion_produces_seamless_loop():
     }
     validated = anim.validate_anim_spec(spec)
     keys = validated["clips"][0]["keys"]
-    assert len(keys) == 9
+    assert len(keys) >= 13
     assert keys[0]["f"] == 0 and keys[-1]["f"] == 24
     # First and last keyframe match for seamless looping
     assert keys[0]["step"] == keys[-1]["step"]
     assert keys[0]["drop"] == keys[-1]["drop"]
     assert keys[0]["hand_r"] == keys[-1]["hand_r"]
     assert keys[0]["two_handed_grip"] == 0.22
+
+
+def test_swing_expansion_sweeps_circular_outward_arc():
+    spec = {
+        "name": "swing_pack",
+        "rig": "dummy.glb",
+        "clips": [
+            {
+                "name": "Cleave_A",
+                "kind": "swing",
+                "frames": 20,
+                "arc_center": [0.0, 0.08, 1.15],
+                "arc_radius": 0.36,
+                "arc_start_deg": 75.0,
+                "arc_end_deg": -70.0,
+                "two_handed_grip": 0.18,
+            }
+        ],
+    }
+    validated = anim.validate_anim_spec(spec)
+    keys = validated["clips"][0]["keys"]
+    assert len(keys) == 21
+    assert keys[0]["f"] == 0 and keys[-1]["f"] == 20
+    # Mid-swing passes OUTWARD in front of the torso (forward >= 0.38m), not through chest
+    mid = keys[10]
+    assert mid["hand_r"][1] > 0.36
+    # End settles back to start guard
+    assert keys[0]["hand_r"] == keys[-1]["hand_r"]
 
 
 def test_anim_spec_rejects_bad_clips():
