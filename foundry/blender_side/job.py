@@ -79,7 +79,14 @@ def materials(regions, tints, region_materials=None):
             mats[name] = pbr_bake.build_procedural_material(name, region_materials.get(name), tint)
         else:
             mat = bpy.data.materials.new(name)
+            mat.use_nodes = True
             mat.diffuse_color = (*tint, 1.0)
+            bsdf = mat.node_tree.nodes.get("Principled BSDF")
+            if bsdf:
+                bsdf.inputs["Base Color"].default_value = (*tint, 1.0)
+                is_metal = name in ("metal", "trim")
+                bsdf.inputs["Metallic"].default_value = 0.68 if is_metal else 0.0
+                bsdf.inputs["Roughness"].default_value = 0.34 if is_metal else 0.72
             mats[name] = mat
     return mats
 

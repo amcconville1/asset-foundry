@@ -160,32 +160,39 @@ def capture_rest_info(rig: bpy.types.Object, bm: dict) -> dict:
     return info
 
 
-def _compute_pole_angle(rig: bpy.types.Object, upper_name: str, lower_name: str, pole_world: Vector) -> float:
-    """Compute exact Blender IK pole_angle so the 2-bone joint bends directly toward `pole_world`."""
+def _verify_pole_angle(
+    rig: bpy.types.Object,
+    upper_name: str,
+    lower_name: str,
+    ik_constraint,
+    target_obj: bpy.types.Object,
+    pole_obj: bpy.types.Object,
+) -> float:
+    """Pick the pole_angle (among 0, +pi/2, -pi/2, pi) that bends the middle joint closest to `pole_obj`."""
     upper = rig.pose.bones[upper_name]
     lower = rig.pose.bones[lower_name]
+    # Slightly bend the target inward toward the root so the 2-bone chain has a clear bend plane
+    saved_t = target_obj.location.copy()
+    saved_p = pole_obj.location.copy()
     a = rig.matrix_world @ upper.head
-    b = rig.matrix_world @ lower.head
-    c = rig.matrix_world @ lower.tail
-    chain = (c - a)
-    if chain.length < 1e-5:
-        return 0.0
-    chain.normalize()
-    # Natural bend direction of upper bone's local +X projected perpendicular to chain
-    bone_x = (rig.matrix_world @ upper.matrix).to_3x3().col[0].normalized()
-    bone_x_perp = bone_x - chain * bone_x.dot(chain)
-    # Desired direction from chain toward the pole target (or toward rest elbow/knee bend)
-    to_pole = pole_world - a
-    pole_perp = to_pole - chain * to_pole.dot(chain)
-    if bone_x_perp.length < 1e-5 or pole_perp.length < 1e-5:
-        return 0.0
-    bone_x_perp.normalize()
-    pole_perp.normalize()
-    cos_a = max(-1.0, min(1.0, bone_x_perp.dot(pole_perp)))
-    ang = math.acos(cos_a)
-    if bone_x_perp.cross(pole_perp).dot(chain) < 0.0:
-        ang = -ang
-    return ang
+    c_rest = rig.matrix_world @ lower.tail
+    chain_vec = c_rest - a
+    target_obj.location = a + chain_vec * 0.82
+    best_ang = 0.0
+    best_dist = 1e9
+    for cand in (0.0, math.pi * 0.5, -math.pi * 0.5, math.pi):
+        ik_constraint.pole_angle = cand
+        bpy.context.view_layer.update()
+        mid = rig.matrix_world @ lower.head
+        dist = (mid - pole_obj.location).length
+        if dist < best_dist:
+            best_dist = dist
+            best_ang = cand
+    ik_constraint.pole_angle = best_ang
+    target_obj.location = saved_t
+    pole_obj.location = saved_p
+    bpy.context.view_layer.update()
+    return best_ang
 
 
 def _make_empty(name: str) -> bpy.types.Object:
@@ -295,22 +302,10 @@ def bake_ik_clip(rig: bpy.types.Object, bm: dict, rest_info: dict, clip: dict, f
         t_names.extend(["soleR", "soleL", "toeR", "toeL"])
     targets = {n: _make_empty(n) for n in t_names}
 
-    # Compute exact rest-pose pole angles for each arm and leg chain!
     default_poles = {
         "R": char_to_world(clip.get("elbow_pole", {}).get("R", (0.55, -0.55, 1.15))),
         "L": char_to_world(clip.get("elbow_pole", {}).get("L", (-0.55, -0.55, 1.15))),
     }
-    arm_pole_angles = {}
-    leg_pole_angles = {}
-    for side, s in (("R", "r"), ("L", "l")):
-        # For arms at rest (A-pose), bend goes slightly backward (+Y world = [0, -1, 0] char)
-        sh_w = rest_info["arms"][side]["shoulder"]
-        rest_arm_pole = sh_w + Vector((0.0, 0.8, -0.2))
-        arm_pole_angles[side] = _compute_pole_angle(rig, bm[f"upper_arm_{s}"], bm[f"lower_arm_{s}"], rest_arm_pole)
-        # For legs at rest, knee bends forward (-Y world)
-        hip_w = rig.matrix_world @ rig.pose.bones[bm[f"thigh_{s}"]].head
-        rest_leg_pole = hip_w + Vector((0.0, -0.8, -0.3))
-        leg_pole_angles[side] = _compute_pole_angle(rig, bm[f"thigh_{s}"], bm[f"shin_{s}"], rest_leg_pole)
 
     # First pass: compute spine/pelvis poses & IK target positions for every key (before constraints)
     chest_rest = rest_info["chest_rest"]
@@ -395,19 +390,21 @@ def bake_ik_clip(rig: bpy.types.Object, bm: dict, rest_info: dict, clip: dict, f
             for kp in fc.keyframe_points:
                 kp.interpolation, kp.easing = ease_modes.get(round(kp.co.x), EASES["smooth"])
 
-    # Attach IK & tracking constraints
+    # Attach IK & tracking constraints, self-verifying every pole_angle at frame 0!
+    bpy.context.scene.frame_set(0)
+    bpy.context.view_layer.update()
     for side, s in (("R", "r"), ("L", "l")):
         ik_a = rig.pose.bones[bm[f"lower_arm_{s}"]].constraints.new("IK")
         ik_a.target = targets["hand" + side]
         ik_a.chain_count = 2
         ik_a.pole_target = targets["pole" + side]
-        ik_a.pole_angle = arm_pole_angles[side]
+        _verify_pole_angle(rig, bm[f"upper_arm_{s}"], bm[f"lower_arm_{s}"], ik_a, targets["hand" + side], targets["pole" + side])
 
         ik_l = rig.pose.bones[bm[f"shin_{s}"]].constraints.new("IK")
         ik_l.target = targets["foot" + side]
         ik_l.chain_count = 2
         ik_l.pole_target = targets["knee" + side]
-        ik_l.pole_angle = leg_pole_angles[side]
+        _verify_pole_angle(rig, bm[f"thigh_{s}"], bm[f"shin_{s}"], ik_l, targets["foot" + side], targets["knee" + side])
 
     if has_aim_r:
         tr = rig.pose.bones[bm["hand_r"]].constraints.new("DAMPED_TRACK")
@@ -710,6 +707,8 @@ def render_strips(
 
     rig.animation_data_create()
     for act, rep in zip(actions, reports):
+        reset_pose(rig)
+        rig.animation_data_create()
         rig.animation_data.action = act
         last = max(1, int(rep["frames"]))
         # Sample frames across [0..last] (for loops stop slightly before last so frame 0 != last duplicate)
