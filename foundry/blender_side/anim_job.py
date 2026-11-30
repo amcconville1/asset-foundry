@@ -227,6 +227,14 @@ def _apply_spine_and_pelvis(rig: bpy.types.Object, bm: dict, key: dict) -> None:
     shift_r, shift_f = key.get("shift", (0.0, 0.0))
     move = char_to_world((shift_r, shift_f, -float(key.get("drop", 0.0))))
     pelvis.matrix = Matrix.Translation(move) @ pelvis.matrix
+    pelvis_twist = float(key.get("pelvis_twist", 0.0))
+    pelvis_roll = float(key.get("pelvis_roll", 0.0))
+    if abs(pelvis_twist) > 1e-4 or abs(pelvis_roll) > 1e-4:
+        pelvis.matrix_basis = pelvis.matrix_basis @ Euler((
+            0.0,
+            math.radians(-pelvis_twist),
+            math.radians(pelvis_roll),
+        )).to_matrix().to_4x4()
     bpy.context.view_layer.update()
 
     # Spine bend (forward around +X), twist (right around -Y), lean (right around +Z)

@@ -268,7 +268,10 @@ def _add_continuous_limb(
 
 def build_heroic_body(name: str, props: dict, joints: dict, mat_overrides: dict) -> bpy.types.Object:
     """Build a clean, heroic-proportion continuous humanoid mesh aligned exactly to `joints`."""
-    colors = {**DEFAULT_COLORS, **(mat_overrides or {})}
+    overrides = dict(mat_overrides or {})
+    if "shirt" in overrides and "tunic" not in overrides:
+        overrides["tunic"] = overrides["shirt"]
+    colors = {**DEFAULT_COLORS, **overrides}
     mat_order = ["tunic", "trousers", "leather", "skin", "accent"]
     mats = [
         _make_material("tunic", colors["tunic"], roughness=0.72),

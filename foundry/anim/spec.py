@@ -126,10 +126,16 @@ def expand_cycle(clip: dict) -> list[dict]:
     bob = float(clip.get("hip_bob", 0.042))
     sway = float(clip.get("hip_sway", 0.028))
     bend = float(clip.get("torso_lean", 14.0))
-    twist_amp = float(clip.get("torso_twist", 11.0))
-    lean_amp = float(clip.get("torso_roll", 3.5))
+    twist_amp = float(clip.get("torso_twist", 14.0))
+    lean_amp = float(clip.get("torso_roll", 4.5))
+    pelvis_twist_amp = float(clip.get("pelvis_twist", 8.0))
+    pelvis_roll_amp = float(clip.get("pelvis_roll", 4.0))
     arm_swing = float(clip.get("arm_swing", 0.28))
-    carry_bob = float(clip.get("carry_bob_scale", 0.55))
+    carry_bob = float(clip.get("carry_bob_scale", 0.70))
+    carry_sway_r = float(clip.get("carry_sway_r", 0.055 if clip.get("two_handed_grip") is not None else 0.11))
+    carry_sway_l = float(clip.get("carry_sway_l", 0.065))
+    carry_aim_sway = float(clip.get("carry_aim_sway_deg", 10.0))
+    shoulder_bob = float(clip.get("shoulder_bob", 3.0))
 
     carry_r = clip.get("carry_hand_r")
     carry_aim_r = clip.get("carry_aim_r")
@@ -154,23 +160,37 @@ def expand_cycle(clip: dict) -> list[dict]:
         # Double-frequency hip vertical bounce: dips right after heel-strike (weight absorption), rises mid-stance
         vert_bob = -math.sin(2.0 * ang + 0.35) * bob
         drop = base_drop - vert_bob
-        # Weight shifts over the grounded stance leg
+        # Weight shifts laterally over the grounded stance leg
         lat_shift = -math.sin(ang) * sway
-        # Counter-rotation: chest twists opposite hip stride, slight athletic roll into stance leg
-        twist = -math.cos(ang) * twist_amp
+        # Pelvis twists WITH stepping leg (left leg forward -> pelvis twists right +)
+        p_twist = math.cos(ang) * pelvis_twist_amp
+        p_roll = -math.sin(ang) * pelvis_roll_amp
+        # Upper chest counter-rotates OPPOSITE pelvis, with clear organic shoulder roll over stance leg
+        twist = -math.cos(ang) * (twist_amp + pelvis_twist_amp * 0.75)
         roll = math.sin(ang) * lean_amp
+        # Head stabilizes smoothly forward while chest/shoulders sway underneath
+        head_yaw = math.cos(ang) * (twist_amp * 0.65)
+        head_pitch = -(bend * 0.55) - math.sin(2.0 * ang) * 2.0
 
-        # Inertia-lagged weapon bob (lags ~45 deg behind hip bounce so heavy weapons feel weighty!)
-        lag_bob = -math.sin(2.0 * ang - 0.45) * bob * carry_bob
-        lag_sway = math.cos(ang - 0.35) * 0.028
+        # Inertia-lagged weapon bob & natural shoulder-driven counter-sway
+        lag_bob = -math.sin(2.0 * ang - 0.55) * bob * carry_bob
+        lag_fwd_r = math.cos(ang - 0.25) * carry_sway_r
+        lag_lat_r = -math.sin(ang - 0.25) * (carry_sway_r * 0.55)
+        lag_fwd_l = -math.cos(ang - 0.25) * carry_sway_l
+        lag_lat_l = -math.sin(ang - 0.25) * (carry_sway_l * 0.45)
 
         key: dict = {
             "f": f,
             "drop": round(drop, 4),
             "shift": [round(lat_shift, 4), 0.0],
-            "bend": round(bend + math.sin(2.0 * ang) * 2.4, 2),
+            "pelvis_twist": round(p_twist, 2),
+            "pelvis_roll": round(p_roll, 2),
+            "bend": round(bend + math.sin(2.0 * ang) * 2.8, 2),
             "twist": round(twist, 2),
             "lean": round(roll, 2),
+            "head_yaw": round(head_yaw, 2),
+            "head_pitch": round(head_pitch, 2),
+            "shoulder_drop": round(math.sin(2.0 * ang - 0.3) * shoulder_bob, 2),
             "step": {
                 "L": [round(-width, 4), round(lf_fwd, 4), round(lf_up, 4)],
                 "R": [round(width, 4), round(rf_fwd, 4), round(rf_up, 4)],
@@ -183,8 +203,8 @@ def expand_cycle(clip: dict) -> list[dict]:
         }
         if carry_r is not None:
             key["hand_r"] = [
-                round(carry_r[0] + lag_sway * 0.6, 4),
-                round(carry_r[1] + lag_sway, 4),
+                round(carry_r[0] + lag_lat_r, 4),
+                round(carry_r[1] + lag_fwd_r, 4),
                 round(carry_r[2] + lag_bob, 4),
             ]
         else:
@@ -195,20 +215,31 @@ def expand_cycle(clip: dict) -> list[dict]:
             ]
 
         if carry_aim_r is not None:
-            # Subtle dynamic pitch/yaw breathe on blade aim while running
-            aim_wobble = _rot_vec(list(carry_aim_r), 0.0, math.sin(2.0 * ang - 0.4) * 4.5, math.cos(ang) * 5.0)
+            # Organic wrist/blade pendulum sway in rhythm with stride
+            aim_wobble = _rot_vec(
+                list(carry_aim_r),
+                math.sin(ang - 0.35) * (carry_aim_sway * 0.6),
+                math.cos(ang - 0.35) * carry_aim_sway,
+                math.cos(ang - 0.25) * (carry_aim_sway * 0.7),
+            )
             key["aim_r"] = [round(c, 4) for c in _norm3(aim_wobble)]
 
         if two_hand is not None:
             key["two_handed_grip"] = float(two_hand)
         elif carry_l is not None:
             key["hand_l"] = [
-                round(carry_l[0] - lag_sway * 0.5, 4),
-                round(carry_l[1] - lag_sway * 0.8, 4),
-                round(carry_l[2] + lag_bob, 4),
+                round(carry_l[0] + lag_lat_l, 4),
+                round(carry_l[1] + lag_fwd_l, 4),
+                round(carry_l[2] + lag_bob * 0.85, 4),
             ]
             if carry_aim_l is not None:
-                key["aim_l"] = list(carry_aim_l)
+                aim_lw = _rot_vec(
+                    list(carry_aim_l),
+                    math.sin(ang - 0.3) * 4.0,
+                    math.sin(2.0 * ang - 0.4) * 3.5,
+                    -math.cos(ang - 0.25) * 8.0,
+                )
+                key["aim_l"] = [round(c, 4) for c in _norm3(aim_lw)]
         else:
             key["hand_l"] = [
                 -0.28,
@@ -226,7 +257,11 @@ def expand_cycle(clip: dict) -> list[dict]:
         end_k["f"] = frames
         keys.append(end_k)
     else:
-        for k_name in ("drop", "shift", "bend", "twist", "lean", "step", "toes", "hand_r", "hand_l", "aim_r", "aim_l"):
+        for k_name in (
+            "drop", "shift", "pelvis_twist", "pelvis_roll", "bend", "twist", "lean",
+            "head_yaw", "head_pitch", "shoulder_drop", "step", "toes",
+            "hand_r", "hand_l", "aim_r", "aim_l",
+        ):
             if k_name in keys[0]:
                 keys[-1][k_name] = copy.deepcopy(keys[0][k_name])
     return keys
