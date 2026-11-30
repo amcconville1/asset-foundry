@@ -583,34 +583,34 @@ def build_sculpted_body(
     torso_segs = 12 if shading == "faceted" else 18
 
     torso_rings = [
-        # Lower pelvis / crotch saddle
-        (Vector((0.0, 0.010, hip_z - 0.11)), tw * 0.86 * hip_s, td * 0.74 * hip_s, {"square": 0.25, "glute": 0.35}),
-        # Hip crest / glute fullness
-        (Vector((0.0, 0.008, hip_z - 0.01)), tw * 0.96 * hip_s * garment_pad, td * 0.84 * hip_s * garment_pad, {"square": 0.32, "glute": 0.45}),
-        # Natural waist (subtle lumbar curve inward)
-        (Vector((0.0, -0.004, hip_z + 0.12)), tw * 0.80 * waist_s * garment_pad, td * 0.72 * waist_s * garment_pad, {"square": 0.35, "back": 0.25}),
+        # Lower pelvis / crotch saddle (bridges cleanly into upper thighs)
+        (Vector((0.0, 0.012, hip_z - 0.13)), max(tw * 0.94 * hip_s, abs(joints["thigh_l"]["head"][0]) + 0.062 * thick), td * 0.80 * hip_s, {"square": 0.28, "glute": 0.42}),
+        # Hip crest / greater trochanter & glute fullness (wider than thigh top so ZERO hip step!)
+        (Vector((0.0, 0.012, hip_z - 0.01)), max(tw * 1.04 * hip_s * garment_pad, abs(joints["thigh_l"]["head"][0]) + 0.088 * thick), td * 0.92 * hip_s * garment_pad, {"square": 0.34, "glute": 0.55}),
+        # Natural waist (subtle lumbar inward curve)
+        (Vector((0.0, -0.006, hip_z + 0.13)), tw * 0.84 * waist_s * garment_pad, td * 0.80 * waist_s * garment_pad, {"square": 0.34, "back": 0.28}),
         # Lower ribcage flaring into lats
-        (Vector((0.0, -0.012, hip_z + 0.26)), tw * 1.00 * chest_s * garment_pad, td * 0.88 * chest_s * garment_pad, {"square": 0.40, "pec": 0.25, "back": 0.38}),
+        (Vector((0.0, -0.016, hip_z + 0.27)), tw * 1.04 * chest_s * garment_pad, td * 0.98 * chest_s * garment_pad, {"square": 0.38, "pec": 0.32, "back": 0.42}),
         # Mid chest / pectoral shelf & shoulder blades
-        (Vector((0.0, -0.018, sh_z - 0.10)), tw * 1.22 * chest_s * garment_pad, td * 1.00 * chest_s * garment_pad, {"square": 0.46, "pec": 0.55, "back": 0.48}),
-        # Clavicle / upper shoulder line (broad enough to anchor deltoids seamlessly!)
-        (Vector((0.0, -0.004, sh_z + 0.01)), max(tw * 1.18 * chest_s, sh_x * 0.96), td * 0.80 * chest_s, {"square": 0.45, "pec": 0.18, "back": 0.32}),
+        (Vector((0.0, -0.022, sh_z - 0.10)), tw * 1.24 * chest_s * garment_pad, td * 1.12 * chest_s * garment_pad, {"square": 0.44, "pec": 0.62, "back": 0.52}),
+        # Clavicle / upper shoulder line (envelops clavicle-to-deltoid transition smoothly)
+        (Vector((0.0, -0.004, sh_z + 0.005)), max(tw * 1.18 * chest_s, sh_x * 0.94), td * 0.88 * chest_s, {"square": 0.40, "pec": 0.22, "back": 0.35}),
         # Trapezius slope into neck base
-        (Vector((0.0, 0.006, neck_h.z + 0.005)), tw * 0.52, td * 0.48, {"square": 0.22}),
+        (Vector((0.0, 0.008, neck_h.z + 0.008)), tw * 0.54, td * 0.52, {"square": 0.20}),
     ]
     _add_sculpted_loft(bm, reg_layer, REG_TORSO, torso_rings, torso_mat, segs=torso_segs, smooth=smooth_body)
 
-    # Optional layered outer vest / doublet / coat shell over the torso
+    # Optional layered outer vest / doublet / coat shell over the torso (generous clearance, zero z-fighting)
     if garment in ("vest", "doublet", "coat"):
-        ov = 1.075 if garment == "coat" else 1.055
+        ov = 1.14 if garment == "coat" else 1.11
         ov_mat = idx["secondary"] if garment == "vest" else idx["tunic"]
         open_front = garment in ("vest", "coat")
         overlay_rings = [
-            (Vector((0.0, 0.008, hip_z + 0.00)), tw * 0.96 * hip_s * ov, td * 0.84 * hip_s * ov, {"square": 0.34}),
-            (Vector((0.0, -0.004, hip_z + 0.13)), tw * 0.83 * waist_s * ov, td * 0.75 * waist_s * ov, {"square": 0.36}),
-            (Vector((0.0, -0.014, hip_z + 0.28)), tw * 1.04 * chest_s * ov, td * 0.92 * chest_s * ov, {"square": 0.42}),
-            (Vector((0.0, -0.018, sh_z - 0.09)), tw * 1.24 * chest_s * ov, td * 1.02 * chest_s * ov, {"square": 0.46}),
-            (Vector((0.0, -0.004, sh_z + 0.015)), tw * 1.12 * chest_s * ov, td * 0.82 * chest_s * ov, {"square": 0.42}),
+            (Vector((0.0, 0.012, hip_z + 0.00)), max(tw * 1.04 * hip_s, abs(joints["thigh_l"]["head"][0]) + 0.088 * thick) * ov, td * 0.92 * hip_s * ov, {"square": 0.34}),
+            (Vector((0.0, -0.006, hip_z + 0.13)), tw * 0.86 * waist_s * ov, td * 0.82 * waist_s * ov, {"square": 0.35}),
+            (Vector((0.0, -0.016, hip_z + 0.28)), tw * 1.06 * chest_s * ov, td * 1.00 * chest_s * ov, {"square": 0.40}),
+            (Vector((0.0, -0.022, sh_z - 0.09)), tw * 1.25 * chest_s * ov, td * 1.13 * chest_s * ov, {"square": 0.44}),
+            (Vector((0.0, -0.004, sh_z + 0.015)), tw * 1.14 * chest_s * ov, td * 0.90 * chest_s * ov, {"square": 0.40}),
         ]
         _add_sculpted_loft(
             bm, reg_layer, REG_TORSO, overlay_rings, ov_mat,
@@ -678,13 +678,15 @@ def build_sculpted_body(
             idx["leather"], segs=12, rings=6, smooth=smooth_cloth,
         )
 
-    # 3. Belt / sash / baldric
+    # 3. Belt / sash / baldric (clears hip/waist contour cleanly with zero poke-through)
+    belt_x = max(tw * 1.02 * hip_s * garment_pad, abs(joints["thigh_l"]["head"][0]) + 0.095 * thick)
+    belt_y = max(td * 0.94 * hip_s * garment_pad, 0.118 * thick)
     if belt_style == "rope":
         _add_sculpted_loft(
             bm, reg_layer, REG_TORSO,
             [
-                (Vector((0.0, 0.002, hip_z + 0.03)), tw * 0.94 * waist_s * garment_pad, td * 0.84 * waist_s * garment_pad, {"square": 0.30}),
-                (Vector((0.0, 0.000, hip_z + 0.075)), tw * 0.92 * waist_s * garment_pad, td * 0.82 * waist_s * garment_pad, {"square": 0.30}),
+                (Vector((0.0, 0.004, hip_z + 0.03)), belt_x * 1.01, belt_y * 1.02, {"square": 0.30}),
+                (Vector((0.0, 0.002, hip_z + 0.075)), belt_x * 0.98, belt_y * 0.99, {"square": 0.30}),
             ],
             idx["accent"], segs=16, smooth=smooth_cloth,
         )
@@ -692,21 +694,21 @@ def build_sculpted_body(
         _add_sculpted_loft(
             bm, reg_layer, REG_TORSO,
             [
-                (Vector((0.0, 0.003, hip_z + 0.015)), tw * 0.99 * hip_s * garment_pad, td * 0.88 * hip_s * garment_pad, {"square": 0.34}),
-                (Vector((0.0, 0.000, hip_z + 0.095)), tw * 0.93 * waist_s * garment_pad, td * 0.83 * waist_s * garment_pad, {"square": 0.34}),
+                (Vector((0.0, 0.006, hip_z + 0.015)), belt_x * 1.05, belt_y * 1.06, {"square": 0.34}),
+                (Vector((0.0, 0.002, hip_z + 0.095)), belt_x * 0.99, belt_y * 1.00, {"square": 0.34}),
             ],
             idx["leather"], segs=16, smooth=smooth_cloth,
         )
         # Buckle accent at front waist
         _add_ellipsoid(
             bm, reg_layer, REG_TORSO,
-            Vector((0.0, -td * 0.90 * garment_pad, hip_z + 0.055)),
+            Vector((0.0, -belt_y * 1.04, hip_z + 0.055)),
             0.034, 0.016, 0.032, idx["accent"], segs=8, rings=4, smooth=False,
         )
         if belt_style == "baldric":
             # Diagonal leather chest strap from right shoulder to left hip
-            p_sh = Vector((-sh_x * 0.72, -td * 0.52, sh_z + 0.02))
-            p_hip = Vector((tw * 0.86, -td * 0.62, hip_z + 0.07))
+            p_sh = Vector((-sh_x * 0.72, -td * 0.62, sh_z + 0.02))
+            p_hip = Vector((belt_x * 0.88, -belt_y * 0.75, hip_z + 0.07))
             _add_segment_loft(
                 bm, reg_layer, REG_TORSO, p_sh, p_hip,
                 [(0.0, 0.030, 0.018, 0.4), (0.5, 0.034, 0.020, 0.4), (1.0, 0.030, 0.018, 0.4)],
@@ -716,20 +718,22 @@ def build_sculpted_body(
         _add_sculpted_loft(
             bm, reg_layer, REG_TORSO,
             [
-                (Vector((0.0, 0.004, hip_z - 0.01)), tw * 1.02 * hip_s * garment_pad, td * 0.90 * hip_s * garment_pad, {"square": 0.30}),
-                (Vector((0.0, 0.000, hip_z + 0.11)), tw * 0.91 * waist_s * garment_pad, td * 0.82 * waist_s * garment_pad, {"square": 0.30}),
+                (Vector((0.0, 0.006, hip_z - 0.01)), belt_x * 1.07, belt_y * 1.08, {"square": 0.30}),
+                (Vector((0.0, 0.002, hip_z + 0.11)), belt_x * 0.98, belt_y * 0.99, {"square": 0.30}),
             ],
             idx["accent"], segs=16, smooth=smooth_cloth,
         )
 
-    # 4. Tunic / coat / skirt hem
+    # 4. Tunic / coat / skirt hem (always clears outer & front thigh cleanly with zero poke-through!)
+    hip_clear_x = max(tw * 1.12 * hip_s, abs(joints["thigh_l"]["head"][0]) + 0.115 * thick)
+    hip_clear_y = max(td * 1.04 * hip_s, 0.138 * thick)
     if hem_style == "short":
         _add_sculpted_loft(
             bm, reg_layer, REG_HEM,
             [
-                (Vector((0.0, 0.006, hip_z - 0.18)), tw * 1.12 * hip_s, td * 0.94 * hip_s, {"square": 0.30, "glute": 0.25}),
-                (Vector((0.0, 0.006, hip_z - 0.06)), tw * 1.04 * hip_s, td * 0.88 * hip_s, {"square": 0.32, "glute": 0.30}),
-                (Vector((0.0, 0.004, hip_z + 0.03)), tw * 0.96 * hip_s, td * 0.84 * hip_s, {"square": 0.32}),
+                (Vector((0.0, 0.008, hip_z - 0.20)), hip_clear_x * 1.14, hip_clear_y * 1.12, {"square": 0.30, "glute": 0.22}),
+                (Vector((0.0, 0.008, hip_z - 0.08)), hip_clear_x * 1.07, hip_clear_y * 1.06, {"square": 0.32, "glute": 0.26}),
+                (Vector((0.0, 0.004, hip_z + 0.03)), hip_clear_x * 0.99, hip_clear_y * 0.98, {"square": 0.32}),
             ],
             idx["tunic"], segs=torso_segs, cap_start=False, smooth=smooth_cloth,
         )
@@ -737,9 +741,9 @@ def build_sculpted_body(
         _add_sculpted_loft(
             bm, reg_layer, REG_HEM,
             [
-                (Vector((0.0, 0.008, hip_z - 0.30)), tw * 1.24 * hip_s, td * 1.04 * hip_s, {"square": 0.28, "glute": 0.25}),
-                (Vector((0.0, 0.008, hip_z - 0.15)), tw * 1.12 * hip_s, td * 0.95 * hip_s, {"square": 0.30, "glute": 0.30}),
-                (Vector((0.0, 0.004, hip_z + 0.03)), tw * 0.97 * hip_s, td * 0.85 * hip_s, {"square": 0.32}),
+                (Vector((0.0, 0.010, hip_z - 0.31)), hip_clear_x * 1.24, hip_clear_y * 1.20, {"square": 0.28, "glute": 0.22}),
+                (Vector((0.0, 0.008, hip_z - 0.15)), hip_clear_x * 1.12, hip_clear_y * 1.10, {"square": 0.30, "glute": 0.26}),
+                (Vector((0.0, 0.004, hip_z + 0.03)), hip_clear_x * 1.00, hip_clear_y * 0.98, {"square": 0.32}),
             ],
             idx["tunic"], segs=torso_segs, cap_start=False, smooth=smooth_cloth,
         )
@@ -747,9 +751,9 @@ def build_sculpted_body(
         _add_sculpted_loft(
             bm, reg_layer, REG_HEM,
             [
-                (Vector((0.0, 0.012, hip_z - 0.38)), tw * 1.32 * hip_s, td * 1.10 * hip_s, {"square": 0.30}),
-                (Vector((0.0, 0.010, hip_z - 0.18)), tw * 1.16 * hip_s, td * 0.98 * hip_s, {"square": 0.32}),
-                (Vector((0.0, 0.004, hip_z + 0.03)), tw * 0.98 * hip_s, td * 0.86 * hip_s, {"square": 0.34}),
+                (Vector((0.0, 0.014, hip_z - 0.38)), hip_clear_x * 1.30, hip_clear_y * 1.24, {"square": 0.30}),
+                (Vector((0.0, 0.010, hip_z - 0.18)), hip_clear_x * 1.15, hip_clear_y * 1.12, {"square": 0.32}),
+                (Vector((0.0, 0.004, hip_z + 0.03)), hip_clear_x * 1.01, hip_clear_y * 1.00, {"square": 0.34}),
             ],
             idx["secondary"], segs=torso_segs, cap_start=False, cap_end=False, smooth=smooth_cloth, open_front_slot=True,
         )
@@ -757,9 +761,9 @@ def build_sculpted_body(
         _add_sculpted_loft(
             bm, reg_layer, REG_HEM,
             [
-                (Vector((0.03, 0.006, hip_z - 0.26)), tw * 1.14 * hip_s, td * 0.96 * hip_s, {"square": 0.28}),
-                (Vector((0.01, 0.006, hip_z - 0.10)), tw * 1.06 * hip_s, td * 0.90 * hip_s, {"square": 0.30}),
-                (Vector((0.00, 0.004, hip_z + 0.02)), tw * 0.96 * hip_s, td * 0.84 * hip_s, {"square": 0.32}),
+                (Vector((0.025, 0.008, hip_z - 0.25)), hip_clear_x * 1.16, hip_clear_y * 1.12, {"square": 0.28}),
+                (Vector((0.010, 0.006, hip_z - 0.10)), hip_clear_x * 1.08, hip_clear_y * 1.06, {"square": 0.30}),
+                (Vector((0.000, 0.004, hip_z + 0.02)), hip_clear_x * 1.00, hip_clear_y * 0.99, {"square": 0.32}),
             ],
             idx["accent"], segs=torso_segs, cap_start=False, cap_end=False, smooth=smooth_cloth, open_front_slot=True,
         )
@@ -797,22 +801,24 @@ def build_sculpted_body(
             low_mat = idx["tunic"]
             hand_mat = idx["skin"]
 
-        # Blend smoothly from clavicle saddle across deltoid into arm — NO floating ball joint!
-        sh_anchor = cl.lerp(sh, 0.65)
+        # Anchor deep inside upper chest and curve smoothly over deltoid — ZERO shoulder cap notch!
+        sh_deep = cl.lerp(sh, 0.22) + Vector((0.0, -0.005, -0.028))
+        sh_mid = cl.lerp(sh, 0.68) + Vector((0.0, -0.003, -0.008))
         arm_stations = [
-            (sh_anchor, 0.056 * thick, 0.058 * thick, up_mat, 0.25),
-            (sh, 0.068 * thick, 0.068 * thick, up_mat, 0.26),                      # sculpted deltoid crown
-            (sh.lerp(el, 0.18), 0.064 * thick, 0.062 * thick, up_mat, 0.24),       # deltoid taper
-            (sh.lerp(el, 0.52), 0.056 * thick, 0.058 * thick, up_mat, 0.22),       # bicep/tricep belly
-            (sh.lerp(el, 0.86), 0.048 * thick, 0.049 * thick, up_mat if sleeve_style != "short" else low_mat, 0.22),
-            (el, 0.046 * thick, 0.047 * thick, low_mat if sleeve_style in ("short", "bare") else up_mat, 0.25),
-            (el.lerp(wr, 0.16), 0.053 * thick, 0.050 * thick, idx["secondary"] if sleeve_style == "rolled" else low_mat, 0.26),
-            (el.lerp(wr, 0.45), 0.047 * thick, 0.044 * thick, low_mat, 0.26),      # forearm muscle taper
-            (el.lerp(wr, 0.85), 0.035 * thick, 0.031 * thick, low_mat, 0.28),      # narrow wrist
-            (wr, 0.034 * thick, 0.028 * thick, hand_mat, 0.35),
-            (wr.lerp(ht, 0.45), 0.044 * thick, 0.024 * thick, hand_mat, 0.48),     # broad palm plane
-            (wr.lerp(ht, 0.82), 0.040 * thick, 0.020 * thick, hand_mat, 0.48),     # knuckles/fingers
-            (ht, 0.026 * thick, 0.015 * thick, hand_mat, 0.42),
+            (sh_deep, 0.068 * thick, 0.070 * thick, up_mat, 0.24),
+            (sh_mid, 0.072 * thick, 0.072 * thick, up_mat, 0.26),
+            (sh + Vector((0.0, 0.0, -0.008)), 0.066 * thick, 0.066 * thick, up_mat, 0.26),   # smooth deltoid curve
+            (sh.lerp(el, 0.22), 0.060 * thick, 0.060 * thick, up_mat, 0.24),                  # deltoid taper
+            (sh.lerp(el, 0.54), 0.054 * thick, 0.056 * thick, up_mat, 0.22),                  # bicep/tricep belly
+            (sh.lerp(el, 0.86), 0.047 * thick, 0.048 * thick, up_mat if sleeve_style != "short" else low_mat, 0.22),
+            (el, 0.045 * thick, 0.046 * thick, low_mat if sleeve_style in ("short", "bare") else up_mat, 0.25),
+            (el.lerp(wr, 0.16), 0.052 * thick, 0.049 * thick, idx["secondary"] if sleeve_style == "rolled" else low_mat, 0.26),
+            (el.lerp(wr, 0.45), 0.046 * thick, 0.043 * thick, low_mat, 0.26),                 # forearm muscle taper
+            (el.lerp(wr, 0.85), 0.034 * thick, 0.030 * thick, low_mat, 0.28),                 # narrow wrist
+            (wr, 0.033 * thick, 0.027 * thick, hand_mat, 0.35),
+            (wr.lerp(ht, 0.45), 0.043 * thick, 0.023 * thick, hand_mat, 0.48),                # broad palm plane
+            (wr.lerp(ht, 0.82), 0.039 * thick, 0.019 * thick, hand_mat, 0.48),                # knuckles/fingers
+            (ht, 0.025 * thick, 0.014 * thick, hand_mat, 0.42),
         ]
         _add_continuous_limb(bm, reg_layer, reg, arm_stations, segs=limb_segs, smooth=smooth_body)
 
@@ -845,33 +851,38 @@ def build_sculpted_body(
         else:  # tall_boot | heavy_cuffed
             calf_mat, ankle_mat, foot_mat = idx["leather"], idx["leather"], idx["leather"]
 
-        cuff_boost = 1.15 if boot_style == "heavy_cuffed" else (1.06 if boot_style == "tall_boot" else 1.0)
+        cuff_boost = 1.14 if boot_style == "heavy_cuffed" else (1.06 if boot_style == "tall_boot" else 1.0)
+        sign_leg = 1.0 if side == "l" else -1.0
+        # Anchor top of thigh smoothly inside pelvis saddle (ZERO rectangular hip-top step!)
+        hip_inner = hp + Vector((-sign_leg * 0.026, 0.008, 0.055))
+        calf_peak = kn.lerp(an, 0.34) + Vector((0.0, 0.018 * thick, 0.0))  # anatomical posterior calf belly!
         leg_stations = [
-            (hp.lerp(kn, -0.06), 0.088 * thick, 0.090 * thick, leg_mat, 0.24),
-            (hp.lerp(kn, 0.20), 0.092 * thick, 0.096 * thick, leg_mat, 0.26),      # upper thigh / quad fullness
-            (hp.lerp(kn, 0.58), 0.078 * thick, 0.082 * thick, leg_mat, 0.28),      # lower quad taper
-            (hp.lerp(kn, 0.90), 0.062 * thick, 0.066 * thick, leg_mat, 0.34),      # patella / knee plane
-            (kn, 0.060 * thick, 0.065 * thick, leg_mat, 0.36),
-            (kn.lerp(an, 0.18), 0.064 * thick * cuff_boost, 0.068 * thick * cuff_boost, calf_mat, 0.26),
-            (kn.lerp(an, 0.36), 0.068 * thick * cuff_boost, 0.074 * thick * cuff_boost, calf_mat, 0.24),  # calf belly
-            (kn.lerp(an, 0.68), 0.054 * thick, 0.058 * thick, ankle_mat, 0.24),    # achilles taper
-            (kn.lerp(an, 0.92), 0.046 * thick, 0.050 * thick, ankle_mat, 0.28),
-            (an, 0.048 * thick, 0.052 * thick, foot_mat, 0.32),
+            (hip_inner, 0.072 * thick, 0.076 * thick, leg_mat, 0.22),
+            (hp + Vector((-sign_leg * 0.006, 0.004, 0.00)), 0.086 * thick, 0.090 * thick, leg_mat, 0.24),
+            (hp.lerp(kn, 0.24) + Vector((0.0, -0.006, 0.0)), 0.088 * thick, 0.094 * thick, leg_mat, 0.26),  # quad fullness
+            (hp.lerp(kn, 0.60), 0.076 * thick, 0.080 * thick, leg_mat, 0.28),
+            (hp.lerp(kn, 0.90), 0.060 * thick, 0.065 * thick, leg_mat, 0.34),                               # patella
+            (kn, 0.058 * thick, 0.063 * thick, leg_mat, 0.36),
+            (kn.lerp(an, 0.18), 0.062 * thick * cuff_boost, 0.067 * thick * cuff_boost, calf_mat, 0.26),
+            (calf_peak, 0.065 * thick * cuff_boost, 0.074 * thick * cuff_boost, calf_mat, 0.24),            # gastrocnemius
+            (kn.lerp(an, 0.70), 0.050 * thick, 0.056 * thick, ankle_mat, 0.24),                             # achilles taper
+            (kn.lerp(an, 0.92), 0.044 * thick, 0.048 * thick, ankle_mat, 0.28),
+            (an, 0.046 * thick, 0.050 * thick, foot_mat, 0.32),
         ]
         _add_continuous_limb(bm, reg_layer, reg, leg_stations, segs=limb_segs, smooth=smooth_body)
 
-        # Structured boot/foot with real heel, instep, vamp, and flat sole grounding cleanly at z=0
-        heel = Vector((an.x, an.y + 0.062, 0.040))
-        foot_tip = Vector((to.x, to.y - 0.032, 0.026))
-        boot_w = 1.12 if boot_style == "heavy_cuffed" else 1.0
+        # Structured boot/foot with lower vamp & cleaner toe box grounded at z=0
+        heel = Vector((an.x, an.y + 0.054, 0.034))
+        foot_tip = Vector((to.x, to.y - 0.022, 0.020))
+        boot_w = 1.10 if boot_style == "heavy_cuffed" else 1.0
         _add_segment_loft(
             bm, reg_layer, reg, heel, foot_tip,
             [
-                (0.0, 0.046 * thick * boot_w, 0.042 * thick, 0.42),
-                (0.28, 0.052 * thick * boot_w, 0.048 * thick, 0.44),
-                (0.66, 0.056 * thick * boot_w, 0.036 * thick, 0.46),
-                (0.92, 0.048 * thick * boot_w, 0.028 * thick, 0.44),
-                (1.0, 0.034 * thick * boot_w, 0.020 * thick, 0.38),
+                (0.0, 0.044 * thick * boot_w, 0.036 * thick, 0.44),
+                (0.28, 0.048 * thick * boot_w, 0.042 * thick, 0.46),
+                (0.68, 0.052 * thick * boot_w, 0.030 * thick, 0.48),
+                (0.92, 0.045 * thick * boot_w, 0.022 * thick, 0.46),
+                (1.0, 0.030 * thick * boot_w, 0.015 * thick, 0.40),
             ],
             foot_mat, segs=10, smooth=smooth_body,
         )
