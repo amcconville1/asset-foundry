@@ -114,6 +114,27 @@ tools).
 
 More in `examples/`: a sword, a bottle and a pillar.
 
+## Humanoid Rigs, Concept-to-3D & Animations
+
+All character workflows target one shared 29-bone humanoid skeleton (`foundry.rig.BONE_NAMES`) with standard weapon/equipment sockets (`socket_hand_r`, `socket_hand_l`, `socket_forearm_l`, `socket_back`, `socket_hip_l`, `socket_hip_r`):
+
+```bash
+# 1. Procedural sculpted humanoid rig from JSON proportions + silhouette features
+foundry rig hero_spec.json --out out/hero
+
+# 2. Concept-to-3D -> Blender decimate, orthographic UV projection, and universal auto-rigging
+foundry concept-rig concept_apose.png --out out/hero_3d --target-tris 8500 --gpu-python /path/to/cuda-venv/python
+
+#    Or normalize, UV-project and auto-rig any existing sculpted .glb (no GPU/PyTorch needed)
+foundry concept-rig --mesh sculpt.glb concept_apose.png --out out/hero_3d --target-tris 8500
+
+# 3. Bake IK poses, locomotion cycles, swing arcs and additive moods onto any universal rig
+foundry anim anim_spec.json --out out/anims --rig out/hero_3d/rig.glb
+foundry review --dir out/anims --no-open
+```
+
+Optional local GPU image-to-3D (`Hunyuan3D-2mini-turbo` via `diffusers`) lives behind the `[gen3d]` extra so the core foundry stays zero-dependency; point `--gpu-python` (or `$FOUNDRY_GPU_PYTHON`) at a separate CUDA Python venv to keep your main environment lightweight.
+
 ## Builders
 
 | Part | Makes |

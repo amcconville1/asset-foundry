@@ -24,6 +24,17 @@ dependencies = []
 [project.optional-dependencies]
 sheet = ["Pillow>=10"]
 dev = ["pytest>=8", "Pillow>=10"]
+gen3d = [
+  "Pillow>=10",
+  "diffusers>=0.41",
+  "transformers>=5",
+  "accelerate>=1",
+  "trimesh>=4",
+  "rembg>=2",
+  "scikit-image>=0.24",
+  "einops>=0.8",
+  "omegaconf>=2.3",
+]
 
 [project.scripts]
 foundry = "foundry.cli:main"

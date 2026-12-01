@@ -207,3 +207,60 @@ def test_end_to_end_rig_and_anim_baker_in_blender(tmp_path):
     rep = json.loads((anim_dir / "anim_report.json").read_text(encoding="utf-8"))
     assert [c["name"] for c in rep["clips"]] == ["Ready", "Run", "State_Exhausted"]
     assert rep["clips"][2]["kind"] == "additive"
+
+
+def test_concept_rig_spec_validation_pure():
+    cfg = rig.validate_concept_spec({"image": "hero.png", "target_tris": 6000, "proportions": {"height": 1.85}})
+    assert cfg["name"] == "hero"
+    assert cfg["target_tris"] == 6000
+    assert cfg["proportions"]["height"] == pytest.approx(1.85)
+    with pytest.raises(ValueError, match="at least one of"):
+        rig.validate_concept_spec({})
+    with pytest.raises(ValueError, match="target_tris"):
+        rig.validate_concept_spec({"mesh": "a.glb", "target_tris": 100})
+    with pytest.raises(ValueError, match="erode_edge"):
+        rig.validate_concept_spec({"mesh": "a.glb", "erode_edge": 99})
+
+
+@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+def test_end_to_end_concept_rig_from_mesh_and_rgba_in_blender(tmp_path):
+    from PIL import Image
+
+    # First generate a clean raw mesh .glb using the procedural rig builder
+    src_dir = tmp_path / "src_mesh"
+    src_spec = tmp_path / "src.json"
+    src_spec.write_text(json.dumps({"name": "raw_sculpt"}), encoding="utf-8")
+    assert cli.main(["rig", str(src_spec), "--out", str(src_dir), "--no-render"]) == 0
+    raw_glb = src_dir / "rig.glb"
+
+    # Synthesize a tiny transparent-background RGBA concept image (zero ML deps required!)
+    rgba_path = tmp_path / "concept_rgba.png"
+    im = Image.new("RGBA", (64, 128), (0, 0, 0, 0))
+    for y in range(12, 116):
+        for x in range(18, 46):
+            color = (70, 50, 35, 255) if y < 28 else (160, 125, 85, 255)
+            im.putpixel((x, y), color)
+    im.save(rgba_path)
+
+    out_dir = tmp_path / "concept_out"
+    rc = cli.main([
+        "concept-rig",
+        str(rgba_path),
+        "--mesh",
+        str(raw_glb),
+        "--out",
+        str(out_dir),
+        "--target-tris",
+        "1200",
+        "--height",
+        "1.84",
+        "--no-render",
+    ])
+    assert rc == 0
+    assert (out_dir / "rig.glb").is_file() and (out_dir / "rig.glb").stat().st_size > 4000
+    assert (out_dir / "albedo.png").is_file()
+    rep = json.loads((out_dir / "rig_report.json").read_text(encoding="utf-8"))
+    assert rep["ok"] is True
+    assert rep["bone_count"] == len(rig.BONE_NAMES)
+    assert rep["tris"] <= 1300
+    assert rep["bounds"]["hi"][2] == pytest.approx(1.84, abs=0.03)

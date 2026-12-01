@@ -101,6 +101,23 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--out", required=True, help="output folder for rig.glb and renders")
     rg.add_argument("--no-render", action="store_true", help="skip workbench renders")
 
+    cr = sub.add_parser(
+        "concept-rig",
+        parents=[sub_common],
+        help="build a rigged universal-skeleton .glb from a 2D concept image and/or sculpted mesh",
+    )
+    cr.add_argument("image", nargs="?", default=None, help="front-facing A-pose concept image (.png/.jpg)")
+    cr.add_argument("--mesh", default=None, help="existing sculpted 3D mesh .glb (skips local GPU image-to-3D)")
+    cr.add_argument("--spec", default=None, help="optional JSON spec file (proportions, target_tris, etc.)")
+    cr.add_argument("--name", default=None, help="output character name (default: input file stem)")
+    cr.add_argument("--out", required=True, help="output folder for rig.glb, albedo.png and turnaround.png")
+    cr.add_argument("--height", type=float, default=None, help="override character height in metres (default 1.82)")
+    cr.add_argument("--target-tris", type=int, default=None, help="triangle budget after decimation (default 8500)")
+    cr.add_argument("--steps", type=int, default=None, help="diffusion steps for local GPU 3D generation (default 20)")
+    cr.add_argument("--octree", type=int, default=None, help="marching-cubes octree resolution (default 300)")
+    cr.add_argument("--gpu-python", default=os.environ.get("FOUNDRY_GPU_PYTHON"), help="CUDA venv python for [gen3d]")
+    cr.add_argument("--no-render", action="store_true", help="skip studio turnaround renders")
+
     an = sub.add_parser("anim", parents=[sub_common], help="bake poses, cycles and additive clips onto a rig")
     an.add_argument("spec")
     an.add_argument("--out", required=True, help="output folder for animations.glb, preview.glb and anim_sheet.png")
@@ -111,7 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "new": cmd_new,
                 "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
-                "export": cmd_export, "review": cmd_review, "rig": cmd_rig, "anim": cmd_anim}
+                "export": cmd_export, "review": cmd_review, "rig": cmd_rig, "concept-rig": cmd_concept_rig,
+                "anim": cmd_anim}
     try:
         profile = prof.load(args.profile)
         return commands[args.cmd](args, profile)
@@ -342,6 +360,37 @@ def cmd_rig(args, profile) -> int:
     rep = rigger.build_rig(spec, out, profile=profile, render=not args.no_render)
     print(f"PASS {rep['name']}: {rep['bone_count']} bones, {rep['tris']} tris, reach {rep['arm_reach_m']:.2f} m")
     print(f"  out: {out / 'rig.glb'}")
+    return 0
+
+
+def cmd_concept_rig(args, profile) -> int:
+    spec: dict = {}
+    if args.spec:
+        spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    if args.image:
+        spec["image"] = args.image
+    if args.mesh:
+        spec["mesh"] = args.mesh
+    if args.name:
+        spec["name"] = args.name
+    if args.height is not None:
+        props = dict(spec.get("proportions") or {})
+        props["height"] = args.height
+        spec["proportions"] = props
+    if args.target_tris is not None:
+        spec["target_tris"] = args.target_tris
+    if args.steps is not None:
+        spec["steps"] = args.steps
+    if args.octree is not None:
+        spec["octree"] = args.octree
+    if args.gpu_python:
+        spec["gpu_python"] = args.gpu_python
+    out = Path(args.out)
+    rep = rigger.build_from_concept(spec, out, profile=profile, render=not args.no_render)
+    print(f"PASS {rep['name']}: {rep['bone_count']} bones, {rep['tris']} tris, reach {rep['arm_reach_m']:.2f} m")
+    print(f"  out: {out / 'rig.glb'}")
+    if "turnaround.png" in rep.get("files", []):
+        print(f"  look: {out / 'turnaround.png'}")
     return 0
 
 
