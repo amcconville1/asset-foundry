@@ -71,6 +71,8 @@ if cfg.get("run_3d", True):
         raw_m = raw_m[0]
     if hasattr(raw_m, "export"):
         mesh = raw_m
+    elif isinstance(raw_m, dict) and "vertices" in raw_m and "faces" in raw_m:
+        mesh = trimesh.Trimesh(vertices=raw_m["vertices"], faces=raw_m["faces"], process=False)
     elif hasattr(raw_m, "mesh_v") and hasattr(raw_m, "mesh_f"):
         mesh = trimesh.Trimesh(vertices=raw_m.mesh_v, faces=raw_m.mesh_f, process=False)
     elif hasattr(raw_m, "verts") and hasattr(raw_m, "faces"):
@@ -243,8 +245,8 @@ def build_from_concept(spec: dict, out_dir: Path, profile=None, render: bool = T
     joints = compute_joints(cfg["proportions"])
     job = {
         "name": cfg["name"],
-        "raw_glb": str(mesh_path),
-        "rgba_png": str(rgba_png) if rgba_png else None,
+        "raw_glb": str(mesh_path.resolve()),
+        "rgba_png": str(rgba_png.resolve()) if rgba_png else None,
         "out_dir": str(out_dir.resolve()),
         "proportions": cfg["proportions"],
         "joints": joints,

@@ -1,0 +1,61 @@
+# Props suite: three small objects, with and without the foundry.
+# The references were rendered from this repo's own example recipes, so the foundry arm has
+# a head start on shape. Use this suite to see whether a change to the foundry made the same
+# job cheaper or faster; use your own references (see ../README.md) to compare quality fairly.
+#
+#   python -m foundry.bench bench/props/suite.toml prepare --out ../bench-out/props
+#   python -m foundry.bench bench/props/suite.toml run     --out ../bench-out/props
+#   python -m foundry.bench bench/props/suite.toml score   --out ../bench-out/props
+#   python -m foundry.bench bench/props/suite.toml report  --out ../bench-out/props
+
+[suite]
+name = "props"
+task = "task.md"
+repeats = 2
+deliverable = "deliver/model.glb"
+notes = "deliver/NOTES.md"
+baseline = "baseline"
+# ledger = "../../../bench-out/ledger.jsonl"   # default: <out>/ledger.jsonl
+
+[limits]
+max_tris = 6000
+
+# An agent is any command run inside the run folder. {prompt} is the one-line instruction,
+# {arm_flags} the arm's flags, {foundry} this repo. `stream-json` transcripts give cost,
+# tokens and turns; with `none` only wall-clock time is recorded.
+[agents.opus]
+cmd = 'claude -p "{prompt}" --model opus --effort high --safe-mode --output-format stream-json --verbose --allowedTools "Bash,PowerShell,Read,Write,Edit,Glob,Grep" --disallowedTools "WebFetch,WebSearch,Agent" {arm_flags}'
+transcript = "stream-json"
+dir_flag = '--add-dir "{dir}"'   # how this CLI is given an extra folder (one per entry in an arm's `dirs`)
+timeout_min = 90
+
+# A CLI that prints one JSON object with token stats at the end reads as `json-stats`
+# (tokens and tool counts, no money):
+# [agents.gemini]
+# cmd = 'gemini -p "{prompt}" --yolo --skip-trust -o json {arm_flags}'
+# transcript = "json-stats"
+# dir_flag = '--include-directories "{dir}"'
+
+[arms.foundry]
+brief = "arms/foundry.md"
+files = ["profile.toml"]
+dirs = ["{foundry}"]
+
+[arms.baseline]
+brief = "arms/baseline.md"
+forbid = ["foundry ", "{foundry}"]   # a tool call containing either marks the run contaminated
+
+[cases.greatsword]
+reference = "cases/greatsword/reference.png"
+
+[cases.bottle]
+reference = "cases/bottle/reference.png"
+
+[cases.pauldron]
+reference = "cases/pauldron/reference.png"
+
+# Blind judging: passes take the commands in turn, each with its own shuffle of the letters.
+[judge]
+cmd = ['python "{foundry}/bench/judges/agent_judge.py" --agent "claude -p --model opus --safe-mode --allowedTools Read"']
+criteria = ["silhouette", "proportions", "parts_present", "materials", "mesh_quality", "overall"]
+passes = 2

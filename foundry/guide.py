@@ -1,0 +1,98 @@
+"""Compact agent reference printed by `foundry guide` (under 140 lines).
+
+Gives an agent everything it needs to author recipes, custom parts, profiles, rigs and
+animations in one read instead of inspecting source files.
+"""
+
+from __future__ import annotations
+
+GUIDE_TEXT = """\
+# asset-foundry — Quick Agent Guide
+
+## 1. Coordinates & Front Convention
+- Right-handed Z-up metres: +X right, +Z up.
+- Recipes default to +Y forward (`front = "+y"`). `foundry rig` / Blender characters face -Y.
+- Set `front = "-y"` under `[family.<name>]` in `profile.toml` so `sheet.png` labels -Y as Front.
+- glTF export converts to Y-up (`export_yup = True`).
+
+## 2. Commands
+- `foundry doctor`                                  # verify Blender, profile, loaded parts
+- `foundry parts [name]`                            # list every builder, params, anchors, axes
+- `foundry check recipe.json`                       # validate JSON keys, ranges, anchors (no Blender)
+- `foundry build recipe.json --out dir`             # full build: model.glb, parts.glb, renders, sheet.png
+- `foundry build recipe.json --out dir --export-only` # fast GLB export + skinning, skips renders & parts.glb
+- `foundry build recipe.json --out dir --no-render` # pure-Python stats/rules only (no Blender, no GLB!)
+- `foundry rig spec.json --out dir`                 # build 29-bone humanoid rig.glb + turnaround.png
+- `foundry assemble manifest.json --out dir`        # build recipes (parallel) + join rig + attachments -> model.glb
+- `foundry anim spec.json --out dir [--rig r.glb] [--still-frame N]`  # bake clips + optional EEVEE pose.png
+- `foundry concept-rig img.png --out dir`           # image/mesh -> decimate -> UV -> auto-rig
+
+## 3. Recipe Placement & Anchors
+- Top keys: `family`, `name`, `seed`, `parts`, `sockets`, `origin`, `brief`, `note`, `lineage`.
+- Placement keys per part: `id`, `part`, `at`, `offset`, `turn`, `rotate`, `repeat`, `mirror`, `region`, `note`.
+- `repeat`: `{"count": N, "offset": [dx,dy,dz], "turn": deg, "rotate": [rx,ry,rz]}` for linear/radial arrays.
+- `at`: `"world"` (identity origin, allowed on ANY part including root) or `"<earlier_part_id>.<anchor>"`.
+- Order: `offset: [dx, dy, dz]` is applied in the anchor's frame FIRST, then `rotate: [rx, ry, rz]`
+  (intrinsic XYZ degrees), then `turn` (Z degrees). `mirror: true` mirrors across world X=0.
+- Down-facing anchors: `base` on `blade`, `block`, `lathe`, `loft`, `shell_lame`, `arch_voussoirs`
+  points `-Z` (children hang downward). Use `at: "world"` or `top` / `mid` for upright placement.
+
+## 4. Custom Plain-Python `@part` Builders
+Wire local builders in `profile.toml`:
+  [foundry]
+  parts_path = "."          # relative to profile root
+  parts = ["my_parts"]      # Python module name(s)
+Inside `my_parts.py`:
+  from foundry.parts import Built, Param, Axis, part
+  from foundry.geom import Mesh, sweep, Station, rect, circle
+  from foundry import vec
+  from foundry.vec import IDENTITY, Frame, frame_from_z
+  @part(name="my_part", family="prop", doc="...", region="base",
+        params=[Param("width", 1.0, "metres", kind="float", min=0.05)],
+        anchors={"base": "bottom", "top": "top"})
+  def my_part(p, ctx): ... return Built(mesh, {"base": IDENTITY, "top": Frame((0,0,h))}, {})
+- `Param(name, default, doc, kind="float", min=None, max=None)` — kinds: `float`, `int`, `str`,
+  `vec` (3 numbers), `points` (list of N-number lists; `[]` allowed when default is `[]`).
+- `geom` helpers: `Mesh(verts, faces, regions)`, `mesh.add_vert(v)`, `mesh.add_face(a,b,c,reg)`,
+  `mesh.extend(other)`, `sweep(stations, region)`, `Station(frame, pts2d)`, `rect(w,d)`, `circle(r,n)`.
+- `vec` helpers: `vec.add/sub/scale/dot/cross/length/norm`, `Frame(origin, x, y, z)`, `frame_from_z`.
+- Multi-region faces: set per-face region strings in `mesh.regions` (same length as `mesh.faces`).
+
+## 5. Materials, Shading & Views (`profile.toml` -> `[family.<name>]`)
+- `tint_space = "linear"` (default) or `"srgb"` (auto-converted to linear for tints & materials).
+- `region_tints = { metal = [0.7, 0.72, 0.76], ... }` (unlisted regions warn and fall back to grey).
+- `region_materials.<reg>` works on BOTH plain export (`bake = false`) and `--bake`:
+    `base`, `edge`, `metallic`, `roughness`, `rough_min`, `rough_max`, `coat_weight`, `alpha`,
+    `emission` ([r,g,b]), `emission_strength`, `texture` (albedo PNG), `normal_map` (tangent PNG),
+    `roughness_map` (grayscale PNG), `uv_scale` ([u, v]), `kind`, `bump_scale`, `bump_strength`.
+- Shading: `smooth = true`, `smooth_angle = 40.0` (sharp-by-angle EDGE_SPLIT), `bevel = 0.005`.
+- Views: `front = "-y" | "+y"`, `render_size = 512..2048`, `render_engine = "workbench"|"eevee"|"cycles"`,
+  `sheet_cell = 300..800` (5 cols wide; `360` -> 1800 px sheet), `show_rig_body = true`.
+
+## 6. Rig, Assemble & Anim Specs (see `examples/rig_hero.json`, `examples/anim_basic.json`)
+- `foundry rig` JSON keys: `name`, `proportions` (`height`, `hip_height`, `shoulder_height`,
+  `shoulder_width`, `hip_width`, `upper_arm`, `lower_arm`, `hand_len`, `thigh_ratio`, `foot_height`,
+  `foot_length`, `head_height`, `torso_depth`, `torso_width`, `limb_thickness`, `a_pose_deg` — tip:
+  `45..55` gives natural relaxed arms instead of stiff T-pose), `features` (`shading`, `torso_garment`,
+  `hem_style`, `collar_style`, `sleeve_style`, `boot_style`, `head_style`, `belt_style`, `chest_scale`,
+  `waist_scale`, `hip_scale`, `head_scale`, `jaw_width`, `hide_regions`: list of `"head"|"torso"|"arms"|"legs"|"feet"`
+  to avoid armor poke-through), `materials` (`{region: [r, g, b]}`). Feet auto-clamp to `z >= 0.0`.
+- Universal 29 bones: `root`, `pelvis`, `spine_01..03`, `neck`, `head`, `clavicle/upper_arm/lower_arm/hand_l|r`,
+  `thigh/shin/foot/toe_l|r`, plus 6 sockets `socket_hand_r|l`, `socket_forearm_l`, `socket_back`, `socket_hip_l|r`.
+- `foundry assemble` JSON keys: `name`, `rig`, `keep_body` (bool), `render_size`, `attachments` list of:
+  `{id, mesh | recipe, skin_mode: "transfer"|"bone", bone, mirror_bone, exclude_bones, transfer_bones,
+    offset, rotate, scale, snap_socket, from_socket, smooth_angle}`.
+  Passing `recipe: "path.json"` auto-builds all recipe attachments in parallel (`--export-only`), deduplicates
+  materials, skins, and exports one unified `model.glb` + EEVEE `turnaround.png`.
+- `foundry anim` JSON keys: `name`, `rig`, `fps`, `armor` (optional list of .glb), `props`,
+  `clips` (`{name, kind: "poses"|"cycle"|"swing"|"additive", frames, loop, keys: [{f, root, aim_r, ...}]}`).
+  Pass `--still-frame N` (and optional `--still-size 1024`) to render an EEVEE + AgX `pose.png` directly!
+"""
+
+
+def render_guide(profile=None) -> str:
+    text = GUIDE_TEXT
+    if profile and profile.path:
+        fams = ", ".join(sorted(profile.families)) or "(none)"
+        text += f"\nActive profile: {profile.path} (families: {fams})\n"
+    return text

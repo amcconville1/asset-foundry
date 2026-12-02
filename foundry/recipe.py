@@ -20,7 +20,8 @@ from .vec import IDENTITY, Frame, Vec
 
 TOP_KEYS = {"family", "name", "seed", "parts", "sockets", "origin", "reference", "brief", "note", "lineage"}
 REQUIRED_TOP = ("family", "name", "parts")
-PLACEMENT_KEYS = {"id", "part", "at", "offset", "turn", "region", "mirror", "note"}
+PLACEMENT_KEYS = {"id", "part", "at", "offset", "turn", "rotate", "repeat", "region", "mirror", "note"}
+REPEAT_KEYS = {"count", "offset", "turn", "rotate"}
 
 
 class RecipeError(ValueError):
@@ -101,7 +102,7 @@ def check(recipe: dict, specs: dict[str, registry.PartSpec] | None = None) -> li
         errors.append("'parts' needs at least one part")
     for name, ref in (recipe.get("sockets") or {}).items():
         errors.extend(_check_ref(f"socket {name!r}", ref, anchors_by_id))
-    if "origin" in recipe and recipe["origin"] not in (recipe.get("sockets") or {}):
+    if recipe.get("origin") is not None and recipe["origin"] not in (recipe.get("sockets") or {}):
         errors.append(f"origin {recipe['origin']!r} is not one of the recipe's sockets {sorted(recipe.get('sockets') or {})}")
     return errors
 
@@ -130,12 +131,12 @@ def _check_part(i: int, entry: Any, specs: dict, seen: set[str], anchors_by_id: 
             if problem:
                 errors.append(f"{where}.{key}: {problem}")
     errors.extend(_check_placement(where, entry))
-    if i == 0 and "at" in entry:
-        errors.append(f"{where}: the first part is the root and has no 'at'")
+    if i == 0 and "at" in entry and entry["at"] != "world":
+        errors.append(f"{where}: the first part is the root; omit 'at' or use 'at': 'world'")
     if i > 0:
         if "at" not in entry:
-            errors.append(f"{where}: needs 'at' (another part's anchor, e.g. 'blade.base')")
-        else:
+            errors.append(f"{where}: needs 'at' ('world' or another part's anchor, e.g. 'blade.base')")
+        elif entry["at"] != "world":
             errors.extend(_check_ref(where, entry["at"], anchors_by_id))
     anchors_by_id[pid] = set(spec.anchors)
     return errors
@@ -153,6 +154,31 @@ def _check_placement(where: str, entry: dict) -> list[str]:
             errors.append(f"{where}.offset: expected [x, y, z] (3 numbers), got {v!r}")
     if "turn" in entry and not _is_num(entry["turn"]):
         errors.append(f"{where}.turn: expected degrees (a number), got {entry['turn']!r}")
+    if "rotate" in entry:
+        v = entry["rotate"]
+        if not (isinstance(v, list) and len(v) == 3 and all(_is_num(x) for x in v)):
+            errors.append(f"{where}.rotate: expected [rx, ry, rz] degrees (3 numbers), got {v!r}")
+    if "repeat" in entry:
+        rep = entry["repeat"]
+        if not isinstance(rep, dict):
+            errors.append(f"{where}.repeat: expected an object with 'count' and optional 'offset'/'turn'/'rotate'")
+        else:
+            bad = sorted(set(rep) - REPEAT_KEYS)
+            if bad:
+                errors.append(f"{where}.repeat: unknown key(s) {bad}; allowed: {sorted(REPEAT_KEYS)}")
+            cnt = rep.get("count")
+            if not (isinstance(cnt, int) and not isinstance(cnt, bool) and cnt >= 1):
+                errors.append(f"{where}.repeat.count: expected integer >= 1, got {cnt!r}")
+            if "offset" in rep:
+                ov = rep["offset"]
+                if not (isinstance(ov, list) and len(ov) == 3 and all(_is_num(x) for x in ov)):
+                    errors.append(f"{where}.repeat.offset: expected [dx, dy, dz] (3 numbers), got {ov!r}")
+            if "turn" in rep and not _is_num(rep["turn"]):
+                errors.append(f"{where}.repeat.turn: expected degrees (a number), got {rep['turn']!r}")
+            if "rotate" in rep:
+                rv = rep["rotate"]
+                if not (isinstance(rv, list) and len(rv) == 3 and all(_is_num(x) for x in rv)):
+                    errors.append(f"{where}.repeat.rotate: expected [rx, ry, rz] (3 numbers), got {rv!r}")
     if "mirror" in entry and not isinstance(entry["mirror"], bool):
         errors.append(f"{where}.mirror: expected true or false, got {entry['mirror']!r}")
     if "region" in entry:
@@ -195,9 +221,14 @@ def _check_value(param: registry.Param, value: Any) -> str | None:
         if param.max is not None and any(v > param.max for v in value):
             return f"every value must be at most {param.max}"
     elif kind == "points":
-        arity = len(param.default[0]) if isinstance(param.default, list) and param.default and isinstance(param.default[0], list) else 2
-        if not (isinstance(value, list) and value and all(isinstance(r, list) and len(r) == arity and all(_is_num(v) for v in r) for r in value)):
-            return f"expected a list of {arity}-number points, e.g. {param.default!r}"
+        allow_empty = isinstance(param.default, list) and len(param.default) == 0
+        arity = len(param.default[0]) if isinstance(param.default, list) and param.default and isinstance(param.default[0], list) else None
+        if not isinstance(value, list) or (not value and not allow_empty):
+            return f"expected a list of {arity or 'N'}-number points, e.g. {param.default!r}"
+        if value:
+            row_len = arity if arity is not None else (len(value[0]) if isinstance(value[0], list) else 2)
+            if not all(isinstance(r, list) and len(r) == row_len and all(_is_num(v) for v in r) for r in value):
+                return f"expected a list of {row_len}-number points, e.g. {param.default!r}"
     return None
 
 
@@ -214,34 +245,70 @@ def assemble(recipe: dict, specs: dict[str, registry.PartSpec] | None = None) ->
         params = {**spec.defaults(), **{k: v for k, v in entry.items() if k not in PLACEMENT_KEYS}}
         region = entry.get("region", spec.region)
         rng = random.Random(seed * 1_000_003 + zlib.crc32(entry["id"].encode()))
-        built = spec.build(params, registry.Ctx(rng, region))
-        frame = _place(entry, placed)
-        world = built.mesh.transformed(frame)
-        if entry.get("mirror"):
-            world.extend(world.mirrored_x())
-        faces = asm.mesh.extend(world)
-        anchors = {k: frame.compose(a) for k, a in built.anchors.items()}
-        placed[entry["id"]] = PlacedPart(entry["id"], spec.name, region, frame, faces, built.spans, anchors, params)
+        try:
+            built = spec.build(params, registry.Ctx(rng, region))
+        except Exception as e:
+            raise RecipeError(f"part {entry['id']!r} ({spec.name}) builder failed: {e}") from e
+        rep = entry.get("repeat")
+        count = int(rep["count"]) if rep else 1
+        step_off = tuple(float(x) for x in rep.get("offset", [0.0, 0.0, 0.0])) if rep else (0.0, 0.0, 0.0)
+        step_turn = float(rep.get("turn", 0.0)) if rep else 0.0
+        step_rot = tuple(float(x) for x in rep.get("rotate", [0.0, 0.0, 0.0])) if rep else (0.0, 0.0, 0.0)
+        base_frame = _place(entry, placed)
+        combined = Mesh()
+        for k in range(count):
+            if k == 0:
+                f_k = base_frame
+            else:
+                f_k = base_frame
+                if any(step_off):
+                    f_k = Frame(
+                        f_k.point((step_off[0] * k, step_off[1] * k, step_off[2] * k)),
+                        f_k.x, f_k.y, f_k.z,
+                    )
+                if any(step_rot):
+                    f_k = f_k.rotated(step_rot[0] * k, step_rot[1] * k, step_rot[2] * k)
+                if step_turn:
+                    # Radial turn around the anchor origin when offset is present on the entry
+                    anchor_frame = IDENTITY if (not entry.get("at") or entry.get("at") == "world") else placed[entry["at"].split(".", 1)[0]].anchors[entry["at"].split(".", 1)[1]]
+                    turned_anchor = anchor_frame.turned(step_turn * k)
+                    e_k = dict(entry)
+                    f_k = _place_from(turned_anchor, e_k)
+            w_k = built.mesh.transformed(f_k)
+            if entry.get("mirror"):
+                w_k.extend(w_k.mirrored_x())
+            combined.extend(w_k)
+        faces = asm.mesh.extend(combined)
+        anchors = {k: base_frame.compose(a) for k, a in built.anchors.items()}
+        placed[entry["id"]] = PlacedPart(entry["id"], spec.name, region, base_frame, faces, built.spans, anchors, params)
         asm.parts.append(placed[entry["id"]])
     for name, ref in (recipe.get("sockets") or {}).items():
         pid, anchor = ref.split(".", 1)
         asm.sockets[name] = placed[pid].anchors[anchor]
-    if "origin" in recipe:
+    if recipe.get("origin") is not None:
         _move_origin(asm, asm.sockets[recipe["origin"]].origin)
     return asm
 
 
-def _place(entry: dict, placed: dict[str, PlacedPart]) -> Frame:
-    if "at" not in entry:
-        frame = IDENTITY
-    else:
-        pid, anchor = entry["at"].split(".", 1)
-        frame = placed[pid].anchors[anchor]
-    if "turn" in entry:
-        frame = frame.turned(float(entry["turn"]))
+def _place_from(frame: Frame, entry: dict) -> Frame:
     if "offset" in entry:
         frame = Frame(frame.point(tuple(entry["offset"])), frame.x, frame.y, frame.z)
+    if "rotate" in entry:
+        rx, ry, rz = entry["rotate"]
+        frame = frame.rotated(float(rx), float(ry), float(rz))
+    if "turn" in entry:
+        frame = frame.turned(float(entry["turn"]))
     return frame
+
+
+def _place(entry: dict, placed: dict[str, PlacedPart]) -> Frame:
+    at = entry.get("at")
+    if not at or at == "world":
+        frame = IDENTITY
+    else:
+        pid, anchor = at.split(".", 1)
+        frame = placed[pid].anchors[anchor]
+    return _place_from(frame, entry)
 
 
 def _move_origin(asm: Assembly, origin: Vec) -> None:

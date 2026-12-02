@@ -1,0 +1,404 @@
+"""The benchmark's plain-Python parts: suite layout, transcript costs, limits, blind judging
+and the report. No Blender and no real agent."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from foundry.bench import __main__ as bench_cli, judge, measure, report, runner, suite as suites, usage
+
+SUITE = """
+[suite]
+name = "demo"
+task = "task.md"
+repeats = 2
+deliverable = "deliver/model.glb"
+[limits]
+max_tris = 1000
+skinned = true
+[agents.small]
+cmd = 'agent --print "{prompt}" {arm_flags}'
+transcript = "stream-json"
+[arms.foundry]
+brief = "arms/foundry.md"
+files = ["profile.toml"]
+flags = "--add-dir {foundry}"
+[arms.baseline]
+brief = "arms/baseline.md"
+forbid = ["foundry"]
+[cases.sword]
+reference = "cases/sword/reference.png"
+limits = { max_tris = 500 }
+[judge]
+criteria = ["silhouette", "overall"]
+passes = 2
+"""
+
+
+def make_suite(tmp_path: Path, text: str = SUITE) -> Path:
+    root = tmp_path / "suite"
+    (root / "arms").mkdir(parents=True)
+    (root / "cases" / "sword").mkdir(parents=True)
+    (root / "task.md").write_text("# Task\nBuild it.\n", encoding="utf-8")
+    (root / "arms" / "foundry.md").write_text("Use the foundry.\n", encoding="utf-8")
+    (root / "arms" / "baseline.md").write_text("Use Blender only.\n", encoding="utf-8")
+    (root / "profile.toml").write_text("[foundry]\n", encoding="utf-8")
+    Image.new("RGB", (40, 60), (200, 200, 200)).save(root / "cases" / "sword" / "reference.png")
+    (root / "suite.toml").write_text(text, encoding="utf-8")
+    return root / "suite.toml"
+
+
+def transcript(path: Path, cost: float, out_tokens: int, forbidden_call: bool = False) -> None:
+    lines = [
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 5, "output_tokens": 7}, "content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "reference.png"}},
+            {"type": "tool_use", "name": "Bash", "input": {"command": "foundry doctor" if forbidden_call else "blender -b"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True, "content": "boom"},
+                                                 {"type": "tool_result", "content": "fine"}]}},
+        {"type": "result", "is_error": False, "total_cost_usd": cost, "duration_ms": 120000, "duration_api_ms": 90000,
+         "num_turns": 9, "usage": {"input_tokens": 10, "cache_creation_input_tokens": 100,
+                                   "cache_read_input_tokens": 1000, "output_tokens": out_tokens}},
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(x) for x in lines) + "\n{\"truncated", encoding="utf-8")
+
+
+# --- suite ------------------------------------------------------------------
+
+def test_suite_loads_expands_and_prepares_run_folders(tmp_path):
+    s = suites.load(make_suite(tmp_path))
+    assert s["baseline"] == "baseline" and s["cases"]["sword"]["limits"] == {"max_tris": 500, "skinned": True}
+    ids = [r["id"] for r in suites.matrix(s)]
+    assert ids == ["sword-foundry-small-r1", "sword-foundry-small-r2", "sword-baseline-small-r1", "sword-baseline-small-r2"]
+
+    out = tmp_path / "out"
+    assert len(suites.prepare(s, out)) == 4
+    with_tool = out / "runs" / "sword-foundry-small-r1"
+    assert "Build it." in (with_tool / "TASK.md").read_text() and "Use the foundry." in (with_tool / "TASK.md").read_text()
+    assert (with_tool / "reference.png").is_file() and (with_tool / "profile.toml").is_file()
+    assert not (out / "runs" / "sword-baseline-small-r1" / "profile.toml").exists()
+
+    # a second prepare never touches folders an agent may have worked in
+    (with_tool / "TASK.md").write_text("edited by the agent", encoding="utf-8")
+    assert suites.prepare(s, out) == []
+    assert (with_tool / "TASK.md").read_text() == "edited by the agent"
+
+    cmd = suites.command(s, suites.matrix(s)[0], out, Path("/tools/foundry"))
+    assert "Read TASK.md" in cmd and "--add-dir" in cmd and "{" not in cmd
+    assert "--add-dir" not in suites.command(s, suites.matrix(s)[2], out, Path("/tools/foundry"))
+
+
+def test_suite_errors_say_what_is_allowed(tmp_path):
+    with pytest.raises(ValueError, match="unknown key.*allowed"):
+        suites.load(make_suite(tmp_path / "a", SUITE.replace('repeats = 2', 'repeets = 2')))
+    with pytest.raises(ValueError, match="transcript.*allowed"):
+        suites.load(make_suite(tmp_path / "b", SUITE.replace('"stream-json"', '"xml"')))
+    with pytest.raises(FileNotFoundError, match="missing.md"):
+        suites.load(make_suite(tmp_path / "c", SUITE.replace("arms/baseline.md", "arms/missing.md")))
+    with pytest.raises(ValueError, match="not an arm"):
+        suites.load(make_suite(tmp_path / "d", SUITE.replace('name = "demo"', 'name = "demo"\nbaseline = "nope"')))
+
+
+# --- usage ------------------------------------------------------------------
+
+def test_stream_json_usage_counts_cost_tools_errors_looks_and_forbidden(tmp_path):
+    log = tmp_path / "t.jsonl"
+    transcript(log, cost=1.25, out_tokens=400, forbidden_call=True)
+    u = usage.parse("stream-json", log, forbid=["foundry"])
+    assert u["finished"] and u["cost_usd"] == 1.25 and u["seconds"] == 120.0 and u["turns"] == 9
+    assert u["tokens"] == {"input": 10, "cache_write": 100, "cache_read": 1000, "output": 400, "total": 1510}
+    assert u["tool_calls"] == {"Read": 1, "Bash": 1} and u["tool_errors"] == 1 and u["looks"] == 1
+    assert u["forbidden"] == ["foundry"]
+    assert usage.parse("stream-json", log)["forbidden"] == []
+    assert usage.parse("none", log)["cost_usd"] is None
+
+
+def test_usage_without_result_line_sums_messages(tmp_path):
+    log = tmp_path / "killed.jsonl"
+    log.write_text(json.dumps({"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 4}, "content": []}}) + "\n"
+                   + json.dumps({"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 9}, "content": []}}) + "\n",
+                   encoding="utf-8")
+    u = usage.parse("stream-json", log)
+    assert not u["finished"] and u["tokens"]["output"] == 9 and u["tokens"]["total"] == 12
+
+
+def test_friction_section_is_pulled_from_notes(tmp_path):
+    notes = tmp_path / "NOTES.md"
+    notes.write_text("# Notes\n## Approach\nA.\n## Friction\n- cmd X failed\n### detail\nmore\n## Wishlist\nW.\n", encoding="utf-8")
+    assert usage.friction(notes) == "- cmd X failed\n### detail\nmore"
+    assert usage.friction(tmp_path / "none.md") == ""
+
+
+# --- runner -----------------------------------------------------------------
+
+def test_runner_records_transcript_and_timing_and_skips_done_runs(tmp_path):
+    run_dir = tmp_path / "runs" / "a"
+    run_dir.mkdir(parents=True)
+    cmd = f'"{sys.executable}" -c "import os; print(os.path.basename(os.getcwd()))"'
+    got = runner.run_all([("a", cmd, run_dir, 60.0)], tmp_path / "logs")
+    assert got[0]["exit"] == 0 and not got[0]["timed_out"]
+    assert (tmp_path / "logs" / "a.jsonl").read_text().strip() == "a"
+    assert runner.run_all([("a", cmd, run_dir, 60.0)], tmp_path / "logs") == []
+
+
+def test_runner_stops_a_run_at_its_timeout(tmp_path):
+    run_dir = tmp_path / "runs" / "slow"
+    run_dir.mkdir(parents=True)
+    cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+    t = runner.run_one(cmd, run_dir, tmp_path / "logs", "slow", timeout_s=1.0)
+    assert t["timed_out"] and t["exit"] == -1 and t["seconds"] < 15
+
+
+# --- limits -----------------------------------------------------------------
+
+def test_limits_check_tris_height_and_real_skinning():
+    stats = {"tris": 800, "height_m": 1.84, "armatures": 1, "deforming_bones": 20,
+             "skinned_vert_share": 0.97, "bone_parented_meshes": 0}
+    limits = {"max_tris": 1000, "min_height": 1.6, "max_height": 2.1, "skinned": True, "min_bones": 15}
+    assert all(c["ok"] for c in measure.check_limits(stats, limits))
+    failed = {c["check"] for c in measure.check_limits({**stats, "tris": 2000, "deforming_bones": 0}, limits) if not c["ok"]}
+    assert failed == {"max_tris", "skinned", "min_bones"}
+    assert measure.check_limits(stats, {}) == []
+
+
+# --- judge ------------------------------------------------------------------
+
+def test_blind_labels_are_stable_per_seed_and_differ_between_passes():
+    ids = [f"run{i}" for i in range(6)]
+    assert judge.blind(ids, 1) == judge.blind(list(reversed(ids)), 1)
+    assert sorted(judge.blind(ids, 1).values()) == ids
+    assert judge.blind(ids, 1) != judge.blind(ids, 2)
+
+
+def test_strip_board_and_judge_command_round_trip(tmp_path):
+    views = []
+    for i in range(3):
+        p = tmp_path / f"v{i}.png"
+        Image.new("RGBA", (80, 100), (90, 90, 90, 255)).save(p)
+        views.append(p)
+    a = judge.strip("A", views, tmp_path / "j" / "A.png", cell_h=100)
+    assert Image.open(a).size[0] > 240
+    assert Image.open(judge.board([views[0], a], tmp_path / "j" / "board.png")).size[1] > 200
+
+    script = tmp_path / "mock_judge.py"
+    script.write_text(
+        "import json, sys\n"
+        "p = json.load(sys.stdin)\n"
+        "print(json.dumps({'scores': {k: {c: (8 if k == 'A' else 4) for c in p['criteria']} for k in p['candidates']},"
+        " 'notes': {'A': 'close'}}))\n", encoding="utf-8")
+    payload = {"criteria": ["silhouette", "overall"], "candidates": {"A": str(a), "B": str(a)}}
+    res = judge.ask(f'"{sys.executable}" "{script}"', payload, tmp_path)
+    assert res["scores"]["B"]["overall"] == 4
+
+    bad = tmp_path / "bad_judge.py"
+    bad.write_text("print('{\"scores\": {\"A\": {}}}')\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="missing \\['B'\\]"):
+        judge.ask(f'"{sys.executable}" "{bad}"', payload, tmp_path)
+
+
+def test_unblind_averages_passes_back_onto_runs():
+    passes = [
+        {"labels": {"A": "x", "B": "y"}, "result": {"scores": {"A": {"silhouette": 8, "overall": 6}, "B": {"silhouette": 2, "overall": 4}}, "notes": {"A": "good"}}},
+        {"labels": {"A": "y", "B": "x"}, "result": {"scores": {"A": {"silhouette": 4, "overall": 4}, "B": {"silhouette": 6, "overall": 8}}}},
+    ]
+    got = judge.unblind(passes, ["silhouette", "overall"])
+    assert got["x"]["criteria"] == {"silhouette": 7.0, "overall": 7.0} and got["x"]["quality"] == 7.0
+    assert got["y"]["quality"] == 3.5 and got["x"]["notes"] == ["good"] and got["x"]["passes"] == 2
+
+
+# --- report -----------------------------------------------------------------
+
+def row(rid, arm, cost, tokens, seconds, quality, delivered=True, forbidden=()):
+    return {"id": rid, "case": "sword", "arm": arm, "agent": "small", "repeat": 1, "delivered": delivered,
+            "limits_ok": delivered, "judged": {"quality": quality} if quality is not None else None,
+            "usage": {"cost_usd": cost, "seconds": seconds, "turns": 10, "tool_errors": 1, "looks": 3,
+                      "tokens": {"total": tokens, "output": tokens // 10}, "forbidden": list(forbidden)}}
+
+
+def test_report_medians_and_arm_against_baseline(tmp_path):
+    rows = [row("f1", "foundry", 2.0, 1000, 600, 7.0), row("f2", "foundry", 4.0, 3000, 1200, 8.0),
+            row("f3", "foundry", 9.0, 9000, 99, None, delivered=False),
+            row("b1", "baseline", 6.0, 4000, 1800, 6.5),
+            row("b2", "baseline", 1.0, 100, 60, 9.9, forbidden=["foundry"])]
+    aggs = {(a["agent"], a["arm"]): a for a in report.aggregate(rows)}
+    f, b = aggs[("small", "foundry")], aggs[("small", "baseline")]
+    assert (f["runs"], f["delivered"], f["cost_usd"], f["tokens_total"], f["minutes"], f["quality"]) == (3, 2, 3.0, 2000, 15.0, 7.5)
+    assert (b["contaminated"], b["cost_usd"], b["quality"]) == (1, 6.0, 6.5)  # the contaminated run is not counted
+
+    vs = report.versus(report.aggregate(rows), "baseline")
+    assert vs == [{"agent": "small", "arm": "foundry", "baseline": "baseline", "cost_usd_ratio": 0.5,
+                   "tokens_total_ratio": 0.5, "tokens_output_ratio": 0.5, "minutes_ratio": 0.5,
+                   "turns_ratio": 1.0, "quality_diff": 1.0}]
+    text = report.markdown("demo", rows, "baseline")
+    assert "| small | foundry | 3 | 2 |" in text and "b2 (contaminated)" in text and "Small sample" in text
+
+    entry = report.append_ledger(tmp_path / "ledger.jsonl", "demo", rows, "baseline", "abc1234")
+    report.append_ledger(tmp_path / "ledger.jsonl", "demo", rows, "baseline", "def5678")
+    lines = (tmp_path / "ledger.jsonl").read_text().splitlines()
+    assert len(lines) == 2 and json.loads(lines[0])["foundry_rev"] == "abc1234" and entry["versus"][0]["cost_usd_ratio"] == 0.5
+
+
+# --- the steps together -----------------------------------------------------
+
+def test_prepare_score_report_steps_without_blender_or_judge(tmp_path, capsys):
+    path = make_suite(tmp_path, SUITE.replace("repeats = 2", "repeats = 1"))
+    out = tmp_path / "out"
+    assert bench_cli.main([str(path), "prepare", "--out", str(out)]) == 0
+    assert bench_cli.main([str(path), "score", "--out", str(tmp_path / "nowhere")]) == 1
+    assert "prepare" in capsys.readouterr().out
+
+    transcript(out / "logs" / "sword-foundry-small-r1.jsonl", cost=2.0, out_tokens=300)
+    transcript(out / "logs" / "sword-baseline-small-r1.jsonl", cost=5.0, out_tokens=900, forbidden_call=True)
+    delivered = out / "runs" / "sword-foundry-small-r1" / "deliver"
+    delivered.mkdir()
+    (delivered / "model.glb").write_bytes(b"glTF")
+    (delivered / "NOTES.md").write_text("## Friction\n- the docs had no example\n", encoding="utf-8")
+
+    assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render", "--no-judge"]) == 0
+    rows = {r["id"]: r for r in json.loads((out / "results.json").read_text())["rows"]}
+    assert rows["sword-foundry-small-r1"]["delivered"] and rows["sword-foundry-small-r1"]["friction"] == "- the docs had no example"
+    assert not rows["sword-baseline-small-r1"]["delivered"] and rows["sword-baseline-small-r1"]["usage"]["forbidden"] == ["foundry"]
+
+    assert bench_cli.main([str(path), "report", "--out", str(out)]) == 0
+    assert "| small | foundry | 1 | 1 |" in (out / "report.md").read_text()
+    assert json.loads((out / "ledger.jsonl").read_text())["suite"] == "demo"
+
+
+# --- guards and the shipped suite -------------------------------------------
+
+def test_prepare_fills_foundry_path_and_refuses_an_out_folder_that_looks_forbidden(tmp_path):
+    path = make_suite(tmp_path, SUITE.replace('forbid = ["foundry"]', 'forbid = ["foundry ", "{foundry}"]'))
+    (path.parent / "arms" / "foundry.md").write_text("It lives at `{foundry}`.\n", encoding="utf-8")
+    s = suites.load(path)
+    tool = tmp_path / "tools" / "the-tool"
+    suites.prepare(s, tmp_path / "out", foundry_root=tool)
+    assert str(tool) in (tmp_path / "out" / "runs" / "sword-foundry-small-r1" / "TASK.md").read_text()
+    assert suites.forbidden_text(s, "baseline", tool) == ["foundry ", str(tool)]
+    with pytest.raises(ValueError, match="choose an --out folder outside"):
+        suites.prepare(s, tool / "out" / "bench", foundry_root=tool)
+
+
+def test_judge_commands_rotate_and_shipped_props_suite_loads(tmp_path):
+    one = suites.load(make_suite(tmp_path / "a", SUITE.replace("[judge]", '[judge]\ncmd = "judge-a"')))
+    two = suites.load(make_suite(tmp_path / "b", SUITE.replace("[judge]", '[judge]\ncmd = ["judge-a", "judge-b"]')))
+    assert one["judge"]["cmds"] == ["judge-a"] and two["judge"]["cmds"] == ["judge-a", "judge-b"]
+    assert suites.load(make_suite(tmp_path / "c"))["judge"]["cmds"] == []
+
+    shipped = suites.load(Path(__file__).parent.parent / "bench" / "props" / "suite.toml")
+    assert set(shipped["cases"]) == {"greatsword", "bottle", "pauldron"} and shipped["baseline"] == "baseline"
+    assert len(suites.matrix(shipped)) == 3 * 2 * 1 * shipped["repeats"]
+
+
+# --- several agents, per-case tasks and a second usage format ----------------
+
+OTHER_FLAG = """dir_flag = '--include "{dir}"'"""
+MULTI = SUITE.replace('''[agents.small]
+cmd = 'agent --print "{prompt}" {arm_flags}'
+transcript = "stream-json"''', '''[agents.small]
+cmd = 'agent --print "{prompt}" {arm_flags}'
+transcript = "stream-json"
+dir_flag = '--add-dir "{dir}"'
+[agents.other]
+cmd = 'other -p "{prompt}" {arm_flags}'
+transcript = "json-stats"
+''' + OTHER_FLAG).replace('flags = "--add-dir {foundry}"', 'dirs = ["{foundry}"]')
+
+
+def test_each_agent_gets_the_arms_folders_in_its_own_flag(tmp_path):
+    s = suites.load(make_suite(tmp_path, MULTI))
+    runs = {r["id"]: r for r in suites.matrix(s)}
+    tool = Path("/tools/the-tool")
+    assert f'--add-dir "{tool}"' in suites.command(s, runs["sword-foundry-small-r1"], tmp_path, tool)
+    assert f'--include "{tool}"' in suites.command(s, runs["sword-foundry-other-r1"], tmp_path, tool)
+    assert "--include" not in suites.command(s, runs["sword-baseline-other-r1"], tmp_path, tool)
+
+    no_flag = suites.load(make_suite(tmp_path / "x", MULTI.replace(OTHER_FLAG, "")))
+    with pytest.raises(ValueError, match="has no dir_flag"):
+        suites.command(no_flag, runs["sword-foundry-other-r1"], tmp_path, tool)
+
+
+def test_case_task_note_and_criteria_override_the_suite(tmp_path):
+    text = SUITE.replace('reference = "cases/sword/reference.png"',
+                         'reference = "cases/sword/reference.png"\ntask = "rigged.md"\nnote = "About 2 m long."\ncriteria = ["pose_holds"]')
+    path = make_suite(tmp_path, text)
+    (path.parent / "rigged.md").write_text("# Rigged task\n", encoding="utf-8")
+    s = suites.load(path)
+    assert s["cases"]["sword"]["criteria"] == ["pose_holds"]
+    suites.prepare(s, tmp_path / "out")
+    task = (tmp_path / "out" / "runs" / "sword-baseline-small-r1" / "TASK.md").read_text()
+    assert task.startswith("# Rigged task") and "## This case\n\nAbout 2 m long." in task and "Build it." not in task
+    assert task.index("This case") < task.index("Use Blender only.")
+
+
+def test_json_stats_usage_reads_tokens_and_tool_counts(tmp_path):
+    log = tmp_path / "g.jsonl"
+    log.write_text("some banner line\n" + json.dumps({"response": "done", "stats": {
+        "models": {"m-1": {"api": {"totalLatencyMs": 60000}, "tokens": {"prompt": 1000, "candidates": 200, "cached": 700, "thoughts": 50}},
+                   "m-2": {"api": {"totalLatencyMs": 30000}, "tokens": {"prompt": 100, "candidates": 10, "cached": 0, "thoughts": 0}}},
+        "tools": {"totalCalls": 5, "totalFail": 2, "byName": {"shell": {"count": 4}, "read_file": {"count": 1}}}}}), encoding="utf-8")
+    u = usage.parse("json-stats", log)
+    assert u["finished"] and u["cost_usd"] is None and u["api_seconds"] == 90.0
+    assert u["tokens"] == {"input": 400, "cache_write": 0, "cache_read": 700, "output": 260, "total": 1360}
+    assert u["tool_errors"] == 2 and u["tool_calls"] == {"shell": 4, "read_file": 1}
+    (tmp_path / "bad.jsonl").write_text("not json at all", encoding="utf-8")
+    assert usage.parse("json-stats", tmp_path / "bad.jsonl")["tokens"]["total"] == 0
+
+
+def test_score_leaves_out_runs_not_launched_and_rejudges_when_the_board_changes(tmp_path):
+    judge_script = tmp_path / "count_judge.py"
+    judge_script.write_text(
+        "import json, sys, pathlib\n"
+        "p = json.load(sys.stdin)\n"
+        "log = pathlib.Path(sys.argv[1]); log.write_text(log.read_text() + 'x' if log.exists() else 'x')\n"
+        "print(json.dumps({'scores': {k: {c: 5 for c in p['criteria']} for k in p['candidates']}}))\n", encoding="utf-8")
+    calls = tmp_path / "calls.txt"
+    judge_cmd = f'"{Path(sys.executable).as_posix()}" "{judge_script.as_posix()}" "{calls.as_posix()}"'
+    text = MULTI.replace("repeats = 2", "repeats = 1").replace("passes = 2", "passes = 1\ncmd = '" + judge_cmd + "'")
+    path = make_suite(tmp_path, text)
+    out = tmp_path / "out"
+    assert bench_cli.main([str(path), "prepare", "--out", str(out)]) == 0
+
+    def deliver(rid):
+        transcript(out / "logs" / f"{rid}.jsonl", cost=1.0, out_tokens=10)
+        d = out / "runs" / rid / "deliver"
+        d.mkdir()
+        (d / "model.glb").write_bytes(b"glTF")
+        score = out / "scores" / rid
+        score.mkdir(parents=True)
+        for v in bench_cli.STATIC_VIEWS + ["posed"]:
+            Image.new("RGBA", (40, 50), (90, 90, 90, 255)).save(score / f"{v}.png")
+
+    def fake_score(s, o, run, blender):  # stands in for Blender: delivered runs get stats
+        row = real_score(s, o, run, None)
+        if row["delivered"]:
+            row["stats"], row["limits_ok"] = {"tris": 10}, True
+        return row
+
+    real_score, bench_cli.score_run = bench_cli.score_run, fake_score
+    try:
+        deliver("sword-foundry-small-r1")
+        assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
+        rows = json.loads((out / "results.json").read_text())["rows"]
+        assert [r["id"] for r in rows] == ["sword-foundry-small-r1"] and rows[0]["judged"]["quality"] == 5.0
+        assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
+        assert calls.read_text() == "x"            # same board: the verdict was kept
+        deliver("sword-baseline-other-r1")
+        assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
+        assert calls.read_text() == "xx"           # a new candidate: judged again
+        assert len(json.loads((out / "results.json").read_text())["rows"]) == 2
+    finally:
+        bench_cli.score_run = real_score
+
+
+def test_forbidden_text_in_an_agents_own_notes_is_not_a_forbidden_call(tmp_path):
+    log = tmp_path / "t.jsonl"
+    log.write_text(json.dumps({"type": "assistant", "message": {"id": "m", "content": [
+        {"type": "tool_use", "name": "Write", "input": {"file_path": "NOTES.md", "content": "I did not use the foundry tool."}},
+        {"type": "tool_use", "name": "Bash", "input": {"command": "blender -b"}}]}}) + "\n", encoding="utf-8")
+    assert usage.parse("stream-json", log, forbid=["foundry "])["forbidden"] == []

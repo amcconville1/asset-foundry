@@ -130,3 +130,36 @@ foundry export greatswords --close
 ```
 
 This copies every `use` variant's `model.glb`, `recipe.json`, `parts.json`, and `report.json` into the family's `export_dir` (or `--out DIR`), writes a `manifest.json` recording mesh hashes and lineage, and (with `--close`) marks the collection `done`.
+
+## 4. Style Contract, Golden Anchors & Automated Style Evals
+
+Prose bibles drift once you scale past a few assets. Wire a structured **`style.toml` contract** and lock one **Golden Anchor** per core family so agents replicate a proven style instead of guessing:
+
+```bash
+foundry style init                          # scaffolds style.toml with TODO checklists
+foundry style status                        # exits 0 only when TODOs are filled & required anchors locked
+foundry style anchor weapon swords r2-B     # copies winning recipe/sheet/silhouette into anchors/weapon/
+```
+
+Add `contract = "style.toml"` under `[style]` in `profile.toml`. Every `foundry brief` then injects the structured style contract and the family's locked Golden Anchor recipe + sheet automatically.
+
+### Two family approval tiers: `human` vs `eval`
+
+Split families by how much human taste they require:
+- **`approval = "human"` (default):** heroes, weapons, key enemies, signature landmarks. Run `foundry eval <collection>` as a pre-flight filter, then review in `foundry review` and lock the winner as a Golden Anchor.
+- **`approval = "eval"`:** world-dressing families (rocks, flora, minor props, debris). Configure deterministic style rules on the family (`grounded = true`, `aspect_min`/`aspect_max`, `region_max_share`, `min_silhouette_px`) and optionally set `critic_cmd` in `style.toml` for a vision-model critic, then run hands-off:
+
+```bash
+foundry eval boulders --auto-approve        # checks geometry, silhouettes, diversity & optional critic
+foundry export boulders --close             # exports every auto-approved 'use' variant
+```
+
+`--auto-approve` is refused on `approval = "human"` families so automated runs never bypass human taste.
+
+### External vision critic protocol (`critic_cmd`)
+
+Set `critic_cmd = "python my_critic.py"` under `[eval]` in `style.toml` (or pass `--critic-cmd`). For each Tier-1 passing variant, the command receives one JSON object on `stdin` (`collection`, `family`, `variant`, `sheet`, `anchor_sheet`, `anchor_recipe`, `recipe`, `style_contract`, `style_rules`, `stats`) and prints JSON to `stdout`:
+
+```json
+{"score": 0.86, "passed": true, "summary": "silhouette and taper match anchor", "fixes": []}
+```

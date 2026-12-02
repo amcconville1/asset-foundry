@@ -39,11 +39,21 @@ def main():
         data = json.load(open(job["mesh"], encoding="utf-8"))
         bpy.ops.wm.read_factory_settings(use_empty=True)
         do_bake = bool(job.get("bake", False))
-        do_smooth = bool(job.get("smooth", False)) or do_bake
+        smooth_angle = job.get("smooth_angle")
+        do_smooth = bool(job.get("smooth", False)) or (do_bake and smooth_angle is None)
         bevel_w = float(job.get("bevel", 0.0))
-        mats = materials(data["regions"], job.get("region_tints", {}), job.get("region_materials", {}) if do_bake else None)
+        export_only = bool(job.get("export_only", False))
+        mats = materials(
+            data["regions"],
+            job.get("region_tints", {}),
+            job.get("region_materials", {}),
+            do_bake=do_bake,
+            user_region_materials=set(job.get("user_region_materials", [])),
+        )
         model = make_object(data["name"], data, range(len(data["faces"])), mats, smooth=do_smooth)
-        pbr_bake.prepare_geometry(model, smooth=do_smooth, bevel=bevel_w, triangulate=True)
+        pbr_bake.prepare_geometry(
+            model, smooth=do_smooth, bevel=bevel_w, triangulate=True, smooth_angle=smooth_angle
+        )
         if do_bake:
             baked_files = pbr_bake.bake_pbr(
                 model, out, size=int(job.get("bake_size", 1024)), samples=int(job.get("bake_samples", 24))
@@ -51,64 +61,155 @@ def main():
             result["files"].extend(baked_files)
         skin_mode = job.get("skin_mode", "none")
         armature = None
+        rig_bodies = []
         if skin_mode and skin_mode != "none":
-            armature = pbr_bake.attach_to_rig(model, job.get("rig"), skin_mode, job.get("skin_bone"))
+            keep_body = (not export_only) and bool(job.get("show_rig_body", True))
+            attached = pbr_bake.attach_to_rig(
+                model, job.get("rig"), skin_mode, job.get("skin_bone"), keep_body_for_render=keep_body
+            )
+            if keep_body:
+                armature, rig_bodies = attached
+            else:
+                armature = attached
         sockets = make_sockets(data, model)
         export_objs = ([armature] if armature is not None else []) + [model, *sockets]
         export(os.path.join(out, "model.glb"), export_objs, with_tangents=True, skinned=(armature is not None))
         result["files"].append("model.glb")
-        part_objs = [make_object(p["id"], data, range(*p["faces"]), mats, smooth=do_smooth) for p in data["parts"]]
-        export(os.path.join(out, "parts.glb"), part_objs, with_tangents=True)
-        result["files"].append("parts.glb")
-        for obj in part_objs:
-            bpy.data.objects.remove(obj, do_unlink=True)
+        if not export_only:
+            part_objs = [make_object(p["id"], data, range(*p["faces"]), mats, smooth=do_smooth) for p in data["parts"]]
+            export(os.path.join(out, "parts.glb"), part_objs, with_tangents=True)
+            result["files"].append("parts.glb")
+            for obj in part_objs:
+                bpy.data.objects.remove(obj, do_unlink=True)
         result["uv_layers"] = len(model.data.uv_layers)
-        if job.get("views"):
-            result["files"].extend(render_views(job, model, out))
+        if (not export_only) and job.get("views"):
+            result["files"].extend(render_views(job, model, out, rig_bodies=rig_bodies))
         result["ok"] = True
     except Exception:
         result["error"] = traceback.format_exc()
     json.dump(result, open(os.path.join(out, "result.json"), "w", encoding="utf-8"), indent=1)
 
 
-def materials(regions, tints, region_materials=None):
+def _wire_plain_textures(mat, bsdf, spec):
+    """Attach optional packed albedo/roughness/normal PNGs to Principled BSDF for glTF export."""
+    tex_path = spec.get("texture")
+    rgh_path = spec.get("roughness_map")
+    nrm_path = spec.get("normal_map")
+    if not (tex_path or rgh_path or nrm_path):
+        return
+    nt = mat.node_tree
+    uv_scale = spec.get("uv_scale")
+    vec_out = None
+    if uv_scale:
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = (float(uv_scale[0]), float(uv_scale[1]), 1.0)
+        nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+        vec_out = mp.outputs["Vector"]
+
+    def load_tex(path, non_color=False):
+        img = bpy.data.images.load(os.path.normpath(path), check_existing=True)
+        if non_color:
+            img.colorspace_settings.name = "Non-Color"
+        try:
+            img.pack()
+        except Exception:
+            pass
+        node = nt.nodes.new("ShaderNodeTexImage")
+        node.image = img
+        if vec_out is not None:
+            nt.links.new(vec_out, node.inputs["Vector"])
+        return node
+
+    if tex_path and os.path.isfile(tex_path):
+        t_node = load_tex(tex_path, non_color=False)
+        nt.links.new(t_node.outputs["Color"], bsdf.inputs["Base Color"])
+    if rgh_path and os.path.isfile(rgh_path):
+        r_node = load_tex(rgh_path, non_color=True)
+        nt.links.new(r_node.outputs["Color"], bsdf.inputs["Roughness"])
+    if nrm_path and os.path.isfile(nrm_path):
+        n_node = load_tex(nrm_path, non_color=True)
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nt.links.new(n_node.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+
+def materials(regions, tints, region_materials=None, do_bake=False, user_region_materials=None):
     mats = {}
+    rm = region_materials or {}
+    user_rm = user_region_materials or set()
     for name in sorted(set(regions)):
         tint = tints.get(name, [0.6, 0.6, 0.6])
-        if region_materials is not None:
-            mats[name] = pbr_bake.build_procedural_material(name, region_materials.get(name), tint)
+        if do_bake:
+            mats[name] = pbr_bake.build_procedural_material(name, rm.get(name), tint)
         else:
+            spec = rm.get(name) if name in user_rm else None
+            base = (spec.get("base") if spec else None) or tint
             mat = bpy.data.materials.new(name)
-            mat.use_nodes = True
-            mat.diffuse_color = (*tint, 1.0)
+            if mat.node_tree is None:
+                mat.use_nodes = True
+            mat.diffuse_color = (*base[:3], 1.0)
             bsdf = mat.node_tree.nodes.get("Principled BSDF")
             if bsdf:
-                bsdf.inputs["Base Color"].default_value = (*tint, 1.0)
-                is_metal = name in ("metal", "trim")
-                bsdf.inputs["Metallic"].default_value = 0.68 if is_metal else 0.0
-                bsdf.inputs["Roughness"].default_value = 0.34 if is_metal else 0.72
+                bsdf.inputs["Base Color"].default_value = (*base[:3], 1.0)
+                if spec is not None:
+                    metallic = float(spec.get("metallic", 0.0))
+                    if "roughness" in spec:
+                        roughness = float(spec["roughness"])
+                    elif "rough_min" in spec or "rough_max" in spec:
+                        roughness = 0.5 * (float(spec.get("rough_min", 0.4)) + float(spec.get("rough_max", 0.7)))
+                    else:
+                        roughness = 0.34 if metallic > 0.5 else 0.72
+                    bsdf.inputs["Metallic"].default_value = metallic
+                    bsdf.inputs["Roughness"].default_value = roughness
+                    if "coat_weight" in spec and "Coat Weight" in bsdf.inputs:
+                        bsdf.inputs["Coat Weight"].default_value = float(spec["coat_weight"])
+                    if "alpha" in spec and "Alpha" in bsdf.inputs:
+                        alpha_v = float(spec["alpha"])
+                        bsdf.inputs["Alpha"].default_value = alpha_v
+                        if alpha_v < 0.999 and hasattr(mat, "surface_render_method"):
+                            mat.surface_render_method = "BLENDED"
+                    if "emission" in spec and "Emission Color" in bsdf.inputs:
+                        em = spec["emission"]
+                        bsdf.inputs["Emission Color"].default_value = (*em[:3], 1.0)
+                        if "Emission Strength" in bsdf.inputs:
+                            bsdf.inputs["Emission Strength"].default_value = float(spec.get("emission_strength", 1.0))
+                    _wire_plain_textures(mat, bsdf, spec)
+                else:
+                    is_metal = name in ("metal", "trim")
+                    bsdf.inputs["Metallic"].default_value = 0.68 if is_metal else 0.0
+                    bsdf.inputs["Roughness"].default_value = 0.34 if is_metal else 0.72
             mats[name] = mat
     return mats
 
 
 def make_object(name, data, faces, mats, smooth=False):
     faces = list(faces)
-    used = sorted({i for f in faces for i in data["faces"][f]})
+    all_faces = data["faces"]
+    all_verts = data["verts"]
+    all_regions = data["regions"]
+    all_uvs = data["uvs"]
+    used = sorted({i for f in faces for i in all_faces[f]})
     remap = {old: new for new, old in enumerate(used)}
-    verts = [data["verts"][i] for i in used]
-    tris = [[remap[i] for i in data["faces"][f]] for f in faces]
+    verts = [all_verts[i] for i in used]
+    tris = [[remap[i] for i in all_faces[f]] for f in faces]
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(verts, [], tris)
-    order = sorted({data["regions"][f] for f in faces})
+    order = sorted({all_regions[f] for f in faces})
+    idx_map = {r: i for i, r in enumerate(order)}
     for region in order:
         mesh.materials.append(mats[region])
-    for poly, f in zip(mesh.polygons, faces):
-        poly.material_index = order.index(data["regions"][f])
-        poly.use_smooth = smooth
+    mat_indices = [idx_map[all_regions[f]] for f in faces]
+    mesh.polygons.foreach_set("material_index", mat_indices)
+    mesh.polygons.foreach_set("use_smooth", [smooth] * len(faces))
     uv = mesh.uv_layers.new(name="UVMap")
-    for poly, f in zip(mesh.polygons, faces):
-        for loop_index, corner in zip(poly.loop_indices, data["uvs"][f]):
-            uv.data[loop_index].uv = corner
+    flat_uvs = [coord for f in faces for corner in all_uvs[f] for coord in corner]
+    if len(flat_uvs) == len(uv.data) * 2:
+        uv.data.foreach_set("uv", flat_uvs)
+    else:
+        for poly, f in zip(mesh.polygons, faces):
+            for loop_index, corner in zip(poly.loop_indices, all_uvs[f]):
+                uv.data[loop_index].uv = corner
     mesh.update()
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -183,26 +284,68 @@ class long_path_isdir:
         return False
 
 
-def render_views(job, model, out):
+def _setup_studio_lights(centre, span):
+    lights = []
+    for name, offset, energy, size in (
+        ("FoundryKey", (1.6, -2.0, 2.2), 180.0 * span * span, span * 1.2),
+        ("FoundryFill", (-2.2, -1.2, 1.0), 70.0 * span * span, span * 1.8),
+        ("FoundryRim", (0.2, 2.4, 1.6), 95.0 * span * span, span * 1.4),
+    ):
+        ld = bpy.data.lights.new(name, type="AREA")
+        ld.energy = energy
+        ld.size = size
+        lo = bpy.data.objects.new(name, ld)
+        bpy.context.scene.collection.objects.link(lo)
+        loc = centre + Vector(offset) * span
+        lo.location = loc
+        direction = (centre - loc).normalized()
+        lo.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        lights.append(lo)
+    return lights
+
+
+def render_views(job, model, out, rig_bodies=None):
     scene = bpy.context.scene
-    scene.render.engine = "BLENDER_WORKBENCH"
+    engine_pref = job.get("render_engine", "workbench")
     scene.render.resolution_x = scene.render.resolution_y = job.get("size", 512)
     world = bpy.data.worlds.new("World")
     scene.world = world
-    lo, hi = bounds([model])
+    rig_bodies = list(rig_bodies or [])
+    base_objs = [model, *rig_bodies]
+    lo, hi = bounds(base_objs)
     extent = job.get("extent") or max(hi - lo) * 1.15
     ref = load_reference(job)
     cam = camera(extent)
+    lights = _setup_studio_lights((lo + hi) / 2, max(extent, 0.5)) if engine_pref in ("eevee", "cycles") else []
     files = []
     for view in job["views"]:
         kind = view["kind"]
         with_ref = kind == "scale" and ref
         for o in ref or []:
             o.hide_render = not with_ref
-        objs = [model, *(ref if with_ref else [])]
+        for rb in rig_bodies:
+            rb.hide_render = (kind == "silhouette")
+        objs = [model, *(rig_bodies if kind != "silhouette" else []), *(ref if with_ref else [])]
         vlo, vhi = bounds(objs)
         span = max(extent, max(vhi - vlo) * 1.1) if with_ref else extent
-        style(scene, world, kind)
+        use_pbr = engine_pref in ("eevee", "cycles") and kind in ("shaded", "scale")
+        if use_pbr:
+            if engine_pref == "cycles":
+                pbr_bake.setup_cycles(samples=16)
+            else:
+                scene.render.engine = "BLENDER_EEVEE"
+            if world.node_tree is None:
+                world.use_nodes = True
+            bg = world.node_tree.nodes.get("Background")
+            if bg:
+                bg.inputs[0].default_value = (0.30, 0.32, 0.36, 1.0)
+                bg.inputs[1].default_value = 0.85
+            scene.view_settings.view_transform = "AgX"
+        else:
+            scene.render.engine = "BLENDER_WORKBENCH"
+            style(scene, world, kind)
+        for lobj in lights:
+            lobj.hide_render = not use_pbr
         wire = wire_copy(model, span * 0.002) if kind == "wire" else None
         aim(cam, (vlo + vhi) / 2, Vector(view["dir"]), span)
         path = os.path.join(out, "renders", view["name"] + ".png")

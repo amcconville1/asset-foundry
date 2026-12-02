@@ -60,7 +60,8 @@ def build_procedural_material(name: str, spec: dict, fallback_tint: list[float])
     b_str = float(cfg.get("bump_strength", 0.30))
 
     mat = bpy.data.materials.new(name)
-    mat.use_nodes = True
+    if mat.node_tree is None:
+        mat.use_nodes = True
     mat.diffuse_color = (*base[:3], 1.0)
     nt = mat.node_tree
     nt.nodes.clear()
@@ -68,6 +69,18 @@ def build_procedural_material(name: str, spec: dict, fallback_tint: list[float])
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.inputs["Metallic"].default_value = metallic
+    if cfg.get("coat_weight") is not None and "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = float(cfg["coat_weight"])
+    if cfg.get("alpha") is not None and "Alpha" in bsdf.inputs:
+        alpha_v = float(cfg["alpha"])
+        bsdf.inputs["Alpha"].default_value = alpha_v
+        if alpha_v < 0.999 and hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = "BLENDED"
+    if cfg.get("emission") is not None and "Emission Color" in bsdf.inputs:
+        em = cfg["emission"]
+        bsdf.inputs["Emission Color"].default_value = (*em[:3], 1.0)
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = float(cfg.get("emission_strength", 1.0))
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
     tc = nt.nodes.new("ShaderNodeTexCoord")
@@ -139,7 +152,9 @@ def build_procedural_material(name: str, spec: dict, fallback_tint: list[float])
     return mat
 
 
-def prepare_geometry(obj: bpy.types.Object, smooth: bool, bevel: float, triangulate: bool) -> None:
+def prepare_geometry(
+    obj: bpy.types.Object, smooth: bool, bevel: float, triangulate: bool, smooth_angle: float | None = None
+) -> None:
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
@@ -152,9 +167,16 @@ def prepare_geometry(obj: bpy.types.Object, smooth: bool, bevel: float, triangul
         mod.angle_limit = math.radians(30.0)
         bpy.ops.object.modifier_apply(modifier=mod.name)
 
-    if smooth:
+    if smooth or smooth_angle is not None:
         for p in obj.data.polygons:
             p.use_smooth = True
+
+    if smooth_angle is not None:
+        es = obj.modifiers.new("FoundryEdgeSplit", "EDGE_SPLIT")
+        es.use_edge_angle = True
+        es.split_angle = math.radians(float(smooth_angle))
+        es.use_edge_sharp = False
+        bpy.ops.object.modifier_apply(modifier=es.name)
 
     if triangulate:
         mod = obj.modifiers.new("FoundryTriangulate", "TRIANGULATE")
@@ -325,9 +347,14 @@ def _smooth_and_normalize_weights(
 
 
 def attach_to_rig(
-    model: bpy.types.Object, rig_path: str, skin_mode: str, skin_bone: str | None = None
-) -> bpy.types.Object:
-    """Import a rig .glb, skin `model` onto its armature ('transfer' or 'bone'), and remove ref meshes."""
+    model: bpy.types.Object,
+    rig_path: str,
+    skin_mode: str,
+    skin_bone: str | None = None,
+    keep_body_for_render: bool = False,
+):
+    """Import a rig .glb, skin `model` onto its armature ('transfer' or 'bone').
+    When `keep_body_for_render` is True, returns `(armature, body_meshes)` so sheets can draw the rig body."""
     if not rig_path or not os.path.isfile(rig_path):
         raise FileNotFoundError(f"rig not found: {rig_path}")
 
@@ -392,9 +419,14 @@ def attach_to_rig(
     arm_mod = model.modifiers.new("Armature", "ARMATURE")
     arm_mod.object = armature
 
-    # Clean up temporary imported reference meshes/empties, keeping only the armature
+    # Clean up temporary imported reference meshes/empties, keeping only the armature (and optionally body meshes)
+    kept_bodies: list[bpy.types.Object] = []
     for obj in list(imported):
-        if obj != armature and obj.name in bpy.data.objects:
-            bpy.data.objects.remove(obj, do_unlink=True)
+        if obj == armature or obj.name not in bpy.data.objects:
+            continue
+        if keep_body_for_render and obj in src_meshes:
+            kept_bodies.append(obj)
+            continue
+        bpy.data.objects.remove(obj, do_unlink=True)
 
-    return armature
+    return (armature, kept_bodies) if keep_body_for_render else armature

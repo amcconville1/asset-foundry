@@ -81,3 +81,81 @@ project names, paths, lore, or emails).
   spikes in the sheet's `wire` view on acute triangles created by `--bevel`.
 - **Workaround used:** Ignored visual spikes in the `wire` panel.
 - **Resolution:** Disabled `mod.use_even_offset = False` in `job.py::wire_copy()`.
+
+### PC-08 — `offset` is applied after `turn`, in the turned frame (README says the anchor's frame)
+- **Status:** open | **Hits:** 2 | **Area:** recipe | **Added:** 2026-12-01
+- **Symptom:** `"turn": 180, "offset": [0, 0.07, z]` lands at y = -0.07. `recipe._place` turns the
+  frame, then offsets in it. Nothing fails and every rule passes; parts land mirrored or meet at
+  the centre, found only by looking at a render.
+- **Workaround used:** A recipe generator that pre-rotates offsets for turned parts.
+
+### PC-09 — Placement only turns about z: no tilt, no aim, no placing on a bone
+- **Status:** open | **Hits:** 2 | **Area:** recipe | **Added:** 2026-12-01
+- **Symptom:** A part cannot be tilted, so nothing fits an A-pose arm or follows a curved surface,
+  and the first part of a recipe cannot be placed at all. Several anchors (`base` of `shell_lame`
+  and `blade`) face down, so children go the wrong way.
+- **Workaround used:** A hidden pivot part whose anchors give an arbitrary frame; arm pieces built
+  in their own frame and placed with custom Blender code.
+
+### PC-10 — No way to assemble one character file from a rig and several skinned builds
+- **Status:** open | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-12-01
+- **Symptom:** One build takes one `--skin-mode`, so rigid pieces and blended pieces need separate
+  builds; `attach_to_rig` drops the rig's body mesh and each `model.glb` carries its own copy of
+  the armature. `mirror` cannot be combined with `--skin-mode bone` per side. `foundry anim`'s
+  armour list binds pieces to one rig, but only for its preview.
+- **Workaround used:** A custom Blender script to retarget, join, parent the prop to the hand bone
+  and export.
+
+### PC-11 — Plain export materials stop at a flat tint (no emission, fixed metallic by region name)
+- **Status:** open | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-12-01
+- **Symptom:** `region_tints` gives base colour only; metallic and roughness are fixed for regions
+  literally named `metal` or `trim`; there is no emission anywhere. `region_materials` applies only
+  with `--bake`. Export shading is all flat or all smooth, with no sharp-by-angle.
+- **Workaround used:** Set metallic, roughness and emission per region name in a custom script.
+
+### PC-12 — Recipes face +y, the rig faces -y
+- **Status:** open | **Hits:** 2 | **Area:** sheet | **Added:** 2026-12-01
+- **Symptom:** A piece authored to fit `foundry rig` output shows its back in the sheet's `front`
+  panel and its front in `back`.
+- **Workaround used:** Ignored the panel labels.
+
+### PC-13 — `--no-render` skips Blender entirely: no `model.glb`, `--rig` silently ignored
+- **Status:** open | **Hits:** 2 | **Area:** cli | **Added:** 2026-12-01
+- **Symptom:** `foundry build --no-render` prints PASS with a new hash but writes no model and
+  applies no skinning, so the next step uses a stale file. There is no "export, skip the renders"
+  mode, so each iteration pays for renders nobody reads.
+- **Workaround used:** Rebuilt without the flag.
+
+### PC-14 — The glTF importer's bone-shape "Icosphere" mesh is picked up as the model
+- **Status:** open | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-12-01
+- **Symptom:** Importing any `rig.glb` or skinned `model.glb` adds an `Icosphere` mesh; a script
+  that takes "the mesh" joins into it (80 to 344 triangles, bounds of +/-1 m). The foundry handles
+  this inside `concept_rig_job.import_raw_mesh` but does not expose it.
+- **Workaround used:** `import_scene.gltf(..., disable_bone_shape=True)`.
+
+### PC-15 — Sheets and pose strips are too small to check a character
+- **Status:** open | **Hits:** 2 | **Area:** sheet | **Added:** 2026-12-01
+- **Symptom:** Build sheets are about 300 px a panel for a 2.8 m extent and do not draw the rig body
+  under skinned pieces; the rig turnaround is 512 px; anim strips are 320 px workbench renders.
+- **Workaround used:** Custom EEVEE turnaround and pose renders.
+
+### PC-16 — Rig and anim spec formats exist only in the source
+- **Status:** open | **Hits:** 2 | **Area:** docs | **Added:** 2026-12-01
+- **Symptom:** `foundry rig -h` and `foundry anim -h` show flags but not the JSON keys, and
+  `examples/` has no rig or anim spec. Agents read `rig/humanoid.py`, `blender_side/rig_job.py`,
+  `anim/spec.py` and `blender_side/anim_job.py` to find them (16 to 18 tool calls per run, carried
+  in context for the rest of the run).
+- **Workaround used:** Read the source.
+
+### PC-17 — No character parts in the box
+- **Status:** open | **Hits:** 1 | **Area:** parts | **Added:** 2026-12-01
+- **Symptom:** None of the ten builders makes a limb plate along an arbitrary axis, a helm shell,
+  fur, a torn hem or a raised glyph; `shell_lame` sections are circular only; `pleated_cloth` has
+  no ragged edge.
+- **Workaround used:** Six custom builders through the profile's `parts` hook (about 230 lines).
+
+### PC-18 — Rig body dips below the ground and pokes through skinned armour
+- **Status:** open | **Hits:** 1 | **Area:** rig | **Added:** 2026-12-01
+- **Symptom:** `foundry rig` output has toe vertices at z = -0.03, and the body shows through
+  transfer-skinned pieces at the chest. No option to cull covered faces or to name bones.
+- **Workaround used:** Clamped the toes, shrank the body proportions, renamed bones in a script.

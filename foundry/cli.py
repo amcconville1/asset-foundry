@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import anim as animator, blender_run, build as builder, parts as registry, profile as prof, recipe as rec, rig as rigger, rounds
+from . import anim as animator, assemble as assembler, blender_run, build as builder, guide as guider, parts as registry, profile as prof, recipe as rec, rig as rigger, rounds, style as styler
 from .catalog import Catalog, CatalogError, parse_round
 from .review.server import DEFAULT_PORT
 
@@ -24,7 +24,9 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("recipe")
     b.add_argument("--out", help="output folder (default: <catalog>/scratch/<name>)")
     b.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
+    b.add_argument("--export-only", action="store_true", help="export model.glb (and skinning) via Blender, skip renders and parts.glb")
     b.add_argument("--smooth", action="store_true", default=None, help="smooth-shade exported mesh")
+    b.add_argument("--smooth-angle", type=float, default=None, help="sharp-by-angle EDGE_SPLIT degrees (0..180)")
     b.add_argument("--bevel", type=float, default=None, help="bevel edge width in metres before export/bake")
     b.add_argument("--bake", action="store_true", default=None, help="Cycles-bake PBR Albedo(AO)/Roughness/Normal maps")
     b.add_argument("--bake-size", type=int, default=None, help="baked texture resolution (256..4096)")
@@ -41,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true")
 
     sub.add_parser("doctor", parents=[sub_common], help="Blender, profile and parts found")
+    sub.add_parser("guide", parents=[sub_common], help="compact agent reference: axes, placement, @part hook, materials, rig/anim specs")
 
     n = sub.add_parser("new", parents=[sub_common], help="start a collection: one asset you want, in rounds")
     n.add_argument("collection")
@@ -124,19 +127,47 @@ def main(argv: list[str] | None = None) -> int:
     an.add_argument("--rig", default=None, help="override rig .glb path from spec")
     an.add_argument("--no-render", action="store_true", help="skip motion strip renders")
     an.add_argument("--frames-per-strip", type=int, default=6, help="frames rendered per clip strip")
+    an.add_argument("--still-frame", type=int, default=None, help="also render an EEVEE studio still of frame N to pose.png")
+    an.add_argument("--still-size", type=int, default=1024, help="pixel size for --still-frame pose.png (default 1024)")
+
+    asm_p = sub.add_parser("assemble", parents=[sub_common], help="combine a rig .glb and built attachments into one skinned model.glb")
+    asm_p.add_argument("manifest", help="JSON manifest naming rig and attachments")
+    asm_p.add_argument("--out", required=True, help="output folder for model.glb and turnaround.png")
+    asm_p.add_argument("--no-render", action="store_true", help="skip turnaround renders")
+
+    st = sub.add_parser("style", parents=[sub_common], help="style contract, readiness gate and golden anchors")
+    sts = st.add_subparsers(dest="style_action", required=True)
+    sti = sts.add_parser("init", parents=[sub_common], help="scaffold a templated style.toml contract")
+    sti.add_argument("--out", default=None, help="output path (default: profile [style].contract or <root>/style.toml)")
+    sti.add_argument("--required", nargs="+", default=None, help="families requiring golden anchors")
+    sti.add_argument("--force", action="store_true", help="overwrite an existing contract")
+    stst = sts.add_parser("status", parents=[sub_common], help="check whether style contract and required anchors are locked")
+    stst.add_argument("--json", action="store_true")
+    sta = sts.add_parser("anchor", parents=[sub_common], help="lock a catalog variant as a family's golden anchor")
+    sta.add_argument("family")
+    sta.add_argument("collection")
+    sta.add_argument("variant")
+    sta.add_argument("--out", default=None, help="destination folder (default: <root>/anchors/<family>)")
+
+    ev = sub.add_parser("eval", parents=[sub_common], help="run style & diversity evals on a round (auto-approves eval-tier families)")
+    ev.add_argument("collection")
+    ev.add_argument("--round", type=int)
+    ev.add_argument("--auto-approve", action="store_true", help="mark passing variants 'use' and close review (approval = 'eval' families only)")
+    ev.add_argument("--critic-cmd", default=None, help="optional external vision critic command (overrides style.toml)")
+    ev.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)
-    commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "new": cmd_new,
-                "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
+    commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "guide": cmd_guide,
+                "new": cmd_new, "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
                 "export": cmd_export, "review": cmd_review, "rig": cmd_rig, "concept-rig": cmd_concept_rig,
-                "anim": cmd_anim}
+                "anim": cmd_anim, "assemble": cmd_assemble, "style": cmd_style, "eval": cmd_eval}
     try:
         profile = prof.load(args.profile)
         return commands[args.cmd](args, profile)
     except KeyError as e:
         print(f"error: missing key {e}")
         return 1
-    except (CatalogError, rec.RecipeError, blender_run.BlenderMissing, FileNotFoundError, OSError, ValueError) as e:
+    except (CatalogError, rec.RecipeError, blender_run.BlenderMissing, FileExistsError, FileNotFoundError, OSError, ValueError) as e:
         print(f"error: {e}")
         return 1
 
@@ -146,6 +177,7 @@ def cmd_build(args, profile) -> int:
     out = Path(args.out) if args.out else profile.catalog / "scratch" / str(recipe.get("name", Path(args.recipe).stem))
     overrides = {
         "smooth": args.smooth,
+        "smooth_angle": args.smooth_angle,
         "bevel": args.bevel,
         "bake": args.bake,
         "bake_size": args.bake_size,
@@ -154,7 +186,14 @@ def cmd_build(args, profile) -> int:
         "skin_mode": args.skin_mode,
         "skin_bone": args.skin_bone,
     }
-    report = builder.build(recipe, out, profile, render=not args.no_render, bake_overrides=overrides)
+    report = builder.build(
+        recipe,
+        out,
+        profile,
+        render=not args.no_render,
+        bake_overrides=overrides,
+        export_only=args.export_only,
+    )
     print(summary(report, out))
     return 0 if report["ok"] else 1
 
@@ -173,6 +212,8 @@ def summary(report: dict, out: Path) -> str:
             lines.append(f"  rule {r['rule']}: {r['value']} (limit {r['limit']}) -> {r.get('fix', '')}")
     for e in report.get("errors", []):
         lines.append(f"  error: {e}")
+    for w in report.get("warnings", []):
+        lines.append(f"  warning: {w}")
     lines.append(f"  out: {out}")
     if report.get("sheet"):
         lines.append(f"  look: {out / report['sheet']}")
@@ -225,6 +266,11 @@ def cmd_doctor(args, profile) -> int:
     specs = registry.load(profile.parts)
     print(f"parts: {len(specs)} ({', '.join(sorted(specs))})")
     print(f"families: {', '.join(sorted(profile.families)) or '(none)'}")
+    return 0
+
+
+def cmd_guide(args, profile) -> int:
+    print(guider.render_guide(profile), end="")
     return 0
 
 
@@ -355,7 +401,7 @@ def cmd_feedback(args, profile) -> int:
 
 def cmd_rig(args, profile) -> int:
     spec_path = Path(args.spec)
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
     out = Path(args.out)
     rep = rigger.build_rig(spec, out, profile=profile, render=not args.no_render)
     print(f"PASS {rep['name']}: {rep['bone_count']} bones, {rep['tris']} tris, reach {rep['arm_reach_m']:.2f} m")
@@ -366,7 +412,7 @@ def cmd_rig(args, profile) -> int:
 def cmd_concept_rig(args, profile) -> int:
     spec: dict = {}
     if args.spec:
-        spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        spec = json.loads(Path(args.spec).read_text(encoding="utf-8-sig"))
     if args.image:
         spec["image"] = args.image
     if args.mesh:
@@ -396,7 +442,7 @@ def cmd_concept_rig(args, profile) -> int:
 
 def cmd_anim(args, profile) -> int:
     spec_path = Path(args.spec).resolve()
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
     out = Path(args.out)
     rep = animator.bake_animations(
         spec,
@@ -406,6 +452,8 @@ def cmd_anim(args, profile) -> int:
         rig_override=args.rig,
         render=not args.no_render,
         frames_per_strip=args.frames_per_strip,
+        still_frame=args.still_frame,
+        still_size=args.still_size,
     )
     print(f"PASS {rep['name']}: {len(rep['clips'])} clips in {rep['seconds']} s")
     for c in rep["clips"]:
@@ -416,6 +464,67 @@ def cmd_anim(args, profile) -> int:
     if rep.get("sheet"):
         print(f"  look: {out / rep['sheet']}")
     return 0
+
+
+def cmd_assemble(args, profile) -> int:
+    manifest_path = Path(args.manifest).resolve()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    out = Path(args.out)
+    rep = assembler.assemble_character(
+        manifest,
+        out,
+        profile=profile,
+        base_dir=manifest_path.parent,
+        render=not args.no_render,
+    )
+    print(f"PASS {rep['name']}: {rep['tris']} tris, {rep['bones']} bones, {rep['meshes']} meshes, "
+          f"{rep['height_m']:.2f} m, {rep['seconds']} s ({rep['unweighted_verts']} unweighted)")
+    print(f"  out: {out / 'model.glb'}")
+    if rep.get("sheet"):
+        print(f"  look: {out / rep['sheet']}")
+    return 0
+
+
+def cmd_style(args, profile) -> int:
+    if args.style_action == "init":
+        out = Path(args.out) if args.out else (profile.style.get("contract") or (profile.root / "style.toml"))
+        req = args.required or [k for k, v in profile.families.items() if v.get("approval", "human") == "human"] or None
+        written = styler.init_contract(out, required_families=req, force=args.force)
+        print(f"wrote style contract template: {written}")
+        if not profile.style.get("contract"):
+            try:
+                rel = written.resolve().relative_to(profile.root).as_posix()
+            except ValueError:
+                rel = str(written)
+            print(f'  next: add `contract = "{rel}"` under [style] in your profile.toml, fill TODOs, then run `foundry style status`')
+        else:
+            print("  next: fill every TODO, lock required golden anchors, then run `foundry style status`")
+        return 0
+    cat = Catalog(profile.catalog)
+    if args.style_action == "status":
+        rep = styler.readiness(profile, cat)
+        print(json.dumps(rep, indent=1) if args.json else styler.status_text(rep))
+        return 0 if rep["ready"] else 1
+    res = styler.lock_anchor(cat, profile, args.family, args.collection, args.variant,
+                             out_dir=Path(args.out) if args.out else None)
+    print(f"locked golden anchor for {res['family']}: {res['ref']} ({', '.join(res['files'])})")
+    if res["updated_contract"]:
+        print(f"  updated: {profile.style['contract']}")
+    else:
+        print(f'  tip: add `anchor = "{res["ref"]}"` under [family.{res["family"]}] or wire [style].contract')
+    return 0
+
+
+def cmd_eval(args, profile) -> int:
+    cat = Catalog(profile.catalog)
+    rep = styler.evaluate_round(
+        cat, profile, args.collection, n=args.round,
+        auto_approve=args.auto_approve, critic_cmd=args.critic_cmd,
+    )
+    print(json.dumps(rep, indent=1) if args.json else styler.eval_text(rep))
+    if args.auto_approve:
+        return 0 if rep["passed"] else 1
+    return 0 if rep["ok"] else 1
 
 
 def cmd_review(args, profile) -> int:

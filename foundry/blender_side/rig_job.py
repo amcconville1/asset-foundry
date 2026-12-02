@@ -563,6 +563,7 @@ def build_sculpted_body(
     chest_s = float(features.get("chest_scale", 1.0))
     waist_s = float(features.get("waist_scale", 1.0))
     hip_s = float(features.get("hip_scale", 1.0))
+    hide_regions = set(features.get("hide_regions") or [])
 
     bm = bmesh.new()
     reg_layer = bm.verts.layers.int.new("region")
@@ -598,10 +599,11 @@ def build_sculpted_body(
         # Trapezius slope into neck base
         (Vector((0.0, 0.008, neck_h.z + 0.008)), tw * 0.54, td * 0.52, {"square": 0.20}),
     ]
-    _add_sculpted_loft(bm, reg_layer, REG_TORSO, torso_rings, torso_mat, segs=torso_segs, smooth=smooth_body)
+    if "torso" not in hide_regions:
+        _add_sculpted_loft(bm, reg_layer, REG_TORSO, torso_rings, torso_mat, segs=torso_segs, smooth=smooth_body)
 
     # Optional layered outer vest / doublet / coat shell over the torso (generous clearance, zero z-fighting)
-    if garment in ("vest", "doublet", "coat"):
+    if "torso" not in hide_regions and garment in ("vest", "doublet", "coat"):
         ov = 1.14 if garment == "coat" else 1.11
         ov_mat = idx["secondary"] if garment == "vest" else idx["tunic"]
         open_front = garment in ("vest", "coat")
@@ -769,11 +771,12 @@ def build_sculpted_body(
         )
 
     # 5. Sculpted head + hair/hood
-    _add_head_and_hair(bm, reg_layer, neck_h, neck_t, head_t, thick, features, idx, smooth_body)
+    if "head" not in hide_regions:
+        _add_head_and_hair(bm, reg_layer, neck_h, neck_t, head_t, thick, features, idx, smooth_body)
 
     # 6. Continuous sculpted arms (integrated deltoid -> bicep -> elbow -> forearm -> sculpted hand + thumb!)
     limb_segs = 8 if shading == "faceted" else 12
-    for side, reg in (("l", REG_ARM_L), ("r", REG_ARM_R)):
+    for side, reg in (() if "arms" in hide_regions else (("l", REG_ARM_L), ("r", REG_ARM_R))):
         sign = 1.0 if side == "l" else -1.0
         cl = Vector(joints[f"clavicle_{side}"]["head"])
         sh = Vector(joints[f"upper_arm_{side}"]["head"])
@@ -833,7 +836,7 @@ def build_sculpted_body(
         )
 
     # 7. Continuous sculpted legs (quadriceps, patella, gastrocnemius calf taper) + structured footwear
-    for side, reg in (("l", REG_LEG_L), ("r", REG_LEG_R)):
+    for side, reg in (() if "legs" in hide_regions else (("l", REG_LEG_L), ("r", REG_LEG_R))):
         hp = Vector(joints[f"thigh_{side}"]["head"])
         kn = Vector(joints[f"thigh_{side}"]["tail"])
         an = Vector(joints[f"shin_{side}"]["tail"])
@@ -872,20 +875,26 @@ def build_sculpted_body(
         _add_continuous_limb(bm, reg_layer, reg, leg_stations, segs=limb_segs, smooth=smooth_body)
 
         # Structured boot/foot with lower vamp & cleaner toe box grounded at z=0
-        heel = Vector((an.x, an.y + 0.054, 0.034))
-        foot_tip = Vector((to.x, to.y - 0.022, 0.020))
-        boot_w = 1.10 if boot_style == "heavy_cuffed" else 1.0
-        _add_segment_loft(
-            bm, reg_layer, reg, heel, foot_tip,
-            [
-                (0.0, 0.044 * thick * boot_w, 0.036 * thick, 0.44),
-                (0.28, 0.048 * thick * boot_w, 0.042 * thick, 0.46),
-                (0.68, 0.052 * thick * boot_w, 0.030 * thick, 0.48),
-                (0.92, 0.045 * thick * boot_w, 0.022 * thick, 0.46),
-                (1.0, 0.030 * thick * boot_w, 0.015 * thick, 0.40),
-            ],
-            foot_mat, segs=10, smooth=smooth_body,
-        )
+        if "feet" not in hide_regions:
+            heel = Vector((an.x, an.y + 0.054, 0.034))
+            foot_tip = Vector((to.x, to.y - 0.022, 0.020))
+            boot_w = 1.10 if boot_style == "heavy_cuffed" else 1.0
+            _add_segment_loft(
+                bm, reg_layer, reg, heel, foot_tip,
+                [
+                    (0.0, 0.044 * thick * boot_w, 0.036 * thick, 0.44),
+                    (0.28, 0.048 * thick * boot_w, 0.042 * thick, 0.46),
+                    (0.68, 0.052 * thick * boot_w, 0.030 * thick, 0.48),
+                    (0.92, 0.045 * thick * boot_w, 0.022 * thick, 0.46),
+                    (1.0, 0.030 * thick * boot_w, 0.015 * thick, 0.40),
+                ],
+                foot_mat, segs=10, smooth=smooth_body,
+            )
+
+    # Guarantee feet/soles never dip below z = 0.0 regardless of limb_thickness or boot_style
+    for v in bm.verts:
+        if v.co.z < 0.0:
+            v.co.z = 0.0
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bmesh.ops.triangulate(bm, faces=bm.faces)

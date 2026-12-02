@@ -44,34 +44,35 @@ def compose(out_dir: Path, report: dict, family: dict, views: dict) -> Path:
         w = max(1, round(sil.width * f))
         on_screen = sil.resize((w, w), Image.Resampling.BOX)
         sil_cells.append((name, v, on_screen))
-    width = CELL * 5
-    height = LABEL_H * 2 + (CELL + LABEL_H) * 2 + 40
+    cell_px = int(family.get("sheet_cell", CELL))
+    width = cell_px * 5
+    height = LABEL_H * 2 + (cell_px + LABEL_H) * 2 + 40
     sheet = Image.new("RGB", (width, height), BG)
     draw = ImageDraw.Draw(sheet)
     _header(draw, report, family, width)
     y = LABEL_H * 2
     for i, name in enumerate(row1):
-        _cell(sheet, draw, renders / f"{name}.png", name.replace("_", " "), i * CELL, y)
-    y += CELL + LABEL_H
-    _cell(sheet, draw, renders / "wire.png", "wire", 0, y)
-    _cell(sheet, draw, renders / "scale.png", "beside reference", CELL, y)
-    x = CELL * 2
+        _cell(sheet, draw, renders / f"{name}.png", name.replace("_", " "), i * cell_px, y, cell_px)
+    y += cell_px + LABEL_H
+    _cell(sheet, draw, renders / "wire.png", "wire", 0, y, cell_px)
+    _cell(sheet, draw, renders / "scale.png", "beside reference", cell_px, y, cell_px)
+    x = cell_px * 2
     for name, v, on_screen in sil_cells:
         if x >= width:
             break
         tall = _ink_height(on_screen)
-        shown, zoom = _fit(on_screen)
+        shown, zoom = _fit(on_screen, cell_px)
         draw.text((x + 4, y + 2), f"{name} {v['distance']:g} m: {tall} px tall" + (f" (shown x{zoom})" if zoom > 1 else ""), fill=FG)
-        cell = Image.new("L", (CELL, CELL), 255)
-        cell.paste(shown, ((CELL - shown.width) // 2, (CELL - shown.height) // 2))
+        cell = Image.new("L", (cell_px, cell_px), 255)
+        cell.paste(shown, ((cell_px - shown.width) // 2, (cell_px - shown.height) // 2))
         sheet.paste(cell.convert("RGB"), (x, y + LABEL_H))
-        x += CELL
+        x += cell_px
     path = Path(out_dir) / "sheet.png"
     sheet.save(path, optimize=True)
     return path
 
 
-def _fit(img):
+def _fit(img, cell_px: int = CELL):
     """The on-screen silhouette for a cell: cropped to its ink, enlarged by a whole factor
     (pixels kept square) when small, shrunk to fit when bigger. Returns (image, zoom)."""
     from PIL import Image
@@ -79,12 +80,12 @@ def _fit(img):
     box = Image.eval(img, lambda v: 255 - v).getbbox()
     if box:
         img = img.crop(box)
-    zoom = max(1, min(8, (CELL - 8) // max(img.width, img.height, 1)))
+    zoom = max(1, min(8, (cell_px - 8) // max(img.width, img.height, 1)))
     if zoom > 1:
         return img.resize((img.width * zoom, img.height * zoom), Image.Resampling.NEAREST), zoom
-    if max(img.width, img.height) > CELL - 8:
+    if max(img.width, img.height) > cell_px - 8:
         img = img.copy()
-        img.thumbnail((CELL - 8, CELL - 8), Image.Resampling.BOX)
+        img.thumbnail((cell_px - 8, cell_px - 8), Image.Resampling.BOX)
     return img, 1
 
 
@@ -109,12 +110,12 @@ def _header(draw, report: dict, family: dict, width: int) -> None:
     draw.text((8, 4 + LABEL_H), "rules: all pass" if not failed else "FAILED: " + ", ".join(failed), fill=GOOD if not failed else BAD)
 
 
-def _cell(sheet, draw, path: Path, label: str, x: int, y: int) -> None:
+def _cell(sheet, draw, path: Path, label: str, x: int, y: int, cell_px: int = CELL) -> None:
     from PIL import Image
 
     draw.text((x + 4, y + 2), label, fill=FG)
     if path.exists():
-        img = Image.open(path).convert("RGB").resize((CELL, CELL), Image.Resampling.LANCZOS)
+        img = Image.open(path).convert("RGB").resize((cell_px, cell_px), Image.Resampling.LANCZOS)
         sheet.paste(img, (x, y + LABEL_H))
 
 

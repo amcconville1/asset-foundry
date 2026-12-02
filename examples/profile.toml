@@ -18,6 +18,7 @@ far = { distance = 30.0, fov = 60.0, screen_h = 1080 }
 # Optional art direction folded into `foundry brief`.
 [style]
 # bible = ["docs/art-bible.md"]   # markdown/text docs read into every brief (relative to root)
+# contract = "style.toml"         # structured style contract & golden anchors (`foundry style init`)
 # rules = [
 #   "Bold primary silhouettes; skip fine surface noise that vanishes at 30 m.",
 #   "Use named regions only; keep silhouettes asymmetric or clearly stepped.",
@@ -31,6 +32,7 @@ size_max = 3.2
 extent = 3.0                 # metres the turnaround shows, the same for every variant
 round_first = 12             # variants in a first round
 round_next = 4               # variants in each later round
+approval = "human"           # high-taste family: reviewed in `foundry review`
 # guidance = "Heavy proportions; wide blade reads cleanly in silhouette."
 # export_dir = "out/export/weapons"
 
@@ -39,7 +41,13 @@ tri_budget = 800
 # no extent: each prop is framed to its own size (props vary too much to share one frame)
 round_first = 8
 round_next = 4
+approval = "eval"            # world-dressing family: auto-approved by `foundry eval --auto-approve`
+grounded = true              # base sits at z = 0
 region_tints = { glass = [0.55, 0.75, 0.8] }
+# aspect_min = 0.3
+# aspect_max = 3.0
+# region_max_share = { glass = 0.35 }
+# min_silhouette_px = 14
 # guidance = "Grounded bases; readable silhouette from 15 m."
 # export_dir = "out/export/props"
 

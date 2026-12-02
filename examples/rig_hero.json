@@ -1,0 +1,27 @@
+{
+  "name": "hero_base",
+  "proportions": {
+    "height": 1.85,
+    "hip_height": 0.96,
+    "shoulder_height": 1.50,
+    "shoulder_width": 0.46,
+    "hip_width": 0.22,
+    "a_pose_deg": 42.0
+  },
+  "features": {
+    "shading": "smooth",
+    "torso_garment": "doublet",
+    "hem_style": "short",
+    "collar_style": "high_collar",
+    "sleeve_style": "fitted",
+    "boot_style": "ankle_boot",
+    "head_style": "sculpted_clean",
+    "belt_style": "wide_leather"
+  },
+  "materials": {
+    "tunic": [0.18, 0.20, 0.24],
+    "trousers": [0.14, 0.14, 0.16],
+    "leather": [0.22, 0.14, 0.08],
+    "accent": [0.55, 0.45, 0.25]
+  }
+}

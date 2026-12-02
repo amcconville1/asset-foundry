@@ -105,6 +105,13 @@ def main():
                 for fr in rep.get("strip_frames", []):
                     result["files"].append(fr["file"])
 
+        if cfg.get("still_frame") is not None and baked_actions:
+            still_path = render_still(
+                rig, preview_objs, baked_actions[0], out_dir,
+                int(cfg["still_frame"]), int(cfg.get("still_size", 1024)),
+            )
+            result["files"].append(still_path)
+
         result["clips"] = clip_reports
         result["ok"] = True
     except Exception:
@@ -746,6 +753,59 @@ def render_strips(
         rep["strip_frames"] = strip
 
     bpy.data.objects.remove(floor, do_unlink=True)
+
+
+def render_still(
+    rig: bpy.types.Object,
+    meshes: list[bpy.types.Object],
+    action: bpy.types.Action,
+    out_dir: str,
+    frame: int,
+    size: int = 1024,
+) -> str:
+    """Render a high-res EEVEE + AgX studio still of `frame` of `action` to `pose.png`."""
+    scene = bpy.context.scene
+    scene.render.engine = "BLENDER_EEVEE"
+    scene.render.resolution_x = scene.render.resolution_y = size
+    world = bpy.data.worlds.new("PoseWorld")
+    scene.world = world
+    if world.node_tree is None:
+        world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg:
+        bg.inputs[0].default_value = (0.28, 0.30, 0.35, 1.0)
+        bg.inputs[1].default_value = 0.85
+    scene.view_settings.view_transform = "AgX"
+
+    reset_pose(rig)
+    rig.animation_data_create()
+    rig.animation_data.action = action
+    scene.frame_set(frame)
+    bpy.context.view_layer.update()
+
+    # Evaluate deformed bounds for clean framing
+    deps = bpy.context.evaluated_depsgraph_get()
+    pts = []
+    for obj in meshes:
+        ev = obj.evaluated_get(deps)
+        for corner in ev.bound_box:
+            pts.append(ev.matrix_world @ Vector(corner))
+    if pts:
+        lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+        hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+        centre = (lo + hi) * 0.5
+        span = max(hi - lo) * 1.18
+    else:
+        centre, span = Vector((0.0, 0.0, 1.0)), 2.4
+
+    cam = job_utils.camera(span)
+    job_utils._setup_studio_lights(centre, max(span, 0.5))
+    job_utils.aim(cam, centre, Vector((0.48, 0.82, -0.18)), span)
+
+    out_path = os.path.join(out_dir, "pose.png")
+    scene.render.filepath = out_path
+    bpy.ops.render.render(write_still=True)
+    return "pose.png"
 
 
 if __name__ == "__main__":

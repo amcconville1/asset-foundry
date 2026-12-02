@@ -24,8 +24,26 @@ VIEWS = [
 RENDER_SIZE = 512
 
 
+def views_for_front(front: str = "+y") -> list[dict]:
+    """Return the 8 build views oriented for either '+y' (default) or '-y' (Blender character) front."""
+    if front == "+y":
+        return [dict(v) for v in VIEWS]
+    if front == "-y":
+        return [
+            {"name": "front", "dir": [0, 1, 0], "kind": "shaded"},
+            {"name": "side", "dir": [1, 0, 0], "kind": "shaded"},
+            {"name": "back", "dir": [0, -1, 0], "kind": "shaded"},
+            {"name": "three_quarter", "dir": [0.55, 0.75, -0.35], "kind": "shaded"},
+            {"name": "top", "dir": [0, 0, -1], "kind": "shaded"},
+            {"name": "wire", "dir": [0.55, 0.75, -0.35], "kind": "wire"},
+            {"name": "scale", "dir": [0, 1, 0], "kind": "scale"},
+            {"name": "silhouette", "dir": [0, 1, 0], "kind": "silhouette"},
+        ]
+    raise ValueError(f"front: unknown {front!r}; use '+y' or '-y'")
+
+
 def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, blender: str | None = None,
-          bake_overrides: dict | None = None) -> dict:
+          bake_overrides: dict | None = None, export_only: bool = False) -> dict:
     """Builds one variant into `out_dir` and returns its report (also written as report.json)."""
     started = time.monotonic()
     out_dir = Path(out_dir).resolve()
@@ -39,13 +57,13 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
         return _finish(report, out_dir, started)
     try:
         asm = rec.assemble(recipe, specs)
-    except (ValueError, KeyError, IndexError, ZeroDivisionError) as e:
-        report["errors"] = [f"a builder failed: {e}"]
+    except (rec.RecipeError, ValueError, KeyError, IndexError, ZeroDivisionError) as e:
+        report["errors"] = [str(e)]
         return _finish(report, out_dir, started)
     family = profile.family(asm.family)
     if bake_overrides:
         family = {**family, **{k: v for k, v in bake_overrides.items() if v is not None}}
-        if family.get("bake"):
+        if family.get("bake") and family.get("smooth_angle") is None:
             family["smooth"] = True
     skin_mode = family.get("skin_mode", "none")
     if skin_mode not in {"none", "transfer", "bone"}:
@@ -57,23 +75,39 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
             family["rig"] = str(profile.reference)
         else:
             raise ValueError("skin_mode requires a rig .glb (--rig, family.rig, or foundry.reference)")
+    warnings: list[str] = []
+    known_regions = set(family["region_tints"]) | set(family.get("region_materials", {}))
+    missing_regions = sorted(set(asm.mesh.regions) - known_regions)
+    if missing_regions:
+        warnings.append(
+            f"unlisted region(s) {missing_regions}: no tint or region_materials entry (falling back to mid-grey)"
+        )
+    if not render and (family.get("rig") or skin_mode != "none"):
+        warnings.append(
+            "--no-render skips Blender so model.glb and --rig/--skin-mode were not exported; "
+            "use --export-only to export without rendering sheets"
+        )
+    if warnings:
+        report["warnings"] = warnings
     st = stats.mesh_stats(asm)
     results = rules.check(st, family)
     report.update(stats=st, rules=rules.as_json(results), mesh_hash=st["mesh_hash"])
     (out_dir / "parts.json").write_text(json.dumps(asm.parts_json(), indent=1), encoding="utf-8")
-    if render:
-        _blender(asm, out_dir, profile, family, report, blender)
-        if report.get("blender_ok"):
+    run_blender = render or export_only
+    if run_blender:
+        _blender(asm, out_dir, profile, family, report, blender, export_only=export_only)
+        if not export_only and report.get("blender_ok"):
             try:
                 sheet.compose(out_dir, report, family, profile.views)
                 report["sheet"] = "sheet.png"
             except ImportError:
                 pass
-    report["ok"] = rules.passed(results) and (not render or report.get("blender_ok", False))
+    report["ok"] = rules.passed(results) and (not run_blender or report.get("blender_ok", False))
     return _finish(report, out_dir, started)
 
 
-def _blender(asm, out_dir: Path, profile: Profile, family: dict, report: dict, blender: str | None) -> None:
+def _blender(asm, out_dir: Path, profile: Profile, family: dict, report: dict, blender: str | None,
+             export_only: bool = False) -> None:
     work = out_dir / "_work"
     work.mkdir(exist_ok=True)
     mesh = asm.mesh
@@ -81,10 +115,17 @@ def _blender(asm, out_dir: Path, profile: Profile, family: dict, report: dict, b
             "uvs": geom.box_uvs(mesh), "parts": [{"id": p.id, "faces": [p.faces.start, p.faces.stop]} for p in asm.parts],
             "sockets": {k: f.as_lists() for k, f in asm.sockets.items()}}
     (work / "mesh.json").write_text(json.dumps(data), encoding="utf-8")
-    job = {"mesh": str(work / "mesh.json"), "out_dir": str(out_dir), "views": VIEWS, "size": RENDER_SIZE,
+    job = {"mesh": str(work / "mesh.json"), "out_dir": str(out_dir),
+           "views": [] if export_only else views_for_front(family.get("front", "+y")),
+           "size": int(family.get("render_size", RENDER_SIZE)),
+           "render_engine": family.get("render_engine", "workbench"),
+           "export_only": bool(export_only),
+           "show_rig_body": bool(family.get("show_rig_body", True)),
            "extent": family.get("extent"), "region_tints": family["region_tints"],
            "region_materials": family.get("region_materials", {}),
+           "user_region_materials": family.get("_user_region_materials", []),
            "smooth": bool(family.get("smooth", False)),
+           "smooth_angle": family.get("smooth_angle"),
            "bevel": float(family.get("bevel", 0.0)),
            "bake": bool(family.get("bake", False)),
            "bake_size": int(family.get("bake_size", 1024)),

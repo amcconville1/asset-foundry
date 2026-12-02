@@ -104,9 +104,10 @@ tools).
 
 - Axes: x right, y forward, z up, metres.
 - `part` names a builder; every other key is that builder's parameter (`foundry parts <name>`).
-- `at` puts the part's origin on an earlier part's anchor. Placement keys: `offset`
-  `[x, y, z]` in the anchor's frame, `turn` (degrees about its z), `mirror` (adds a copy
-  mirrored across x), `region`.
+- `at` puts the part's origin on an earlier part's anchor (or `"world"` for world origin).
+  Placement keys: `offset` `[x, y, z]` in the anchor's frame (applied before rotation),
+  `rotate` `[rx, ry, rz]` (intrinsic XYZ degrees), `turn` (degrees about local z), `mirror`
+  (adds a copy mirrored across x), `region`. Run `foundry guide` for the full compact reference.
 - `region` names a colour region (exported as a named material slot). Recipes never hold
   materials; your engine assigns the look.
 - `sockets` export as empty nodes; `origin` moves one socket to the model's origin.

@@ -525,12 +525,15 @@ def validate_anim_spec(spec: dict, base_dir: Path | None = None, rig_override: s
     if out["fps"] <= 0:
         raise ValueError(f"fps must be positive (got {out['fps']})")
 
-    rig_raw = rig_override or spec.get("rig")
-    if not rig_raw:
-        raise ValueError("animation spec must define 'rig' (or pass --rig)")
-    rig_p = Path(rig_raw)
-    if not rig_p.is_absolute() and base_dir is not None:
-        rig_p = (base_dir / rig_p).resolve()
+    if rig_override:
+        rig_p = Path(rig_override).resolve()
+    else:
+        rig_raw = spec.get("rig")
+        if not rig_raw:
+            raise ValueError("animation spec must define 'rig' (or pass --rig)")
+        rig_p = Path(rig_raw)
+        if not rig_p.is_absolute() and base_dir is not None:
+            rig_p = (base_dir / rig_p).resolve()
     out["rig"] = str(rig_p)
 
     bone_map = dict(DEFAULT_BONE_MAP)

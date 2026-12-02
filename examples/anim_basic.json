@@ -1,0 +1,39 @@
+{
+  "name": "basic_moves",
+  "rig": "out/hero/rig.glb",
+  "fps": 30,
+  "clips": [
+    {
+      "name": "Guard_Idle",
+      "kind": "poses",
+      "frames": 30,
+      "loop": true,
+      "keys": [
+        {
+          "f": 0,
+          "pelvis_drop": 0.04,
+          "torso_yaw": -12.0,
+          "hand_r": [0.28, 0.36, 1.18],
+          "hand_l": [-0.26, 0.30, 1.14],
+          "aim_r": [0.15, 0.55, 0.82]
+        },
+        {
+          "f": 15,
+          "pelvis_drop": 0.06,
+          "torso_yaw": -10.0,
+          "hand_r": [0.28, 0.37, 1.16],
+          "hand_l": [-0.26, 0.31, 1.12],
+          "aim_r": [0.15, 0.55, 0.82]
+        }
+      ]
+    },
+    {
+      "name": "Walk_Loop",
+      "kind": "cycle",
+      "frames": 30,
+      "loop": true,
+      "stride": 0.68,
+      "lift": 0.12
+    }
+  ]
+}

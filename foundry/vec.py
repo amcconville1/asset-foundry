@@ -76,6 +76,23 @@ class Frame:
         y = add(scale(self.x, -s), scale(self.y, c))
         return Frame(self.origin, x, y, self.z)
 
+    def rotated(self, rx_deg: float = 0.0, ry_deg: float = 0.0, rz_deg: float = 0.0) -> "Frame":
+        """Rotated by intrinsic XYZ Euler angles (degrees) about its own x, y, z axes."""
+        x, y, z = self.x, self.y, self.z
+        if rx_deg:
+            a = math.radians(rx_deg)
+            c, s = math.cos(a), math.sin(a)
+            y, z = add(scale(y, c), scale(z, s)), add(scale(y, -s), scale(z, c))
+        if ry_deg:
+            a = math.radians(ry_deg)
+            c, s = math.cos(a), math.sin(a)
+            z, x = add(scale(z, c), scale(x, s)), add(scale(z, -s), scale(x, c))
+        if rz_deg:
+            a = math.radians(rz_deg)
+            c, s = math.cos(a), math.sin(a)
+            x, y = add(scale(x, c), scale(y, s)), add(scale(x, -s), scale(y, c))
+        return Frame(self.origin, x, y, z)
+
     def as_lists(self) -> dict:
         return {"origin": list(self.origin), "x": list(self.x), "y": list(self.y), "z": list(self.z)}
 

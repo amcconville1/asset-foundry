@@ -1,0 +1,229 @@
+"""Neutral judge for one character .glb: same cameras, same lights, same measurements for
+every candidate. Args after `--`: <model.glb> <out_dir> (see `foundry/bench/measure.py`).
+
+Writes <out_dir>/{front,threeq,side,back}.png (shaded), clay_threeq.png (form only),
+posed.png (generic pose test) and stats.json.
+"""
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import bpy
+from mathutils import Euler, Matrix, Vector
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+glb, out = Path(argv[0]), Path(argv[1])
+out.mkdir(parents=True, exist_ok=True)
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+try:  # the importer otherwise adds an icosphere as a bone display shape
+    bpy.ops.import_scene.gltf(filepath=str(glb), disable_bone_shape=True)
+except TypeError:
+    bpy.ops.import_scene.gltf(filepath=str(glb))
+scene = bpy.context.scene
+for ob in list(bpy.data.objects):  # drop importer helpers so they never count as the asset
+    if any(c.name == "glTF_not_exported" for c in ob.users_collection):
+        bpy.data.objects.remove(ob, do_unlink=True)
+dg = bpy.context.evaluated_depsgraph_get
+
+
+def world_bbox():
+    lo, hi = Vector((1e9,) * 3), Vector((-1e9,) * 3)
+    deps = dg()
+    for ob in scene.objects:
+        if ob.type != "MESH":
+            continue
+        ev = ob.evaluated_get(deps)
+        me = ev.to_mesh()
+        for v in me.vertices:
+            w = ev.matrix_world @ v.co
+            lo = Vector(map(min, lo, w))
+            hi = Vector(map(max, hi, w))
+        ev.to_mesh_clear()
+    return lo, hi
+
+
+meshes = [o for o in scene.objects if o.type == "MESH"]
+arms = [o for o in scene.objects if o.type == "ARMATURE"]
+tris = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in meshes)
+lo, hi = world_bbox()
+
+# --- skinning facts ---------------------------------------------------------
+skinned_verts = total_verts = 0
+skinned_meshes = bone_parented = 0
+for o in meshes:
+    total_verts += len(o.data.vertices)
+    has_mod = any(m.type == "ARMATURE" and m.object for m in o.modifiers)
+    if has_mod:
+        skinned_meshes += 1
+        skinned_verts += sum(1 for v in o.data.vertices if any(g.weight > 1e-4 for g in v.groups))
+    p = o
+    while p is not None:  # mesh or an ancestor parented to a bone
+        if p.parent_type == "BONE" and p.parent_bone:
+            bone_parented += 1
+            break
+        p = p.parent
+bones = [b.name for a in arms for b in a.data.bones]
+
+
+def moved_fraction(bone_name: str, arm) -> float:
+    """Share of all mesh vertices that move when one bone turns 35 degrees."""
+    deps = dg()
+    before = []
+    for o in meshes:
+        ev = o.evaluated_get(deps)
+        me = ev.to_mesh()
+        before.append([ev.matrix_world @ v.co for v in me.vertices])
+        ev.to_mesh_clear()
+    pb = arm.pose.bones[bone_name]
+    pb.rotation_mode = "XYZ"
+    pb.rotation_euler = Euler((math.radians(35), 0, math.radians(20)))
+    bpy.context.view_layer.update()
+    deps = dg()
+    moved = n = 0
+    for o, b in zip(meshes, before):
+        ev = o.evaluated_get(deps)
+        me = ev.to_mesh()
+        for v, c in zip(me.vertices, b):
+            n += 1
+            moved += (ev.matrix_world @ v.co - c).length > 0.005
+        ev.to_mesh_clear()
+    pb.rotation_euler = Euler((0, 0, 0))
+    bpy.context.view_layer.update()
+    return moved / max(n, 1)
+
+
+deforming = {}
+if arms:
+    arm = max(arms, key=lambda a: len(a.data.bones))
+    for b in arm.data.bones:
+        f = moved_fraction(b.name, arm)
+        if f > 0.0005:
+            deforming[b.name] = round(f, 4)
+
+mats = {m.name for o in meshes for m in o.data.materials if m}
+emissive = 0
+for name in mats:
+    m = bpy.data.materials[name]
+    if m.use_nodes:
+        for n in m.node_tree.nodes:
+            if n.type == "BSDF_PRINCIPLED":
+                s = n.inputs.get("Emission Strength")
+                c = n.inputs.get("Emission Color")
+                if s and c and s.default_value > 0 and max(c.default_value[:3]) > 0.01:
+                    emissive += 1
+
+stats = {
+    "file": glb.name, "bytes": glb.stat().st_size,
+    "tris": tris, "mesh_objects": len(meshes), "verts": total_verts,
+    "bbox_min": [round(v, 3) for v in lo], "bbox_max": [round(v, 3) for v in hi],
+    "height_m": round(hi.z - lo.z, 3), "feet_z": round(lo.z, 3),
+    "armatures": len(arms), "bones": len(bones), "bone_names": bones,
+    "skinned_meshes": skinned_meshes, "skinned_vert_share": round(skinned_verts / max(total_verts, 1), 3),
+    "bone_parented_meshes": bone_parented,
+    "deforming_bones": len(deforming), "deform_share_by_bone": deforming,
+    "materials": len(mats), "emissive_materials": emissive,
+    "images": len([i for i in bpy.data.images if i.size[0] > 0]),
+}
+
+# --- render setup -----------------------------------------------------------
+centre = (lo + hi) / 2
+span = max(hi.z - lo.z, hi.x - lo.x, hi.y - lo.y) * 1.12
+scene.render.engine = "BLENDER_EEVEE"
+scene.render.film_transparent = True
+scene.render.resolution_x = 800
+scene.render.resolution_y = 1000
+scene.view_settings.view_transform = "Standard"
+world = bpy.data.worlds.new("w")
+world.use_nodes = True
+world.node_tree.nodes["Background"].inputs[0].default_value = (0.5, 0.52, 0.55, 1)
+world.node_tree.nodes["Background"].inputs[1].default_value = 0.55
+scene.world = world
+
+cam_data = bpy.data.cameras.new("cam")
+cam_data.type = "ORTHO"
+cam_data.ortho_scale = span * 1.25  # portrait frame: height is the long side
+cam = bpy.data.objects.new("cam", cam_data)
+scene.collection.objects.link(cam)
+scene.camera = cam
+pivot = bpy.data.objects.new("pivot", None)
+scene.collection.objects.link(pivot)
+pivot.location = centre
+cam.parent = pivot
+cam.location = (0, -12, 0)
+cam.rotation_euler = (math.radians(90), 0, 0)
+for name, energy, rot in (("key", 3.2, (50, 0, -35)), ("fill", 1.1, (65, 0, 60)), ("rim", 2.0, (-50, 0, 170))):
+    ld = bpy.data.lights.new(name, "SUN")
+    ld.energy = energy
+    lob = bpy.data.objects.new(name, ld)
+    lob.rotation_euler = tuple(math.radians(a) for a in rot)
+    lob.parent = pivot  # lights turn with the camera so every view is lit the same
+    scene.collection.objects.link(lob)
+
+
+def shot(name: str, az: float, el: float = 0.0):
+    pivot.rotation_euler = (math.radians(-el), 0, math.radians(az))
+    scene.render.filepath = str(out / f"{name}.png")
+    bpy.ops.render.render(write_still=True)
+
+
+shot("front", 0)
+shot("threeq", 35, 8)
+shot("side", 90)
+shot("back", 180)
+
+# Bend test: the same pose for any rig. Bones are found by name, sides by where the bone
+# sits, and turns are made about world axes so a rig's own bone axes don't change the pose:
+# both arms sweep forward, forearms bend in, the legs take a stride, the chest twists.
+def turn_world(arm, pb, axis: str, deg: float) -> None:
+    world = arm.matrix_world @ pb.matrix
+    head = world.translation.copy()
+    turned = Matrix.Translation(head) @ Matrix.Rotation(math.radians(deg), 4, axis) @ Matrix.Translation(-head) @ world
+    pb.matrix = arm.matrix_world.inverted() @ turned
+    bpy.context.view_layer.update()
+
+
+def named(arm, wanted: tuple, unwanted: tuple = ()) -> list:
+    out = []
+    for pb in arm.pose.bones:  # parents come before children
+        n = pb.name.lower().replace(".", "_").replace(" ", "_")
+        if any(k in n for k in wanted) and not any(k in n for k in unwanted + ("twist", "ik", "pole", "socket")):
+            out.append(pb)
+    return out
+
+
+posed = []
+if arms:
+    arm = max(arms, key=lambda a: len(a.data.bones))
+    upper = named(arm, ("upperarm", "upper_arm", "arm_upper", "uparm")) or named(arm, ("arm",), ("fore", "lower", "hand"))
+    fore = named(arm, ("forearm", "fore_arm", "lowerarm", "lower_arm", "arm_lower"))
+    thigh = named(arm, ("thigh", "upperleg", "upper_leg", "leg_upper", "upleg")) or named(arm, ("leg",), ("lower", "shin", "calf", "foot"))
+    chest = named(arm, ("chest", "spine"))[:1]
+    for group, axis, deg in ((chest, "Z", 12), (upper, "Z", -40), (fore, "Z", -35), (thigh, "X", 24)):
+        for pb in group:
+            side = 1 if (arm.matrix_world @ pb.head).x >= 0 else -1
+            turn_world(arm, pb, axis, deg if group is chest else deg * side)
+            posed.append(pb.name)
+stats["pose_test_bones"] = posed
+shot("posed", 35, 8)
+for a in arms:
+    for pb in a.pose.bones:
+        pb.matrix_basis = Matrix.Identity(4)
+
+# clay: form without colour
+clay = bpy.data.materials.new("clay")
+clay.use_nodes = True
+bsdf = clay.node_tree.nodes["Principled BSDF"]
+bsdf.inputs["Base Color"].default_value = (0.62, 0.62, 0.62, 1)
+bsdf.inputs["Roughness"].default_value = 0.7
+for o in meshes:
+    for slot in o.material_slots:
+        slot.material = clay
+    if not o.material_slots:
+        o.data.materials.append(clay)
+shot("clay_threeq", 35, 8)
+
+(out / "stats.json").write_text(json.dumps(stats, indent=1), encoding="utf-8")
+print("NEUTRAL_OK", json.dumps({k: v for k, v in stats.items() if k not in ("bone_names", "deform_share_by_bone")}))

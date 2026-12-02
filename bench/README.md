@@ -1,0 +1,79 @@
+# Bench: does the foundry help an agent?
+
+The foundry exists to make agents better or cheaper at building assets. This is how to
+check that, the same way every time.
+
+One task ("build what this reference image shows") is given to agents under two **arms**:
+with the foundry, and with Blender and Python only. Every run is then measured identically:
+
+| Question | Measured by |
+|---|---|
+| What did it cost? | money, tokens, minutes and turns from the agent's transcript |
+| Did it deliver? | the model file exists and meets the case's limits (triangles, height, skinning) |
+| How close is it? | blind judges score fixed-camera renders against the reference, 0 to 10 |
+| Where did the tool hurt? | failed tool calls, and the `Friction` section each agent writes |
+
+The agent's own renders are never judged. Every model is re-rendered by
+`foundry/blender_side/bench_job.py` from the same cameras under the same lights, and
+judges see candidates under shuffled letters.
+
+## Run it
+
+```bash
+python -m foundry.bench bench/props/suite.toml prepare --out ../bench-out/props   # run folders
+python -m foundry.bench bench/props/suite.toml run     --out ../bench-out/props   # the agents (minutes to hours)
+python -m foundry.bench bench/props/suite.toml score   --out ../bench-out/props   # measure, then judge
+python -m foundry.bench bench/props/suite.toml report  --out ../bench-out/props   # table + one ledger line
+```
+
+Keep `--out` outside this repo: the baseline arm is told not to touch the foundry, and a
+tool call that mentions it marks that run **contaminated** (it is left out of the medians).
+Each step reads what the one before wrote, so any step can be redone alone. `run` skips
+runs that already have a timing file; delete `logs/<id>.timing.json` to rerun one.
+
+Several agents can share one suite and one `--out`: `run --agents <name> ...` runs only
+those, `score` covers every run launched so far and judges a case again when a new
+candidate joins its board. A case may bring its own `task`, a `note` (size, what to
+ignore in the image) and its own `criteria`.
+
+Look at `judge/<case>/pass1/board.png` yourself. The judges' numbers are a guide; the
+person's eye is the verdict.
+
+## Read the report
+
+- **Against `baseline`** is the answer: `cost 0.70` means the foundry arm's median run cost
+  70% of the baseline's; `quality diff +0.8` means judges scored it 0.8 points higher.
+- Only delivered, uncontaminated runs count toward medians. A group that delivered fewer
+  runs than it started is itself a finding: read its `runs` and `delivered` columns first.
+- Under three delivered runs per group the report says **small sample**. One run per group
+  shows what happens; it does not show what usually happens.
+- Every report appends a line to the ledger with the foundry's commit, so the same suite
+  can be compared before and after a change to the foundry.
+
+## Suites and cases
+
+A suite is a TOML file beside its task text, arm briefs and cases (`props/suite.toml`
+documents every key). A case is one reference image plus limits.
+
+- `props/` ships with the repo: three small objects whose references were rendered from the
+  example recipes. The foundry arm has a head start on those shapes, so use it to track
+  cost and speed across foundry versions, not to compare quality between arms.
+- For a fair quality comparison, make a suite in your own project from references the
+  foundry did not make (concept art, photos of your own, sketches) and keep it there: this
+  repo is public and takes no project data. Aim for five or more cases across what you
+  build (a weapon, a prop, armour, a character) with at least two repeats.
+
+## Judges
+
+A judge is any command that reads a JSON payload on stdin and prints
+`{"scores": {letter: {criterion: 0-10}}, "notes": {letter: "..."}}`. It runs in the pass
+folder, where `reference.png` and one strip per letter sit. `judges/agent_judge.py` is a
+reference judge that asks an agent CLI able to read images. List several commands under
+`[judge] cmd` to rotate judges across passes.
+
+## Not built yet
+
+- Silhouette overlap against a known mesh, for cases built from a recipe (an objective
+  score with no judge).
+- A `foundry bench` subcommand; today it is `python -m foundry.bench`.
+- Money for `json-stats` transcripts (tokens only), and readers for other formats.

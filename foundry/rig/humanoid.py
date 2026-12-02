@@ -48,7 +48,10 @@ DEFAULT_FEATURES: dict[str, object] = {
     "hip_scale": 1.0,
     "head_scale": 1.0,
     "jaw_width": 1.0,
+    "hide_regions": [],            # subset of: head, torso, arms, legs, feet
 }
+
+_HIDEABLE_REGIONS: tuple[str, ...] = ("head", "torso", "arms", "legs", "feet")
 
 _ENUM_FEATURES: dict[str, tuple[str, ...]] = {
     "shading": ("smooth", "faceted", "soft_planar"),
@@ -137,7 +140,15 @@ def validate_features(raw: dict | None) -> dict[str, object]:
     for k, v in raw.items():
         if k not in feats:
             raise ValueError(f"unknown rig feature {k!r}; known: {sorted(feats)}")
-        if k in _ENUM_FEATURES:
+        if k == "hide_regions":
+            if not isinstance(v, list):
+                raise ValueError("rig feature 'hide_regions' must be a list of region names")
+            cleaned = [str(x) for x in v]
+            bad = [x for x in cleaned if x not in _HIDEABLE_REGIONS]
+            if bad:
+                raise ValueError(f"rig feature 'hide_regions' has unknown region(s) {bad}; allowed: {_HIDEABLE_REGIONS}")
+            feats[k] = cleaned
+        elif k in _ENUM_FEATURES:
             sv = str(v)
             if sv not in _ENUM_FEATURES[k]:
                 raise ValueError(f"rig feature {k!r}={sv!r} not in {_ENUM_FEATURES[k]}")

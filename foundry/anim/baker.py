@@ -22,6 +22,8 @@ def bake_animations(
     render: bool = True,
     frames_per_strip: int = 6,
     render_size: int = 320,
+    still_frame: int | None = None,
+    still_size: int = 1024,
     timeout: float = 600.0,
 ) -> dict:
     """Bake all clips in `spec` onto the rig in Blender, export `.glb`, and compose `anim_sheet.png`."""
@@ -38,6 +40,8 @@ def bake_animations(
         "render": bool(render),
         "frames_per_strip": max(2, int(frames_per_strip)),
         "render_size": max(128, int(render_size)),
+        "still_frame": int(still_frame) if still_frame is not None else None,
+        "still_size": max(256, int(still_size)),
     }
     job_path = out_dir / "anim_job.json"
     job_path.write_text(json.dumps(job, indent=1), encoding="utf-8")

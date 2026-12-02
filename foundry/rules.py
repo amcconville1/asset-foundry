@@ -27,20 +27,30 @@ def check(stats: dict, family: dict) -> list[Result]:
         Result("no_loose_verts", stats["loose_verts"] == 0, stats["loose_verts"], 0,
                "a custom part leaves unused vertices; drop them"),
         Result("no_degenerate", stats["degenerate_tris"] == 0, stats["degenerate_tris"], 0,
-               "zero-area faces: two outline or profile points at the same t/height, or a 0 size"),
+               _degenerate_fix(stats)),
         Result("normals_out", not stats["inside_out_parts"], stats["inside_out_parts"], [],
                "these parts are inside out: a negative size, or a mirrored custom part"),
         _sockets(stats, family),
     ]
     out.extend(_size(stats, family))
+    out.extend(_style_geometry(stats, family))
     return out
+
+
+def _degenerate_fix(stats: dict) -> str:
+    dp = stats.get("degenerate_parts") or {}
+    where = (" in " + ", ".join(f"{k} ({v} tris)" for k, v in sorted(dp.items()))) if dp else ""
+    return f"zero-area faces{where}: two outline or profile points at the same t/height, or a 0 size"
 
 
 def _tri_budget(stats: dict, family: dict) -> Result:
     budget = family.get("tri_budget")
     ok = budget is None or stats["tris"] <= budget
+    pt = stats.get("part_tris") or {}
+    top = sorted(pt.items(), key=lambda kv: kv[1], reverse=True)[:5]
+    heavy = (" — heaviest: " + ", ".join(f"{k}={v}" for k, v in top)) if top else ""
     return Result("tri_budget", ok, stats["tris"], budget,
-                  "fewer outline/profile points, fewer sides on round parts, or lower 'segments'")
+                  f"fewer outline/profile points, fewer sides on round parts, or lower 'segments'{heavy}")
 
 
 def _sockets(stats: dict, family: dict) -> Result:
@@ -57,6 +67,40 @@ def _size(stats: dict, family: dict) -> list[Result]:
         out.append(Result("size_min", biggest >= lo, biggest, lo, "the asset's longest side is too small for its family"))
     if hi is not None:
         out.append(Result("size_max", biggest <= hi, biggest, hi, "the asset's longest side is too big for its family"))
+    return out
+
+
+def _style_geometry(stats: dict, family: dict) -> list[Result]:
+    """Optional style-contract geometry rules: grounding, aspect bounds, region area balance."""
+    out: list[Result] = []
+    if family.get("grounded"):
+        tol = float(family.get("ground_tol", 0.02))
+        zmin = float(stats["bounds_min"][2]) if stats.get("bounds_min") else 0.0
+        out.append(Result(
+            "grounded", abs(zmin) <= tol, round(zmin, 4), f"[-{tol}, +{tol}]",
+            "mesh bottom is not grounded at z = 0: adjust part offsets or origin so bounds_min[2] is 0",
+        ))
+    amin, amax = family.get("aspect_min"), family.get("aspect_max")
+    if (amin is not None or amax is not None) and stats.get("size"):
+        sx, sy, sz = stats["size"]
+        base = max(sx, sy)
+        ratio = round(sz / base, 4) if base > 1e-9 else float("inf")
+        if amin is not None:
+            out.append(Result("aspect_min", ratio >= amin, ratio, amin,
+                              "silhouette is too squat/wide for this family: increase height or narrow footprint"))
+        if amax is not None:
+            out.append(Result("aspect_max", ratio <= amax, ratio, amax,
+                              "silhouette is too tall/thin for this family: widen base or lower height"))
+    limits = family.get("region_max_share") or {}
+    if limits:
+        shares = stats.get("region_area_share") or {}
+        over = {reg: shares.get(reg, 0.0) for reg, cap in sorted(limits.items()) if shares.get(reg, 0.0) > cap}
+        out.append(Result(
+            "region_balance", not over, over or {r: shares.get(r, 0.0) for r in sorted(limits)}, dict(sorted(limits.items())),
+            "region(s) exceed max surface share: " + ", ".join(
+                f"{r} is {v:.0%} (limit {limits[r]:.0%})" for r, v in over.items()
+            ) if over else "",
+        ))
     return out
 
 

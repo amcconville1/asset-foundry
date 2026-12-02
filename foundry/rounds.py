@@ -6,7 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from . import build as builder, parts as registry, recipe as rec, sheet
+from . import build as builder, parts as registry, recipe as rec, sheet, style as styler
 from .catalog import Catalog, CatalogError, failed_rules, parse_round, read, write
 from .profile import Profile
 
@@ -202,15 +202,34 @@ def brief(cat: Catalog, profile: Profile, name: str, n: int | None = None) -> di
             data = read(Path(e["recipe"]))
             if data is not None:
                 parent_recipes[e["id"]] = data
+    contract = styler.load_contract(profile.style.get("contract"))
+    anchor = styler.resolve_anchor(profile, col["family"], contract, cat)
+    req_anchors = list((contract.get("anchors") or {}).get("required", [])) if contract else []
+    anchor_warning = None
+    if col["family"] in req_anchors and not (anchor and anchor["exists"]):
+        anchor_warning = (
+            f"family {col['family']!r} is a required golden anchor in style.toml and is not locked yet; "
+            f"after picking a winner, run `foundry style anchor {col['family']} {name} <variant>`"
+        )
     commands = [
         "foundry check <recipes...>",
         f'foundry round new {name} <recipes...> --brief "<one-line summary of round {next_round}>"',
         f"foundry round fix {name} r{next_round}-A <fixed.json>",
-        f"foundry round submit {name}",
     ]
-    if fb and fb.get("use"):
-        commands.append(f"foundry export {name}")
-    budgets = {k: fam.get(k) for k in ("tri_budget", "sockets", "size_min", "size_max", "allow_open", "extent", "round_first", "round_next")}
+    if fam["approval"] == "eval":
+        commands.append(f"foundry eval {name} --auto-approve")
+        commands.append(f"foundry export {name} --close")
+    else:
+        commands.append(f"foundry eval {name}")
+        commands.append(f"foundry round submit {name}")
+        if fb and fb.get("use"):
+            commands.append(f"foundry export {name}")
+    budgets = {
+        k: fam.get(k)
+        for k in ("tri_budget", "sockets", "size_min", "size_max", "allow_open", "extent",
+                  "round_first", "round_next", "grounded", "aspect_min", "aspect_max",
+                  "region_max_share", "min_silhouette_px")
+    }
     return {
         "collection": name,
         "family": col["family"],
@@ -221,8 +240,12 @@ def brief(cat: Catalog, profile: Profile, name: str, n: int | None = None) -> di
         "style": {
             "rules": list(profile.style.get("rules", [])),
             "bible": _read_bible(list(profile.style.get("bible", []))),
+            "contract": contract,
+            "anchor": anchor,
+            "anchor_warning": anchor_warning,
         },
         "family_config": {
+            "approval": fam["approval"],
             "budgets": budgets,
             "region_tints": fam["region_tints"],
             "guidance": fam.get("guidance", ""),
@@ -241,8 +264,35 @@ def brief_text(data: dict) -> str:
         f"ask: {data['ask']}",
     ]
     style = data["style"]
+    if style.get("anchor_warning"):
+        lines += ["", f"NOTE: {style['anchor_warning']}"]
     if style["rules"]:
         lines += ["", "## Style rules"] + [f"- {r}" for r in style["rules"]]
+    contract = style.get("contract")
+    if contract:
+        meta = contract.get("meta") or {}
+        props = contract.get("proportions") or {}
+        pal = contract.get("palette") or {}
+        lines += ["", f"## Style contract ({meta.get('name', 'unnamed')}, {meta.get('status', 'draft')})"]
+        if meta.get("summary"):
+            lines.append(f"summary: {meta['summary']}")
+        if props:
+            lines.append("proportions: " + ", ".join(f"{k}={v}" for k, v in props.items()))
+        for r in pal.get("rules") or []:
+            lines.append(f"- palette: {r}")
+        for a in pal.get("avoid") or []:
+            lines.append(f"- avoid: {a}")
+    anchor = style.get("anchor")
+    if anchor and anchor.get("exists"):
+        lines += ["", f"## Golden anchor ({data['family']}: {anchor['ref']})"]
+        if anchor.get("sheet_path"):
+            lines.append(f"sheet: {anchor['sheet_path']}")
+        if anchor.get("stats"):
+            st = anchor["stats"]
+            lines.append(f"stats: {st.get('tris', '?')} tris, size={st.get('size')}")
+        if anchor.get("recipe"):
+            lines.append("Match the proportions, detail density and shape grammar of this locked anchor:")
+            lines.append(json.dumps(anchor["recipe"], indent=2))
     if style["bible"]:
         lines += ["", "## Art bible"]
         for doc in style["bible"]:
@@ -264,7 +314,15 @@ def brief_text(data: dict) -> str:
         budget_bits.append(f"extent={b['extent']} m")
     if b["allow_open"]:
         budget_bits.append("allow_open=true")
-    lines += ["", f"## Family: {data['family']}"]
+    if b.get("grounded"):
+        budget_bits.append("grounded=true (z=0)")
+    if b.get("aspect_min") is not None or b.get("aspect_max") is not None:
+        budget_bits.append(f"aspect={b.get('aspect_min') or 0}..{b.get('aspect_max') or '∞'}")
+    if b.get("region_max_share"):
+        budget_bits.append("region_max_share=" + json.dumps(b["region_max_share"]))
+    if b.get("min_silhouette_px") is not None:
+        budget_bits.append(f"min_silhouette_px={b['min_silhouette_px']}")
+    lines += ["", f"## Family: {data['family']} (approval: {fc.get('approval', 'human')})"]
     if budget_bits:
         lines.append("budgets: " + ", ".join(budget_bits))
     if fc["guidance"]:
