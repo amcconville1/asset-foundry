@@ -102,7 +102,13 @@ _LOADED: set[str] = set()
 
 def load(modules: list[str] | tuple[str, ...] = ()) -> dict[str, PartSpec]:
     """Imports the foundry's own builders plus any a profile names (module paths)."""
-    for module in ("foundry.parts.primitives", "foundry.parts.weapon", "foundry.parts.architectural", *modules):
+    for module in (
+        "foundry.parts.primitives",
+        "foundry.parts.weapon",
+        "foundry.parts.architectural",
+        "foundry.parts.organic",
+        *modules,
+    ):
         if module not in _LOADED:
             importlib.import_module(module)
             _LOADED.add(module)

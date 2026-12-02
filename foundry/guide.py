@@ -53,8 +53,10 @@ Inside `my_parts.py`:
   def my_part(p, ctx): ... return Built(mesh, {"base": IDENTITY, "top": Frame((0,0,h))}, {})
 - `Param(name, default, doc, kind="float", min=None, max=None)` — kinds: `float`, `int`, `str`,
   `vec` (3 numbers), `points` (list of N-number lists; `[]` allowed when default is `[]`).
-- `geom` helpers: `Mesh(verts, faces, regions)`, `mesh.add_vert(v)`, `mesh.add_face(a,b,c,reg)`,
+- `geom` helpers: `Mesh(verts, faces, regions, colors=None, uvs=None)`, `mesh.add_vert(v)`, `mesh.add_face(a,b,c,reg)`,
   `mesh.extend(other)`, `sweep(stations, region)`, `Station(frame, pts2d)`, `rect(w,d)`, `circle(r,n)`.
+- Optional per-vertex `mesh.colors` (RGBA, exported as glTF `COLOR_0` and multiplied into Base Color) and
+  explicit `mesh.uvs` (`(u,v)` per vert, bypasses box-projection). Built-in organic parts: `tube_spline`, `displaced_blob`.
 - `vec` helpers: `vec.add/sub/scale/dot/cross/length/norm`, `Frame(origin, x, y, z)`, `frame_from_z`.
 - Multi-region faces: set per-face region strings in `mesh.regions` (same length as `mesh.faces`).
 
@@ -62,7 +64,9 @@ Inside `my_parts.py`:
 - `tint_space = "linear"` (default) or `"srgb"` (auto-converted to linear for tints & materials).
 - `region_tints = { metal = [0.7, 0.72, 0.76], ... }` (unlisted regions warn and fall back to grey).
 - `region_materials.<reg>` works on BOTH plain export (`bake = false`) and `--bake`:
-    `base`, `edge`, `metallic`, `roughness`, `rough_min`, `rough_max`, `coat_weight`, `alpha`,
+    `base`, `edge`, `tint` (multiplies `texture`), `metallic`, `roughness`, `rough_min`, `rough_max`,
+    `coat_weight`, `alpha`, `alpha_mode` (`"OPAQUE"|"MASK"|"BLEND"`), `alpha_cutoff`, `double_sided`
+    (regions with `double_sided` or `alpha_mode` MASK/BLEND allow open card/cloth geometry automatically),
     `emission` ([r,g,b]), `emission_strength`, `texture` (albedo PNG), `normal_map` (tangent PNG),
     `roughness_map` (grayscale PNG), `uv_scale` ([u, v]), `kind`, `bump_scale`, `bump_strength`.
 - Shading: `smooth = true`, `smooth_angle = 40.0` (sharp-by-angle EDGE_SPLIT), `bevel = 0.005`.

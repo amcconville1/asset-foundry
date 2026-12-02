@@ -49,6 +49,7 @@ def main():
             job.get("region_materials", {}),
             do_bake=do_bake,
             user_region_materials=set(job.get("user_region_materials", [])),
+            has_colors=bool(data.get("colors")),
         )
         model = make_object(data["name"], data, range(len(data["faces"])), mats, smooth=do_smooth)
         pbr_bake.prepare_geometry(
@@ -123,7 +124,31 @@ def _wire_plain_textures(mat, bsdf, spec):
 
     if tex_path and os.path.isfile(tex_path):
         t_node = load_tex(tex_path, non_color=False)
-        nt.links.new(t_node.outputs["Color"], bsdf.inputs["Base Color"])
+        color_out = t_node.outputs["Color"]
+        tint = spec.get("tint")
+        if tint is not None:
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.blend_type = "MULTIPLY"
+            mix.inputs["Factor"].default_value = 1.0
+            mix.inputs["B"].default_value = (*tint[:3], 1.0)
+            nt.links.new(color_out, mix.inputs["A"])
+            color_out = mix.outputs["Result"]
+        nt.links.new(color_out, bsdf.inputs["Base Color"])
+        alpha_mode = str(spec.get("alpha_mode", "OPAQUE")).upper()
+        if alpha_mode == "MASK" and "Alpha" in bsdf.inputs:
+            cutoff = float(spec.get("alpha_cutoff", 0.5))
+            gt = nt.nodes.new("ShaderNodeMath")
+            gt.operation = "GREATER_THAN"
+            gt.inputs[1].default_value = cutoff
+            nt.links.new(t_node.outputs["Alpha"], gt.inputs[0])
+            nt.links.new(gt.outputs["Value"], bsdf.inputs["Alpha"])
+            if hasattr(mat, "surface_render_method"):
+                mat.surface_render_method = "DITHERED"
+        elif alpha_mode == "BLEND" and "Alpha" in bsdf.inputs:
+            nt.links.new(t_node.outputs["Alpha"], bsdf.inputs["Alpha"])
+            if hasattr(mat, "surface_render_method"):
+                mat.surface_render_method = "BLENDED"
     if rgh_path and os.path.isfile(rgh_path):
         r_node = load_tex(rgh_path, non_color=True)
         nt.links.new(r_node.outputs["Color"], bsdf.inputs["Roughness"])
@@ -134,7 +159,27 @@ def _wire_plain_textures(mat, bsdf, spec):
         nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
 
-def materials(regions, tints, region_materials=None, do_bake=False, user_region_materials=None):
+def _wire_vertex_color_multiply(mat, bsdf):
+    """Multiply the current Base Color (linked texture/mix or constant) by vertex attribute `Color`."""
+    nt = mat.node_tree
+    vc = nt.nodes.new("ShaderNodeVertexColor")
+    vc.layer_name = "Color"
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.blend_type = "MULTIPLY"
+    mix.inputs["Factor"].default_value = 1.0
+    bc_inp = bsdf.inputs["Base Color"]
+    if bc_inp.is_linked:
+        src = bc_inp.links[0].from_socket
+        nt.links.remove(bc_inp.links[0])
+        nt.links.new(src, mix.inputs["A"])
+    else:
+        mix.inputs["A"].default_value = tuple(bc_inp.default_value)
+    nt.links.new(vc.outputs["Color"], mix.inputs["B"])
+    nt.links.new(mix.outputs["Result"], bc_inp)
+
+
+def materials(regions, tints, region_materials=None, do_bake=False, user_region_materials=None, has_colors=False):
     mats = {}
     rm = region_materials or {}
     user_rm = user_region_materials or set()
@@ -174,11 +219,15 @@ def materials(regions, tints, region_materials=None, do_bake=False, user_region_
                         bsdf.inputs["Emission Color"].default_value = (*em[:3], 1.0)
                         if "Emission Strength" in bsdf.inputs:
                             bsdf.inputs["Emission Strength"].default_value = float(spec.get("emission_strength", 1.0))
+                    if spec.get("double_sided"):
+                        mat.use_backface_culling = False
                     _wire_plain_textures(mat, bsdf, spec)
                 else:
                     is_metal = name in ("metal", "trim")
                     bsdf.inputs["Metallic"].default_value = 0.68 if is_metal else 0.0
                     bsdf.inputs["Roughness"].default_value = 0.34 if is_metal else 0.72
+                if has_colors:
+                    _wire_vertex_color_multiply(mat, bsdf)
             mats[name] = mat
     return mats
 
@@ -210,6 +259,11 @@ def make_object(name, data, faces, mats, smooth=False):
         for poly, f in zip(mesh.polygons, faces):
             for loop_index, corner in zip(poly.loop_indices, all_uvs[f]):
                 uv.data[loop_index].uv = corner
+    all_colors = data.get("colors")
+    if all_colors is not None and len(all_colors) == len(all_verts):
+        ca = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="POINT")
+        flat_col = [float(c) for i in used for c in (all_colors[i] if len(all_colors[i]) == 4 else (*all_colors[i][:3], 1.0))]
+        ca.data.foreach_set("color", flat_col)
     mesh.update()
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)

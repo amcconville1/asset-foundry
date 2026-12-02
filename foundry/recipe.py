@@ -78,7 +78,7 @@ def _bounds(mesh: Mesh) -> tuple[Vec, Vec]:
 
 def load(path: str | Path) -> dict:
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as e:
         raise RecipeError(f"{path}: not valid JSON ({e})") from e
 

@@ -89,7 +89,11 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
         )
     if warnings:
         report["warnings"] = warnings
-    st = stats.mesh_stats(asm)
+    open_regions = {
+        reg for reg, cfg in family.get("region_materials", {}).items()
+        if cfg.get("double_sided") or str(cfg.get("alpha_mode", "OPAQUE")).upper() in ("MASK", "BLEND")
+    }
+    st = stats.mesh_stats(asm, open_regions=open_regions)
     results = rules.check(st, family)
     report.update(stats=st, rules=rules.as_json(results), mesh_hash=st["mesh_hash"])
     (out_dir / "parts.json").write_text(json.dumps(asm.parts_json(), indent=1), encoding="utf-8")
@@ -111,9 +115,21 @@ def _blender(asm, out_dir: Path, profile: Profile, family: dict, report: dict, b
     work = out_dir / "_work"
     work.mkdir(exist_ok=True)
     mesh = asm.mesh
+    if mesh.uvs is not None and len(mesh.uvs) == len(mesh.verts):
+        fallback_uvs = geom.box_uvs(mesh) if any(u is None for u in mesh.uvs) else None
+        uvs = [
+            [list(mesh.uvs[a]), list(mesh.uvs[b]), list(mesh.uvs[c])]
+            if (mesh.uvs[a] is not None and mesh.uvs[b] is not None and mesh.uvs[c] is not None)
+            else fallback_uvs[fi]
+            for fi, (a, b, c) in enumerate(mesh.faces)
+        ]
+    else:
+        uvs = geom.box_uvs(mesh)
     data = {"name": asm.name, "verts": mesh.verts, "faces": mesh.faces, "regions": mesh.regions,
-            "uvs": geom.box_uvs(mesh), "parts": [{"id": p.id, "faces": [p.faces.start, p.faces.stop]} for p in asm.parts],
+            "uvs": uvs, "parts": [{"id": p.id, "faces": [p.faces.start, p.faces.stop]} for p in asm.parts],
             "sockets": {k: f.as_lists() for k, f in asm.sockets.items()}}
+    if mesh.colors is not None and len(mesh.colors) == len(mesh.verts):
+        data["colors"] = mesh.colors
     (work / "mesh.json").write_text(json.dumps(data), encoding="utf-8")
     job = {"mesh": str(work / "mesh.json"), "out_dir": str(out_dir),
            "views": [] if export_only else views_for_front(family.get("front", "+y")),

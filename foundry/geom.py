@@ -25,9 +25,15 @@ class Mesh:
     verts: list[Vec] = field(default_factory=list)
     faces: list[tuple[int, int, int]] = field(default_factory=list)
     regions: list[str] = field(default_factory=list)  # one per face
+    colors: list[tuple[float, float, float, float]] | None = None  # optional per-vertex RGBA
+    uvs: list[tuple[float, float] | None] | None = None            # optional per-vertex UV (None -> box_uvs fallback)
 
     def add_vert(self, v: Vec) -> int:
         self.verts.append(v)
+        if self.colors is not None:
+            self.colors.append((1.0, 1.0, 1.0, 1.0))
+        if self.uvs is not None:
+            self.uvs.append(None)
         return len(self.verts) - 1
 
     def add_face(self, a: int, b: int, c: int, region: str) -> None:
@@ -37,18 +43,40 @@ class Mesh:
     def extend(self, other: "Mesh") -> range:
         """Appends `other`; returns the face indices it took."""
         base, first = len(self.verts), len(self.faces)
+        if self.colors is not None or other.colors is not None:
+            if self.colors is None:
+                self.colors = [(1.0, 1.0, 1.0, 1.0)] * base
+            self.colors.extend(
+                other.colors if other.colors is not None else [(1.0, 1.0, 1.0, 1.0)] * len(other.verts)
+            )
+        if self.uvs is not None or other.uvs is not None:
+            if self.uvs is None:
+                self.uvs = [None] * base
+            self.uvs.extend(other.uvs if other.uvs is not None else [None] * len(other.verts))
         self.verts.extend(other.verts)
         self.faces.extend((a + base, b + base, c + base) for a, b, c in other.faces)
         self.regions.extend(other.regions)
         return range(first, len(self.faces))
 
     def transformed(self, frame: Frame) -> "Mesh":
-        return Mesh([frame.point(v) for v in self.verts], list(self.faces), list(self.regions))
+        return Mesh(
+            [frame.point(v) for v in self.verts],
+            list(self.faces),
+            list(self.regions),
+            list(self.colors) if self.colors is not None else None,
+            list(self.uvs) if self.uvs is not None else None,
+        )
 
     def mirrored_x(self) -> "Mesh":
         """Mirrored across x = 0, winding flipped so normals stay outward."""
         verts = [(-x, y, z) for x, y, z in self.verts]
-        return Mesh(verts, [(a, c, b) for a, b, c in self.faces], list(self.regions))
+        return Mesh(
+            verts,
+            [(a, c, b) for a, b, c in self.faces],
+            list(self.regions),
+            list(self.colors) if self.colors is not None else None,
+            list(self.uvs) if self.uvs is not None else None,
+        )
 
     def bounds(self) -> tuple[Vec, Vec]:
         xs, ys, zs = zip(*self.verts)

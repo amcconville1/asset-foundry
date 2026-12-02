@@ -54,8 +54,9 @@ FOUNDRY_KEYS = {"root", "blender", "catalog", "parallel", "parts", "parts_path",
 STYLE_KEYS = {"bible", "rules", "contract"}
 FAMILY_KEYS = set(DEFAULT_FAMILY)
 MATERIAL_KEYS = {
-    "kind", "base", "edge", "metallic", "roughness", "rough_min", "rough_max",
-    "coat_weight", "alpha", "emission", "emission_strength", "bump_scale", "bump_strength",
+    "kind", "base", "edge", "tint", "metallic", "roughness", "rough_min", "rough_max",
+    "coat_weight", "alpha", "alpha_mode", "alpha_cutoff", "double_sided",
+    "emission", "emission_strength", "bump_scale", "bump_strength",
     "texture", "normal_map", "roughness_map", "uv_scale",
 }
 TEXTURE_KEYS = ("texture", "normal_map", "roughness_map")
@@ -136,7 +137,7 @@ class Profile:
             user_mat_names.add(reg)
             c = dict(cfg)
             if is_srgb:
-                for ck in ("base", "edge", "emission"):
+                for ck in ("base", "edge", "emission", "tint"):
                     if ck in c and isinstance(c[ck], list):
                         c[ck] = srgb_to_linear(c[ck])
             merged_mats[reg] = {**merged_mats.get(reg, dict(DEFAULT_MATERIALS["base"])), **c}
