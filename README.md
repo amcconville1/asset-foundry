@@ -17,14 +17,21 @@ hand.
 
 ## What it does
 
-- **Recipes, not modelling.** An asset is a JSON list of parts (blade, guard, grip,
-  lathe, block, loft...) placed on each other's anchors. Same recipe and seed, same mesh.
-- **Shapes in plain Python.** Geometry is built without Blender, so it is deterministic and
-  unit-testable. Blender runs headless only to export glTF and render.
-- **Checks before anyone looks.** Tri budget, closed mesh, outward normals, sockets, size
-  range, per asset family.
-- **A sheet per variant.** Turnaround, wireframe, beside a reference figure, and the
-  silhouette at the size it will have on screen at the distances you set.
+- **Recipes, not modelling.** An asset is a JSON list of parts (`blade`, `guard`, `grip`,
+  `lathe`, `block`, `loft`, `tube_spline`, `displaced_blob`, ...) placed on each other's
+  anchors or arrayed with `repeat`. Same recipe and seed, same mesh.
+- **Shapes in plain Python.** Geometry, optional per-vertex colors (`COLOR_0`), and explicit
+  UVs are built without Blender, so they are deterministic and unit-testable. Blender runs
+  headless only to export glTF and render.
+- **Checks before anyone looks.** Tri budget, closed mesh (with automatic per-region
+  open-card exemption for `double_sided` / alpha-masked regions), outward normals, sockets,
+  grounding, and size range, per asset family.
+- **Sheets, 2×2 mockups & visual diffs.** Diagnostic turnaround/wireframe/silhouette sheets
+  (`sheet.png`), full-res 2×2 presentation grids (`--mockup`), and side-by-side + overlay
+  reference diffs (`foundry compare`).
+- **Declarative character assembly & animation.** One 29-bone humanoid rig (`foundry rig`),
+  parallel multi-part assembly & skinning (`foundry assemble` with `bone_map` renaming), and
+  IK/FK clip baking (`foundry anim --still-frame`).
 - **Rounds with lineage.** Each variant records which earlier variants it came from and
   which notes it answers.
 - **A review page.** 3D view, sheet and side-by-side compare; like / cut / use by key;
@@ -50,11 +57,14 @@ the newest standard Windows install.
 ## Quick start
 
 ```bash
-foundry --profile examples/profile.toml build examples/weapon/greatsword.json
+foundry guide                                                                    # compact agent/user quick reference
+foundry --profile examples/profile.toml build examples/weapon/greatsword.json    # full build + sheet.png
+foundry --profile examples/profile.toml build examples/weapon/greatsword.json --mockup       # also write 2x2 mockup.png
+foundry --profile examples/profile.toml build examples/weapon/greatsword.json --export-only  # fast GLB export, skip renders
+foundry compare out/renders/front.png reference.png --out out/compare.png        # side-by-side + 50% overlay diff
 ```
 
-It prints PASS or FAIL, the tri count, size and mesh hash, any failed rule with its fix, and
-the path of `sheet.png`. **Look at the sheet.**
+It prints PASS or FAIL, the tri count, size and mesh hash, any failed rule with its fix (naming the offending part), and the path of `sheet.png`. **Look at the sheet.**
 
 ## Rounds
 
@@ -106,10 +116,14 @@ tools).
 - `part` names a builder; every other key is that builder's parameter (`foundry parts <name>`).
 - `at` puts the part's origin on an earlier part's anchor (or `"world"` for world origin).
   Placement keys: `offset` `[x, y, z]` in the anchor's frame (applied before rotation),
-  `rotate` `[rx, ry, rz]` (intrinsic XYZ degrees), `turn` (degrees about local z), `mirror`
-  (adds a copy mirrored across x), `region`. Run `foundry guide` for the full compact reference.
-- `region` names a colour region (exported as a named material slot). Recipes never hold
-  materials; your engine assigns the look.
+  `rotate` `[rx, ry, rz]` (intrinsic XYZ degrees), `turn` (degrees about local z), `repeat`
+  (`{"count": N, "offset": [dx,dy,dz], "turn": deg, "rotate": [rx,ry,rz]}` for linear/radial
+  arrays), `mirror` (adds a copy mirrored across x), `region`. Run `foundry guide` for the
+  full compact reference.
+- `region` names a material region (exported as a named material slot). Profiles can define
+  plain-export or Cycles-baked PBR `region_materials` (`base`, `metallic`, `roughness`,
+  `coat_weight`, `emission`, `texture`, `tint`, `normal_map`, `roughness_map`, `alpha_mode`,
+  `double_sided`, `tint_space = "srgb"`).
 - `sockets` export as empty nodes; `origin` moves one socket to the model's origin.
 - Unknown keys, parts and anchors are errors that list what is allowed.
 
@@ -120,17 +134,21 @@ More in `examples/`: a sword, a bottle and a pillar.
 All character workflows target one shared 29-bone humanoid skeleton (`foundry.rig.BONE_NAMES`) with standard weapon/equipment sockets (`socket_hand_r`, `socket_hand_l`, `socket_forearm_l`, `socket_back`, `socket_hip_l`, `socket_hip_r`):
 
 ```bash
-# 1. Procedural sculpted humanoid rig from JSON proportions + silhouette features
-foundry rig hero_spec.json --out out/hero
+# 1. Procedural sculpted humanoid rig from JSON proportions + silhouette features (grounded at z=0, optional hide_regions)
+foundry rig examples/rig_hero.json --out out/hero
 
-# 2. Concept-to-3D -> Blender decimate, orthographic UV projection, and universal auto-rigging
+# 2. Assemble a rig + modular armor/cloth/weapon recipes or GLBs into one unified skinned model.glb
+#    (builds recipe attachments in parallel, deduplicates materials, supports bone/mirror_bone/transfer + exclude_bones + bone_map)
+foundry assemble manifest.json --out out/assembled
+
+# 3. Concept-to-3D -> Blender decimate, orthographic UV projection, and universal auto-rigging
 foundry concept-rig concept_apose.png --out out/hero_3d --target-tris 8500 --gpu-python /path/to/cuda-venv/python
 
 #    Or normalize, UV-project and auto-rig any existing sculpted .glb (no GPU/PyTorch needed)
 foundry concept-rig --mesh sculpt.glb concept_apose.png --out out/hero_3d --target-tris 8500
 
-# 3. Bake IK poses, locomotion cycles, swing arcs and additive moods onto any universal rig
-foundry anim anim_spec.json --out out/anims --rig out/hero_3d/rig.glb
+# 4. Bake IK poses, locomotion cycles, swing arcs and additive moods onto any universal rig (+ optional EEVEE pose.png)
+foundry anim examples/anim_basic.json --out out/anims --rig out/assembled/model.glb --still-frame 0
 foundry review --dir out/anims --no-open
 ```
 
@@ -144,6 +162,8 @@ Optional local GPU image-to-3D (`Hunyuan3D-2mini-turbo` via `diffusers`) lives b
 | `block` | a box with chamfered corners and taper: bricks, slabs, crates, plinths |
 | `loft` | sections stacked up z (rect, lens or round): hafts, posts, columns, crystals |
 | `blade`, `guard`, `grip` | held-weapon parts |
+| `tube_spline` | tapered, optionally fluted/twisted 3D spline with flow UVs & color gradient: branches, ropes, pipes, horns |
+| `displaced_blob` | seeded 3D-noise hull with bottom flattening & vertical vertex-color gradient: rocks, foliage, clouds, mounds |
 
 `foundry parts` prints each one's parameters, defaults, anchors and axes from the code.
 
@@ -176,11 +196,18 @@ See `CONTRIBUTING.md` (people) and `AGENTS.md` (AI agents). The short version: t
 without Blender, errors say how to fix, and nothing from your own projects comes into this
 repo (a pre-commit check helps: `git config core.hooksPath tools/hooks`).
 
+## Benchmarks
+
+`python -m foundry.bench` runs blind A/B evaluations comparing `asset-foundry` against a raw
+Blender baseline across reference images (measuring wall time, tokens, cost, geometry/rig
+deform checks, and reshuffled blind multi-judge quality). See [bench/README.md](bench/README.md).
+
 ## Status
 
-Early and in use: one project builds its weapons with it. Not built yet: an MCP server for
-agents (the CLI covers the same ground today), parent marks redrawn on child variants, and
-more builder families. See `CONTRIBUTING.md`.
+Active and used for weapons, props, architecture, vehicles, organic assets, and rigged
+characters (168 unit tests, zero Blender dependency for core logic). Not built yet: an MCP
+server for agents (the CLI covers the same ground today) and parent marks redrawn on child
+variants. See `CONTRIBUTING.md`.
 
 ## Licence
 
