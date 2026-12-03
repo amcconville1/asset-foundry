@@ -19,7 +19,8 @@ GUIDE_TEXT = """\
 - `foundry doctor`                                  # verify Blender, profile, loaded parts
 - `foundry parts [name]`                            # list every builder, params, anchors, axes
 - `foundry check recipe.json`                       # validate JSON keys, ranges, anchors (no Blender)
-- `foundry build recipe.json --out dir`             # full build: model.glb, parts.glb, renders, sheet.png
+- `foundry build recipe.json --out dir [--mockup]`    # full build: model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
+- `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay visual diff against reference
 - `foundry build recipe.json --out dir --export-only` # fast GLB export + skinning, skips renders & parts.glb
 - `foundry build recipe.json --out dir --no-render` # pure-Python stats/rules only (no Blender, no GLB!)
 - `foundry rig spec.json --out dir`                 # build 29-bone humanoid rig.glb + turnaround.png
@@ -83,11 +84,11 @@ Inside `my_parts.py`:
   to avoid armor poke-through), `materials` (`{region: [r, g, b]}`). Feet auto-clamp to `z >= 0.0`.
 - Universal 29 bones: `root`, `pelvis`, `spine_01..03`, `neck`, `head`, `clavicle/upper_arm/lower_arm/hand_l|r`,
   `thigh/shin/foot/toe_l|r`, plus 6 sockets `socket_hand_r|l`, `socket_forearm_l`, `socket_back`, `socket_hip_l|r`.
-- `foundry assemble` JSON keys: `name`, `rig`, `keep_body` (bool), `render_size`, `attachments` list of:
-  `{id, mesh | recipe, skin_mode: "transfer"|"bone", bone, mirror_bone, exclude_bones, transfer_bones,
-    offset, rotate, scale, snap_socket, from_socket, smooth_angle}`.
+- `foundry assemble` JSON keys: `name`, `rig`, `keep_body` (bool), `render_size`, `bone_map` (optional `{old: new}` rename),
+  `attachments` list of `{id, mesh | recipe, skin_mode: "transfer"|"bone", bone, mirror_bone, exclude_bones,
+    transfer_bones, offset, rotate, scale, snap_socket, from_socket, smooth_angle}`.
   Passing `recipe: "path.json"` auto-builds all recipe attachments in parallel (`--export-only`), deduplicates
-  materials, skins, and exports one unified `model.glb` + EEVEE `turnaround.png`.
+  materials, skins, and exports one unified `model.glb` + `turnaround.png` + full-res 2x2 `mockup.png`.
 - `foundry anim` JSON keys: `name`, `rig`, `fps`, `armor` (optional list of .glb), `props`,
   `clips` (`{name, kind: "poses"|"cycle"|"swing"|"additive", frames, loop, keys: [{f, root, aim_r, ...}]}`).
   Pass `--still-frame N` (and optional `--still-size 1024`) to render an EEVEE + AgX `pose.png` directly!

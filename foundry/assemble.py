@@ -16,7 +16,7 @@ from pathlib import Path
 from . import blender_run, build as builder, recipe as rec
 
 ASSEMBLE_JOB_SCRIPT = Path(__file__).resolve().parent / "blender_side" / "assemble_job.py"
-MANIFEST_KEYS = {"name", "rig", "keep_body", "attachments", "render_size"}
+MANIFEST_KEYS = {"name", "rig", "keep_body", "attachments", "render_size", "bone_map"}
 ATTACHMENT_KEYS = {
     "id", "mesh", "recipe", "skin_mode", "bone", "mirror_bone",
     "exclude_bones", "transfer_bones",
@@ -50,6 +50,16 @@ def validate_manifest(raw: dict, base_dir: Path | None = None) -> dict:
     render_size = int(raw.get("render_size", 640))
     if not (128 <= render_size <= 2048):
         raise ValueError(f"assemble manifest: render_size must be in [128, 2048] (got {render_size})")
+    bone_map_raw = raw.get("bone_map")
+    if bone_map_raw is not None:
+        if not isinstance(bone_map_raw, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+            for k, v in bone_map_raw.items()
+        ):
+            raise ValueError("assemble manifest: 'bone_map' must be a dict of {old_bone: new_bone} strings")
+        bone_map = {k.strip(): v.strip() for k, v in bone_map_raw.items()}
+    else:
+        bone_map = {}
 
     atts_raw = raw.get("attachments")
     if not isinstance(atts_raw, list):
@@ -119,6 +129,7 @@ def validate_manifest(raw: dict, base_dir: Path | None = None) -> dict:
         "rig": _resolve(rig_raw, base_dir),
         "keep_body": keep_body,
         "render_size": render_size,
+        "bone_map": bone_map,
         "attachments": attachments,
     }
 
@@ -191,16 +202,19 @@ def assemble_character(
         "files": res.get("files", []),
     }
     if render:
+        from . import sheet as sheet_mod
         from .rig.from_concept import compose_concept_turnaround
 
-        sheet_p = compose_concept_turnaround(
-            out_dir,
-            title=f"{cfg['name']}  ({report['tris']} tris, {report['bones']} bones, {report['height_m']:.2f} m)",
-            subtitle=f"{report['meshes']} meshes | {report['unweighted_verts']} unweighted verts | min_z={report['min_z']:.3f} m",
-        )
+        title = f"{cfg['name']}  ({report['tris']} tris, {report['bones']} bones, {report['height_m']:.2f} m)"
+        subtitle = f"{report['meshes']} meshes | {report['unweighted_verts']} unweighted verts | min_z={report['min_z']:.3f} m"
+        sheet_p = compose_concept_turnaround(out_dir, title=title, subtitle=subtitle)
         if sheet_p is not None:
             report["sheet"] = sheet_p.name
             report["files"].append(sheet_p.name)
+        mockup_p = sheet_mod.compose_mockup(out_dir, title=title, subtitle=subtitle, cell_px=cfg["render_size"])
+        if mockup_p is not None:
+            report["mockup"] = mockup_p.name
+            report["files"].append(mockup_p.name)
 
     (out_dir / "assemble_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     return report

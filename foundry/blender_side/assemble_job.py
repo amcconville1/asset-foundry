@@ -257,6 +257,17 @@ def main():
         # Deduplicate materials with identical base names & Principled BSDF parameters across imported parts
         _dedup_materials(export_meshes)
 
+        # Optional engine-specific bone renaming (updates armature bones & matching vertex groups)
+        bone_map = cfg.get("bone_map") or {}
+        if bone_map:
+            for old, new in bone_map.items():
+                if old in armature.data.bones:
+                    armature.data.bones[old].name = new
+                for m in export_meshes:
+                    vg = m.vertex_groups.get(old)
+                    if vg is not None:
+                        vg.name = new
+
         export_objs = [armature, *export_meshes]
         out_glb = os.path.join(out_dir, "model.glb")
         job_utils.export(out_glb, export_objs, with_tangents=True, skinned=True)

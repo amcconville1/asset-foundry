@@ -168,3 +168,85 @@ def compose_round(round_dir: Path, variant_ids: list[str]) -> Path | None:
     path = round_dir / "round_sheet.png"
     sheet.save(path, optimize=True)
     return path
+
+
+def compose_mockup(out_dir: Path, title: str, subtitle: str = "", cell_px: int | None = None) -> Path | None:
+    """Clean 2x2 full-resolution presentation mockup (`mockup.png`) from `renders/{front,three_quarter,side,back}.png`."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    out_dir = Path(out_dir)
+    renders = out_dir / "renders"
+    panels = [("front", "Front"), ("three_quarter", "Three-Quarter"), ("side", "Side"), ("back", "Back")]
+    loaded = []
+    max_side = 0
+    for key, label in panels:
+        p = renders / f"{key}.png"
+        if p.is_file():
+            im = Image.open(p).convert("RGB")
+            max_side = max(max_side, im.width, im.height)
+            loaded.append((label, im))
+        else:
+            loaded.append((label, None))
+    if max_side == 0:
+        return None
+    size = min(1024, cell_px if cell_px is not None else max_side)
+    pad = 12
+    hdr = 44 if subtitle else 28
+    w = pad * 3 + size * 2
+    h = hdr + pad * 2 + (LABEL_H + size) * 2
+    canvas = Image.new("RGB", (w, h), BG)
+    draw = ImageDraw.Draw(canvas)
+    draw.text((pad, 6), title, fill=FG)
+    if subtitle:
+        draw.text((pad, 24), subtitle, fill=(175, 180, 190))
+    for idx, (label, im) in enumerate(loaded):
+        col, row = idx % 2, idx // 2
+        x = pad + col * (size + pad)
+        y = hdr + row * (LABEL_H + size + pad)
+        draw.text((x + 4, y + 2), label, fill=FG)
+        if im is not None:
+            if im.size != (size, size):
+                im = im.resize((size, size), Image.Resampling.LANCZOS)
+            canvas.paste(im, (x, y + LABEL_H))
+    out_path = out_dir / "mockup.png"
+    canvas.save(out_path, optimize=True)
+    return out_path
+
+
+def compose_compare(render_path: Path, ref_path: Path, out_path: Path, blend: float = 0.5) -> Path:
+    """Side-by-side + optional alpha-blended overlay comparing a render against a reference image."""
+    from PIL import Image, ImageDraw
+
+    ren = Image.open(render_path).convert("RGB")
+    ref = Image.open(ref_path).convert("RGB")
+    target_h = max(ren.height, ref.height)
+
+    def _fit_h(im: Image.Image) -> Image.Image:
+        if im.height == target_h:
+            return im
+        new_w = max(1, round(im.width * target_h / im.height))
+        return im.resize((new_w, target_h), Image.Resampling.LANCZOS)
+
+    ren_s = _fit_h(ren)
+    ref_s = _fit_h(ref)
+    panels = [("Reference", ref_s), ("Render", ren_s)]
+    if 0.0 < blend < 1.0:
+        ren_ov = ren_s.resize(ref_s.size, Image.Resampling.LANCZOS)
+        ov = Image.blend(ref_s, ren_ov, float(blend))
+        panels.append((f"Overlay ({int(round(blend * 100))}%)", ov))
+
+    pad = 10
+    total_w = pad + sum(im.width + pad for _, im in panels)
+    canvas = Image.new("RGB", (total_w, LABEL_H + target_h + pad), BG)
+    draw = ImageDraw.Draw(canvas)
+    x = pad
+    for label, im in panels:
+        draw.text((x + 4, 2), label, fill=FG)
+        canvas.paste(im, (x, LABEL_H))
+        x += im.width + pad
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_path, optimize=True)
+    return out_path

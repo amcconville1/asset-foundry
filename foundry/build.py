@@ -43,7 +43,7 @@ def views_for_front(front: str = "+y") -> list[dict]:
 
 
 def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, blender: str | None = None,
-          bake_overrides: dict | None = None, export_only: bool = False) -> dict:
+          bake_overrides: dict | None = None, export_only: bool = False, mockup: bool = False) -> dict:
     """Builds one variant into `out_dir` and returns its report (also written as report.json)."""
     started = time.monotonic()
     out_dir = Path(out_dir).resolve()
@@ -104,6 +104,12 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
             try:
                 sheet.compose(out_dir, report, family, profile.views)
                 report["sheet"] = "sheet.png"
+                if mockup:
+                    size_s = " x ".join(f"{v:.2f}" for v in st["size"]) + " m"
+                    mp = sheet.compose_mockup(out_dir, f"{report['name']}  ({st['tris']} tris, {size_s})",
+                                              subtitle=f"family: {report['family']}")
+                    if mp is not None:
+                        report["mockup"] = mp.name
             except ImportError:
                 pass
     report["ok"] = rules.passed(results) and (not run_blender or report.get("blender_ok", False))

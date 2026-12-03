@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import anim as animator, assemble as assembler, blender_run, build as builder, guide as guider, parts as registry, profile as prof, recipe as rec, rig as rigger, rounds, style as styler
+from . import anim as animator, assemble as assembler, blender_run, build as builder, guide as guider, parts as registry, profile as prof, recipe as rec, rig as rigger, rounds, sheet as sheet_mod, style as styler
 from .catalog import Catalog, CatalogError, parse_round
 from .review.server import DEFAULT_PORT
 
@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--out", help="output folder (default: <catalog>/scratch/<name>)")
     b.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
     b.add_argument("--export-only", action="store_true", help="export model.glb (and skinning) via Blender, skip renders and parts.glb")
+    b.add_argument("--mockup", action="store_true", help="also write a clean 2x2 full-res presentation mockup.png")
     b.add_argument("--smooth", action="store_true", default=None, help="smooth-shade exported mesh")
     b.add_argument("--smooth-angle", type=float, default=None, help="sharp-by-angle EDGE_SPLIT degrees (0..180)")
     b.add_argument("--bevel", type=float, default=None, help="bevel edge width in metres before export/bake")
@@ -44,6 +45,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("doctor", parents=[sub_common], help="Blender, profile and parts found")
     sub.add_parser("guide", parents=[sub_common], help="compact agent reference: axes, placement, @part hook, materials, rig/anim specs")
+
+    cmp_p = sub.add_parser("compare", parents=[sub_common], help="compose side-by-side + overlay diff of a render vs reference image")
+    cmp_p.add_argument("render", help="path to rendered PNG")
+    cmp_p.add_argument("reference", help="path to reference image")
+    cmp_p.add_argument("--out", required=True, help="output comparison PNG path")
+    cmp_p.add_argument("--blend", type=float, default=0.5, help="overlay blend factor 0..1 (0 disables overlay)")
 
     n = sub.add_parser("new", parents=[sub_common], help="start a collection: one asset you want, in rounds")
     n.add_argument("collection")
@@ -158,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
     commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "guide": cmd_guide,
-                "new": cmd_new, "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
+                "compare": cmd_compare, "new": cmd_new, "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
                 "export": cmd_export, "review": cmd_review, "rig": cmd_rig, "concept-rig": cmd_concept_rig,
                 "anim": cmd_anim, "assemble": cmd_assemble, "style": cmd_style, "eval": cmd_eval}
     try:
@@ -193,6 +200,7 @@ def cmd_build(args, profile) -> int:
         render=not args.no_render,
         bake_overrides=overrides,
         export_only=args.export_only,
+        mockup=args.mockup,
     )
     print(summary(report, out))
     return 0 if report["ok"] else 1
@@ -271,6 +279,12 @@ def cmd_doctor(args, profile) -> int:
 
 def cmd_guide(args, profile) -> int:
     print(guider.render_guide(profile), end="")
+    return 0
+
+
+def cmd_compare(args, profile) -> int:
+    out = sheet_mod.compose_compare(Path(args.render), Path(args.reference), Path(args.out), blend=args.blend)
+    print(f"wrote comparison: {out}")
     return 0
 
 
