@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
-from . import build as builder, parts as registry, recipe as rec, sheet, style as styler
+from . import anim as animator, build as builder, parts as registry, recipe as rec, sheet, style as styler
 from .catalog import Catalog, CatalogError, failed_rules, parse_round, read, write
 from .profile import Profile
 
@@ -26,8 +28,36 @@ def build_round(cat: Catalog, profile: Profile, name: str, n: int, only: list[st
     ids = [v for v in data["variants"] if not only or v in only]
     if not ids:
         raise CatalogError(f"{name} round {n}: no variants to build")
+    col = cat.collection(name)
+    is_anim = col["family"] == "animation"
     jobs = [(read(cat.variant_dir(name, v) / "recipe.json"), cat.variant_dir(name, v)) for v in ids]
-    reports = builder.build_many(jobs, profile, render=render)
+    if is_anim or any("clips" in j[0] for j in jobs):
+        def _bake_one(pair: tuple[dict, Path]) -> dict:
+            spec_d, vdir = pair
+            try:
+                arep = animator.bake_animations(spec_d, vdir, profile=profile, base_dir=profile.root, render=render)
+                if (vdir / "anim_sheet.png").is_file():
+                    shutil.copy2(vdir / "anim_sheet.png", vdir / "sheet.png")
+                warns = sum(len(c.get("reach_warnings") or []) + len((c.get("qa") or {}).get("qa_warnings") or []) for c in arep.get("clips", []))
+                rep = {
+                    "ok": bool(arep.get("ok", True)),
+                    "kind": "animation",
+                    "name": arep.get("name"),
+                    "clips": arep.get("clips", []),
+                    "stats": {"clips": len(arep.get("clips", [])), "warnings": warns},
+                    "rules": [],
+                    "errors": [],
+                }
+            except Exception as exc:
+                rep = {"ok": False, "kind": "animation", "stats": {}, "rules": [], "errors": [str(exc)]}
+            write(vdir / "report.json", rep)
+            return rep
+
+        workers = max(1, min(int(getattr(profile, "parallel", 4)), len(jobs)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            reports = list(ex.map(_bake_one, jobs))
+    else:
+        reports = builder.build_many(jobs, profile, render=render)
     if all((cat.variant_dir(name, v) / "report.json").exists() for v in data["variants"]):
         cat.set_status(name, n, "built")
     if render:
@@ -44,11 +74,17 @@ def replace_recipe(cat: Catalog, name: str, vid: str, recipe: dict,
         raise CatalogError(f"{vid}: round is {data['status']}; start a new round instead")
     if vid not in data["variants"]:
         raise CatalogError(f"{vid}: not in {name} round {data['n']}; variants: {data['variants']}")
-    errors = rec.check(recipe, specs)
-    if recipe.get("family") and recipe["family"] != col["family"]:
-        errors.append(f"family is {recipe['family']!r}, expected {col['family']!r} for collection {name!r}")
-    if errors:
-        raise rec.RecipeError("; ".join(errors))
+    if col["family"] == "animation" or "clips" in recipe:
+        try:
+            animator.validate_anim_spec(recipe)
+        except ValueError as exc:
+            raise rec.RecipeError(str(exc)) from exc
+    else:
+        errors = rec.check(recipe, specs)
+        if recipe.get("family") and recipe["family"] != col["family"]:
+            errors.append(f"family is {recipe['family']!r}, expected {col['family']!r} for collection {name!r}")
+        if errors:
+            raise rec.RecipeError("; ".join(errors))
     clean = {k: v for k, v in recipe.items() if k != "lineage"}
     write(cat.variant_dir(name, vid) / "recipe.json", clean)
 
@@ -124,6 +160,8 @@ def feedback_text(fb: dict) -> str:
 
 
 def _where(mark: dict) -> str:
+    if mark.get("kind") == "frame":
+        return f"{mark.get('clip', '?')} @ f{mark.get('frame', '?')}"
     if mark.get("kind") == "area":
         return "parts " + ", ".join(mark.get("parts", []))
     part = mark.get("part", "?")

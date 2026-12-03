@@ -4,12 +4,14 @@ from .from_concept import build_from_concept, compose_concept_turnaround, valida
 from .humanoid import (
     BONE_MASKS,
     BONE_NAMES,
+    CLOTH_CHAIN_PRESETS,
     DEFAULT_FEATURES,
     DEFAULT_PROPORTIONS,
     SOCKET_BONES,
     build_rig,
     compute_joints,
     skeleton_fingerprint,
+    validate_extensions,
     validate_features,
     validate_proportions,
 )
@@ -17,6 +19,7 @@ from .humanoid import (
 __all__ = [
     "BONE_MASKS",
     "BONE_NAMES",
+    "CLOTH_CHAIN_PRESETS",
     "DEFAULT_FEATURES",
     "DEFAULT_PROPORTIONS",
     "SOCKET_BONES",
@@ -26,6 +29,7 @@ __all__ = [
     "compute_joints",
     "skeleton_fingerprint",
     "validate_concept_spec",
+    "validate_extensions",
     "validate_features",
     "validate_proportions",
 ]

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from .. import blender_run
+from ..anim.check import read_glb_json
 
 JOB = Path(__file__).parent.parent / "blender_side" / "bench_job.py"
 VIEWS = ["front", "threeq", "side", "back", "posed", "clay_threeq"]
@@ -20,7 +21,24 @@ def measure(blender: str, glb: Path, out_dir: Path, timeout: float = 600.0) -> d
     stats_path = out_dir / "stats.json"
     if proc.returncode != 0 or not stats_path.is_file():
         raise RuntimeError(f"could not measure {glb}: " + " | ".join(proc.stdout.strip().splitlines()[-4:]))
-    return json.loads(stats_path.read_text(encoding="utf-8"))
+    stats = json.loads(stats_path.read_text(encoding="utf-8"))
+    try:
+        gltf = read_glb_json(glb)
+        anims = gltf.get("animations") or []
+        stats["clips"] = len(anims)
+        stats["clip_names"] = [str(a.get("name") or f"clip_{i}") for i, a in enumerate(anims)]
+        stats["scale_tracks"] = sum(
+            1
+            for a in anims
+            for ch in (a.get("channels") or [])
+            if (ch.get("target") or {}).get("path") == "scale"
+        )
+    except Exception:
+        stats.setdefault("clips", 0)
+        stats.setdefault("clip_names", [])
+        stats.setdefault("scale_tracks", 0)
+    stats_path.write_text(json.dumps(stats, indent=1), encoding="utf-8")
+    return stats
 
 
 def check_limits(stats: dict, limits: dict) -> list[dict]:
@@ -43,4 +61,10 @@ def check_limits(stats: dict, limits: dict) -> list[dict]:
             and (share >= 0.5 or stats["bone_parented_meshes"] >= 1), share, ">= 0.5 weighted, bones deform")
     if "min_bones" in limits:
         add("min_bones", stats["deforming_bones"] >= limits["min_bones"], stats["deforming_bones"], limits["min_bones"])
+    if "min_clips" in limits:
+        clips_n = int(stats.get("clips", 0))
+        add("min_clips", clips_n >= limits["min_clips"], clips_n, limits["min_clips"])
+    if limits.get("no_scale_tracks"):
+        sc_n = int(stats.get("scale_tracks", 0))
+        add("no_scale_tracks", sc_n == 0, sc_n, 0)
     return res

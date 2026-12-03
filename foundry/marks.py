@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from . import vec
 
-KINDS = ("pin", "drag", "area")
+KINDS = ("pin", "drag", "area", "frame")
 
 
 class MarkError(ValueError):
@@ -68,12 +68,23 @@ def drag(part: dict, a: vec.Vec, b: vec.Vec) -> dict:
             "off_axis": round(max(sideways, 0.0), 4)}
 
 
-def resolve(mark: dict, parts_json: dict) -> dict:
+def resolve(mark: dict, parts_json: dict | None) -> dict:
     """The mark with its part terms added; the raw points are kept so the page can redraw it."""
     kind = mark.get("kind")
     if kind not in KINDS:
         raise MarkError(f"mark kind {kind!r}: use one of {KINDS}")
     out = dict(mark)
+    if kind == "frame":
+        clip = str(mark.get("clip", "")).strip()
+        if not clip:
+            raise MarkError("frame mark requires a non-empty 'clip' name")
+        if "frame" not in mark:
+            raise MarkError("frame mark requires an integer 'frame'")
+        out["clip"] = clip
+        out["frame"] = int(mark["frame"])
+        return out
+    if parts_json is None:
+        raise MarkError("this variant has no parts.json, so marks can't be placed on its parts")
     if kind == "area":
         known = {p["id"] for p in parts_json.get("parts", [])}
         out["parts"] = [p for p in mark.get("parts", []) if p in known]
@@ -92,6 +103,4 @@ def resolve(mark: dict, parts_json: dict) -> dict:
 def resolve_all(marks: list, parts_json: dict | None) -> list:
     if not marks:
         return []
-    if parts_json is None:
-        raise MarkError("this variant has no parts.json, so marks can't be placed on its parts")
     return [resolve(m, parts_json) for m in marks]

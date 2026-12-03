@@ -58,7 +58,7 @@ RETARGET_PRESETS: dict[str, dict[str, str]] = {
     },
 }
 
-TOP_LEVEL_KEYS = {"name", "rig", "fps", "bone_map", "props", "armor", "poses", "clips"}
+TOP_LEVEL_KEYS = {"name", "family", "brief", "lineage", "rig", "fps", "bone_map", "props", "armor", "poses", "clips"}
 COMMON_CLIP_KEYS = {
     "name", "kind", "frames", "loop", "level_feet", "root_motion", "events",
     "keep_all_locations", "default_hand_r", "default_hand_l", "default_aim_r",

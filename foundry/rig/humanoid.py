@@ -198,7 +198,52 @@ def validate_features(raw: dict | None) -> dict[str, object]:
     return feats
 
 
-def compute_joints(props: dict[str, float]) -> dict[str, dict]:
+CLOTH_CHAIN_PRESETS: dict[str, dict] = {
+    "cape": {"name": "cape", "parent": "spine_03", "segments": 3, "offset": (0.0, 0.14, 0.06), "step": (0.0, 0.04, -0.26)},
+    "skirt_f": {"name": "skirt_f", "parent": "pelvis", "segments": 2, "offset": (0.0, -0.13, -0.04), "step": (0.0, -0.02, -0.20)},
+    "skirt_b": {"name": "skirt_b", "parent": "pelvis", "segments": 2, "offset": (0.0, 0.13, -0.04), "step": (0.0, 0.02, -0.20)},
+    "hair": {"name": "hair", "parent": "head", "segments": 2, "offset": (0.0, 0.10, 0.04), "step": (0.0, 0.03, -0.14)},
+}
+
+
+def validate_extensions(raw: dict | None) -> dict:
+    """Validate optional rig extensions (`forearm_twist`, `cloth_chains`) without altering the 29 core bones."""
+    if not raw:
+        return {"forearm_twist": False, "cloth_chains": []}
+    if not isinstance(raw, dict):
+        raise ValueError("rig 'extensions' must be a JSON object")
+    bad = sorted(k for k in raw if k not in ("forearm_twist", "cloth_chains"))
+    if bad:
+        raise ValueError(f"unknown rig extension key(s) {bad}; allowed: ['cloth_chains', 'forearm_twist']")
+    chains: list[dict] = []
+    for idx, ch in enumerate(raw.get("cloth_chains") or []):
+        if isinstance(ch, str):
+            if ch not in CLOTH_CHAIN_PRESETS:
+                raise ValueError(f"unknown cloth chain preset {ch!r}; allowed: {sorted(CLOTH_CHAIN_PRESETS)}")
+            chains.append(dict(CLOTH_CHAIN_PRESETS[ch]))
+        elif isinstance(ch, dict):
+            cname = str(ch.get("name", "")).strip()
+            parent = str(ch.get("parent", "spine_03")).strip()
+            segs = int(ch.get("segments", 3))
+            if not cname:
+                raise ValueError(f"cloth_chains[{idx}]: missing non-empty 'name'")
+            if parent not in BONE_NAMES:
+                raise ValueError(f"cloth_chains[{idx}]: unknown parent bone {parent!r}")
+            if not (1 <= segs <= 8):
+                raise ValueError(f"cloth_chains[{idx}]: segments must be in [1, 8] (got {segs})")
+            chains.append({
+                "name": cname,
+                "parent": parent,
+                "segments": segs,
+                "offset": tuple(float(c) for c in ch.get("offset", (0.0, 0.12, 0.0))),
+                "step": tuple(float(c) for c in ch.get("step", (0.0, 0.03, -0.20))),
+            })
+        else:
+            raise ValueError(f"cloth_chains[{idx}]: must be a preset name or JSON object")
+    return {"forearm_twist": bool(raw.get("forearm_twist", False)), "cloth_chains": chains}
+
+
+def compute_joints(props: dict[str, float], extensions: dict | None = None) -> dict[str, dict]:
     """Compute exact Blender-space head/tail coordinates, parents, and rolls for every bone.
 
     Returns `{bone_name: {"head": [x,y,z], "tail": [x,y,z], "parent": str|None, "connected": bool, "deform": bool}}`.
@@ -317,6 +362,28 @@ def compute_joints(props: dict[str, float]) -> dict[str, dict]:
         False,
     )
 
+    ext = validate_extensions(extensions)
+    if ext["forearm_twist"]:
+        for suffix in ("l", "r"):
+            lh = bones[f"lower_arm_{suffix}"]["head"]
+            lt = bones[f"lower_arm_{suffix}"]["tail"]
+            mid = ((lh[0] + lt[0]) * 0.5, (lh[1] + lt[1]) * 0.5, (lh[2] + lt[2]) * 0.5)
+            bones[f"forearm_twist_{suffix}"] = b(mid, lt, f"lower_arm_{suffix}", False, True)
+
+    for ch in ext["cloth_chains"]:
+        parent_name = ch["parent"]
+        p_head = bones[parent_name]["head"]
+        off = ch["offset"]
+        step = ch["step"]
+        cur = (p_head[0] + off[0], p_head[1] + off[1], p_head[2] + off[2])
+        prev_parent = parent_name
+        for i in range(1, ch["segments"] + 1):
+            nxt = (cur[0] + step[0], cur[1] + step[1], cur[2] + step[2])
+            bname = f"{ch['name']}_{i:02d}"
+            bones[bname] = b(cur, nxt, prev_parent, i > 1, True)
+            prev_parent = bname
+            cur = nxt
+
     return bones
 
 
@@ -401,7 +468,8 @@ def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True, rom:
     name = str(spec.get("name", "humanoid_rig"))
     props = validate_proportions(spec.get("proportions"))
     features = validate_features(spec.get("features"))
-    joints = compute_joints(props)
+    extensions = validate_extensions(spec.get("extensions"))
+    joints = compute_joints(props, extensions=extensions)
     skel_hash = skeleton_fingerprint(joints)
 
     job = {
@@ -447,15 +515,21 @@ def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True, rom:
         if rom_sheet is not None:
             files.append("rom_sheet.png")
 
+    masks = {k: list(v) for k, v in BONE_MASKS.items()}
+    cloth_bones = [b for b in joints if b not in BONE_NAMES and not b.startswith("forearm_twist_")]
+    if cloth_bones:
+        masks["cloth"] = cloth_bones
+
     report = {
         "ok": True,
         "name": name,
         "skeleton_hash": skel_hash,
         "proportions": props,
         "features": features,
+        "extensions": extensions,
         "bones": list(joints.keys()),
         "bone_count": len(joints),
-        "bone_masks": {k: list(v) for k, v in BONE_MASKS.items()},
+        "bone_masks": masks,
         "arm_reach_m": round(props["upper_arm"] + props["lower_arm"], 4),
         "skin_qa": skin_qa,
         "files": files,

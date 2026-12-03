@@ -1,0 +1,61 @@
+# Anims suite: three humanoid animation clips, with and without the foundry.
+# Reference strips are rendered from deterministic specs so you can measure cost, turns,
+# QA pass rate, and speed across foundry versions; swap in external reference sheets/videos
+# in your own project for blind cross-arm quality comparisons.
+#
+#   python -m foundry.bench bench/anims/suite.toml prepare --out ../bench-out/anims
+#   python -m foundry.bench bench/anims/suite.toml run     --out ../bench-out/anims --agents gemini
+#   python -m foundry.bench bench/anims/suite.toml score   --out ../bench-out/anims
+#   python -m foundry.bench bench/anims/suite.toml report  --out ../bench-out/anims
+
+[suite]
+name = "anims"
+task = "task.md"
+repeats = 1
+deliverable = "deliver/animations.glb"
+notes = "deliver/NOTES.md"
+baseline = "baseline"
+
+[limits]
+skinned = true
+min_bones = 15
+min_clips = 1
+no_scale_tracks = true
+
+[agents.gemini]
+cmd = 'gemini -p "{prompt}" --yolo -o json {arm_flags}'
+transcript = "json-stats"
+dir_flag = '--include-directories "{dir}"'
+timeout_min = 45
+
+[agents.opus]
+cmd = 'claude -p "{prompt}" --model opus --effort high --safe-mode --output-format stream-json --verbose --allowedTools "Bash,PowerShell,Read,Write,Edit,Glob,Grep" --disallowedTools "WebFetch,WebSearch,Agent" {arm_flags}'
+transcript = "stream-json"
+dir_flag = '--add-dir "{dir}"'
+timeout_min = 60
+
+[arms.foundry]
+brief = "arms/foundry.md"
+files = ["profile.toml"]
+dirs = ["{foundry}"]
+
+[arms.baseline]
+brief = "arms/baseline.md"
+forbid = ["foundry ", "{foundry}"]
+
+[cases.guard_idle]
+reference = "cases/guard_idle/reference.png"
+note = "Looping 30-frame (1.0s at 30 fps) ready combat guard idle with subtle weight breath. Export clip named Guard_Idle."
+
+[cases.walk_cycle]
+reference = "cases/walk_cycle/reference.png"
+note = "Seamless looping 24-frame (0.8s at 30 fps) armed walk cycle with planted feet and natural torso counter-twist. Export clip named Walk_Cycle."
+
+[cases.overhead_slash]
+reference = "cases/overhead_slash/reference.png"
+note = "One-shot 24-frame (0.8s at 30 fps) two-handed overhead-to-low diagonal slash with clear windup, peak snap, and follow-through back to guard. Export clip named Overhead_Slash."
+
+[judge]
+cmd = ['python "{foundry}/bench/judges/agent_judge.py" --agent "gemini -p --yolo"']
+criteria = ["pose_silhouette", "timing_and_arc", "weight_and_balance", "loop_or_settle", "rig_cleanliness", "overall"]
+passes = 1

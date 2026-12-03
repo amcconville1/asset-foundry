@@ -62,21 +62,21 @@
 ## Backlog Tickets (Valuable Follow-Ups)
 
 ### B1 — Wire Animations into `foundry round` / `review` / `feedback`
-- **Status:** `backlog` | **Priority:** P1
+- **Status:** `done` | **Priority:** P1
 - Allow animation collections to run parallel variant rounds (`foundry round new`), store verdicts & lineage, support frame-pinned reviewer comments (`f14: windup too short`) in `foundry review`, and emit structured feedback via `foundry feedback`.
 
 ### B2 — Rig Extensions: Optional Forearm Twist Bones & Secondary Cloth Chains
-- **Status:** `backlog` | **Priority:** P2
+- **Status:** `done` | **Priority:** P2
 - Add opt-in `forearm_twist_l/r` and secondary attachment/cloth chains (`cape_01..03`, `skirt_*`, `hair_*`) under the 29 core bones so base animations remain 100% compatible while engine spring physics drives fabric and wrist twists stay pinch-free.
 
 ### B3 — Animation Bench Suite in `foundry.bench`
-- **Status:** `backlog` | **Priority:** P2
+- **Status:** `done` | **Priority:** P2
 - Add 2–3 reference animation cases to `foundry.bench` (measuring agent cost, turns, automated QA pass rate, and blind judge scores) to quantify whether animation tooling improvements actually help agents.
 
 ### B4 — Stage 3: Pluggable Local GPU Motion Generators (`--gpu-python`)
-- **Status:** `backlog` | **Priority:** P2
+- **Status:** `done` | **Priority:** P2
 - Thin subprocess contract for optional local video-to-mocap and text-to-motion generators outputting raw `.bvh`/`.glb` into Stage 2 (`retarget` + `compose`), with explicit commercial-license metadata per backend (avoiding silent non-commercial SMPL lock-in).
 
 ### B5 — Stage 4: Non-Humanoid Rig Archetypes
-- **Status:** `backlog` | **Priority:** P3
+- **Status:** `done` | **Priority:** P3
 - Extract hardcoded humanoid chains out of `anim_job.py` into pluggable rig-archetype definitions (`humanoid`, `quadruped`, `winged`, `articulated_prop`) when a concrete non-humanoid asset needs it.

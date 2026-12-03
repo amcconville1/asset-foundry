@@ -118,7 +118,14 @@ class Catalog:
             if last["status"] != "reviewed":
                 raise CatalogError(f"{name}: round {last['n']} is {last['status']}, not reviewed; "
                                    "a new round answers the last one's feedback")
-        bad_fam = [r.get("name", f"#{i}") for i, r in enumerate(recipes) if r.get("family") != col["family"]]
+        bad_fam = [
+            r.get("name", f"#{i}")
+            for i, r in enumerate(recipes)
+            if not (
+                r.get("family") == col["family"]
+                or (col["family"] == "animation" and "clips" in r and r.get("family") in (None, "animation"))
+            )
+        ]
         if bad_fam:
             raise CatalogError(f"{name}: family mismatch on {bad_fam}; expected {col['family']!r}")
         n = (existing[-1] if existing else 0) + 1
@@ -213,9 +220,13 @@ class Catalog:
                     picked.append((n, vid, vdir, by_use))
         if not picked:
             raise CatalogError(f"{name}: no variants marked 'use' yet; mark at least one in review before exporting")
-        missing = [vid for _, vid, vdir, _ in picked if not (vdir / "model.glb").is_file()]
+        missing = [
+            vid
+            for _, vid, vdir, _ in picked
+            if not ((vdir / "model.glb").is_file() or (vdir / "animations.glb").is_file())
+        ]
         if missing:
-            raise CatalogError(f"{name}: missing model.glb for {missing}; build with rendering before exporting")
+            raise CatalogError(f"{name}: missing model.glb/animations.glb for {missing}; build with rendering before exporting")
         out_dir = Path(out_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         entries = []
@@ -223,7 +234,7 @@ class Catalog:
             dest = out_dir / vid
             dest.mkdir(parents=True, exist_ok=True)
             copied = []
-            for fname in ("model.glb", "recipe.json", "parts.json", "report.json"):
+            for fname in ("model.glb", "animations.glb", "preview.glb", "events.json", "recipe.json", "parts.json", "report.json", "anim_report.json"):
                 src = vdir / fname
                 if src.is_file():
                     shutil.copy2(src, dest / fname)
