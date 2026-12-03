@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .. import blender_run
+from .check import strip_glb_animation_channels
 from .qa import evaluate_clip_qa
 from .sheet import compose_anim_sheet
 from .spec import validate_anim_spec
@@ -91,14 +92,26 @@ def bake_animations(
     if not res.get("ok"):
         raise RuntimeError(f"anim job error:\n{res.get('error', proc.stdout[-2000:])}")
 
+    # Prune constant scale & non-root/pelvis translation channels re-emitted by Blender's glTF sampler
+    anim_glb_path = out_dir / "animations.glb"
+    keep_all = any(c.get("keep_all_locations") for c in validated["clips"])
+    if anim_glb_path.is_file() and not keep_all:
+        strip_glb_animation_channels(anim_glb_path, keep_all_locations=False)
+
     # Attach normalized events & pure-Python QA metrics to clip reports, and write events.json
     events_by_name = {c["name"]: c.get("events") or [] for c in validated["clips"]}
+    spec_by_name = {c["name"]: c for c in validated["clips"]}
     clips_out = res.get("clips", [])
     for crep in clips_out:
         crep["events"] = events_by_name.get(crep["name"], [])
         qa_samples = crep.pop("qa_samples", None)
         if qa_samples is not None:
-            crep["qa"] = evaluate_clip_qa(qa_samples, loop=bool(crep.get("loop", False)))
+            cspec = spec_by_name.get(crep["name"], {})
+            crep["qa"] = evaluate_clip_qa(
+                qa_samples,
+                loop=bool(crep.get("loop", False)),
+                in_place_cycle=(cspec.get("kind") == "cycle" and cspec.get("root_motion", "in_place") == "in_place"),
+            )
 
     events_manifest = {
         "name": validated["name"],

@@ -95,8 +95,9 @@ Inside `my_parts.py`:
   `{name, kind: "poses"|"cycle"|"swing"|"additive"|"retarget"|"compose", frames, loop, root_motion: "in_place"|"extract_root",
     events: [{frame, name, data?}], keys: [{f, pose?, ease?, drop, shift, bend, twist, lean, hand_r, hand_l,
     aim_r, aim_l, two_handed_grip, elbow, step, toes}]}`.
-  Cycle keys: `stride_length`, `stride_width`, `lift_height`, `stance_duty`, `hip_drop`, `hip_bob`, `carry_hand_r`, `carry_aim_r`.
-  Swing keys: `arc_center`, `arc_radius`, `arc_start_deg`, `arc_end_deg`, `plane_roll_deg`, `blade_lag_deg`, `lunge_fwd`.
+  Cycle keys: `stride_length`, `stride_width`, `lift_height`, `stance_duty`, `hip_drop`, `hip_bob`, `hip_sway`, `torso_lean`, `torso_twist`, `carry_hand_r`, `carry_aim_r`, `carry_hand_l`, `carry_aim_l`, `two_handed_grip`.
+  Swing keys: `windup_frac`, `contact_frac`, `follow_frac`, `guard_hand_r`, `guard_aim_r`, `guard_twist`, `guard_bend`, `guard_drop`, `arc_center`, `arc_radius`, `arc_start_deg`, `arc_end_deg`, `plane_roll_deg`, `plane_pitch_deg`, `blade_lag_deg`, `twist_windup`, `twist_follow`, `bend_windup`, `bend_impact`, `drop_windup`, `drop_impact`, `lunge_fwd`, `lunge_foot`, `elbow_lift`, `two_handed_grip`.
+  Note: `aim_r`/`aim_l`/`carry_aim_*` align the hand bone's `+Z` weapon axis (blade direction, perpendicular to fingers; e.g. `[0.0, 0.3, 0.95]` keeps a sword pointing up/forward with a level wrist).
   Retarget keys: `source` (.glb/.bvh/.fbx), `action?`, `preset` (`"universal"|"mixamo"|"rigify"`), `source_bone_map?`, `start_frame?`, `end_frame?`, `speed_curve?`, `loop_blend_frames?`, `foot_lock?`.
   Compose keys: `base` (earlier clip name), `layers: [{clip, mask: "upper_body"|"lower_body"|"arms_only"|..., weight, mode: "override"|"additive"}]`.
   Run `foundry anim spec.json --check` for pure-Python validation, `foundry anim-check rig.glb animations.glb` to verify rig/clip compatibility, `--views 3/4,side` for dual-angle sheets with arc overlays, and `--still-frame N` for EEVEE `pose.png`.

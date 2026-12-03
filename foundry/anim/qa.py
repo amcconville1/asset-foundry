@@ -32,7 +32,7 @@ def _quat_angle_deg(q1: list[float], q2: list[float]) -> float:
     return math.degrees(2.0 * math.acos(dot))
 
 
-def evaluate_clip_qa(samples: dict, loop: bool = False) -> dict:
+def evaluate_clip_qa(samples: dict, loop: bool = False, *, in_place_cycle: bool = False) -> dict:
     """Compute automated motion QA metrics and actionable warnings from sampled trajectories."""
     pelvis = samples.get("pelvis_pos") or []
     foot_l = samples.get("foot_l_pos") or []
@@ -57,16 +57,32 @@ def evaluate_clip_qa(samples: dict, loop: bool = False) -> dict:
         ]
         loop_rot = round(max(rot_diffs), 2) if rot_diffs else 0.0
 
-    # Foot slide: max XY movement between consecutive frames when foot is near its lowest contact plane
+    # Foot slide: max XY movement between consecutive frames when foot is near its lowest contact plane.
+    # For in-place treadmill cycles, grounded feet intentionally glide backward at constant stride velocity,
+    # so measure deviation from median stance velocity instead of raw world-space speed.
     max_slide = 0.0
     for fseq in (foot_l, foot_r):
         if len(fseq) < 2:
             continue
         low_z = min(p[2] for p in fseq)
         ground_thresh = max(0.03, low_z + 0.025)
+        steps: list[tuple[float, float]] = []
         for i in range(1, len(fseq)):
             if fseq[i - 1][2] <= ground_thresh and fseq[i][2] <= ground_thresh:
-                slide = _dist2_xy(fseq[i - 1], fseq[i])
+                steps.append((fseq[i][0] - fseq[i - 1][0], fseq[i][1] - fseq[i - 1][1]))
+        if not steps:
+            continue
+        if in_place_cycle and len(steps) >= 3:
+            xs = sorted(s[0] for s in steps)
+            ys = sorted(s[1] for s in steps)
+            mx, my = xs[len(xs) // 2], ys[len(ys) // 2]
+            for dx, dy in steps:
+                slide = math.hypot(dx - mx, dy - my)
+                if slide > max_slide:
+                    max_slide = slide
+        else:
+            for dx, dy in steps:
+                slide = math.hypot(dx, dy)
                 if slide > max_slide:
                     max_slide = slide
     foot_slide = round(max_slide, 4)

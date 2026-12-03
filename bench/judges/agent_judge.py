@@ -67,8 +67,19 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=600.0)
     args = ap.parse_args()
     payload = json.load(sys.stdin)
-    proc = subprocess.run(args.agent, shell=True, input=prompt(payload), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=args.timeout)
+    text = prompt(payload)
+    if "{prompt}" in args.agent:
+        # Pass prompt via a file in cwd so shell quoting never breaks on newlines/quotes
+        from pathlib import Path
+        pfile = Path("_judge_prompt.txt")
+        pfile.write_text(text, encoding="utf-8")
+        cmd = args.agent.replace("{prompt}", "Read _judge_prompt.txt and follow its instructions exactly.")
+        proc = subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=args.timeout)
+        pfile.unlink(missing_ok=True)
+    else:
+        proc = subprocess.run(args.agent, shell=True, input=text, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=args.timeout)
     if proc.returncode != 0:
         print(f"agent failed (exit {proc.returncode}): {(proc.stderr or proc.stdout)[-300:]}", file=sys.stderr)
         return 1

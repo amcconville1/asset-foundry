@@ -30,6 +30,65 @@ def read_glb_json(path: Path) -> dict:
     return json.loads(data[20 : 20 + chunk_len].decode("utf-8"))
 
 
+def strip_glb_animation_channels(
+    glb_path: Path,
+    *,
+    keep_all_locations: bool = False,
+    allowed_translation_bones: set[str] | None = None,
+) -> int:
+    """Prune `scale` and non-root/pelvis `translation` channels from a binary `.glb` in place.
+
+    Blender's glTF exporter with `export_force_sampling=True` re-emits constant TRS channels
+    for every bone even after F-curves are removed. Pruning them in the GLB JSON chunk ensures
+    proportion-safe rotation-only limb tracks and 0-warning `foundry anim-check` out of the box.
+    Returns the number of channels removed.
+    """
+    path = Path(glb_path)
+    data = path.read_bytes()
+    if len(data) < 20:
+        return 0
+    magic, version, _total_len = struct.unpack_from("<III", data, 0)
+    if magic != GLB_MAGIC or version != 2:
+        return 0
+    json_len, chunk_type = struct.unpack_from("<II", data, 12)
+    if chunk_type != JSON_CHUNK or 20 + json_len > len(data):
+        return 0
+
+    doc = json.loads(data[20 : 20 + json_len].decode("utf-8"))
+    rest = data[20 + json_len :]
+    nodes = doc.get("nodes") or []
+    allow_trans = allowed_translation_bones if allowed_translation_bones is not None else ALLOWED_TRANSLATION_BONES
+
+    removed = 0
+    for anim in doc.get("animations") or []:
+        kept = []
+        for ch in anim.get("channels") or []:
+            tgt = ch.get("target") or {}
+            n_idx = tgt.get("node")
+            cpath = str(tgt.get("path") or "")
+            bname = str(nodes[n_idx].get("name") or "") if isinstance(n_idx, int) and 0 <= n_idx < len(nodes) else ""
+            if cpath == "scale":
+                removed += 1
+                continue
+            if not keep_all_locations and cpath == "translation" and bname not in allow_trans:
+                removed += 1
+                continue
+            kept.append(ch)
+        anim["channels"] = kept
+
+    if removed == 0:
+        return 0
+
+    new_json = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    pad = (4 - (len(new_json) % 4)) % 4
+    new_json += b" " * pad
+    new_total = 12 + 8 + len(new_json) + len(rest)
+    new_header = struct.pack("<III", GLB_MAGIC, 2, new_total)
+    new_chunk_hdr = struct.pack("<II", len(new_json), JSON_CHUNK)
+    path.write_bytes(new_header + new_chunk_hdr + new_json + rest)
+    return removed
+
+
 def _extract_rig_bones(gltf: dict) -> set[str]:
     nodes = gltf.get("nodes") or []
     bones: set[str] = set()

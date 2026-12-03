@@ -125,3 +125,40 @@ def test_cli_anim_check_command(tmp_path, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "PASS" in out and "Idle" in out
+
+
+def test_strip_glb_animation_channels_removes_scale_and_limb_translation(tmp_path):
+    rig_glb = _write_minimal_glb(
+        tmp_path / "rig.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "root"}, {"name": "pelvis"}, {"name": "hand_r"}],
+            "skins": [{"joints": [0, 1, 2]}],
+        },
+    )
+    anim_glb = _write_minimal_glb(
+        tmp_path / "noisy.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "root"}, {"name": "pelvis"}, {"name": "hand_r"}],
+            "animations": [
+                {
+                    "name": "CleanMe",
+                    "channels": [
+                        {"sampler": 0, "target": {"node": 1, "path": "translation"}},
+                        {"sampler": 0, "target": {"node": 1, "path": "scale"}},
+                        {"sampler": 0, "target": {"node": 2, "path": "rotation"}},
+                        {"sampler": 0, "target": {"node": 2, "path": "translation"}},
+                        {"sampler": 0, "target": {"node": 2, "path": "scale"}},
+                    ],
+                    "samplers": [{"input": 0, "output": 0}],
+                }
+            ],
+        },
+    )
+    removed = anim_check.strip_glb_animation_channels(anim_glb)
+    assert removed == 3
+    res = anim_check.check_anim_compatibility(rig_glb, anim_glb)
+    assert res["ok"] is True
+    assert res["warnings"] == []
+    assert res["clips"][0]["channels"] == 2

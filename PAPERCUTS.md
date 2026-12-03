@@ -159,3 +159,21 @@ project names, paths, lore, or emails).
 - **Symptom:** `foundry rig` output has toe vertices at z = -0.03, and the body shows through
   transfer-skinned pieces at the chest. No option to cull covered faces or to name bones.
 - **Workaround used:** Clamped the toes, shrank the body proportions, renamed bones in a script.
+
+### PC-19 — Blender glTF exporter re-emits constant `scale` and non-pelvis `translation` channels on `foundry anim`
+- **Status:** done | **Hits:** 3 | **Area:** anim | **Added:** 2026-12-03 | **Closed:** 2026-12-03
+- **Symptom:** Even after `anim_job.py` strips `.scale` and non-root/pelvis `.location` F-curves, Blender's glTF exporter (`export_force_sampling=True`) writes all 87 TRS channels across 29 bones, tripping `foundry anim-check` warnings on every bake.
+- **Workaround used:** All 3 animation eval runs wrote custom Python GLB channel-stripping scripts.
+- **Resolution:** Added pure-Python `strip_glb_animation_channels()` in `foundry/anim/check.py` and invoked it automatically in `foundry/anim/baker.py` after export (unless `keep_all_locations` is set).
+
+### PC-20 — In-place treadmill cycles trip world-space `foot_slide_m` QA warning
+- **Status:** done | **Hits:** 1 | **Area:** anim | **Added:** 2026-12-03 | **Closed:** 2026-12-03
+- **Symptom:** On `in_place` walk cycles, grounded feet intentionally glide backward at constant stride velocity, triggering a false-positive `foot slide > 0.045m` QA warning.
+- **Workaround used:** Ignored the QA warning on treadmill cycles.
+- **Resolution:** Updated `evaluate_clip_qa(..., in_place_cycle=True)` in `foundry/anim/qa.py` to measure deviation from median stance velocity on in-place cycles.
+
+### PC-21 — `foundry guide` omitted most `swing` keys and the `+Z` weapon aim-axis convention
+- **Status:** done | **Hits:** 2 | **Area:** docs | **Added:** 2026-12-03 | **Closed:** 2026-12-03
+- **Symptom:** Agents had to read `foundry/anim/spec.py` directly to discover `windup_frac`/`contact_frac`/`twist_windup` and bent wrists downward until discovering `aim_r` tracks bone `+Z`.
+- **Workaround used:** Read `foundry/anim/spec.py` and `foundry/blender_side/anim_job.py`.
+- **Resolution:** Expanded `foundry/guide.py` §6 with full `cycle`/`swing` keys and an explicit `+Z` aim-axis note.

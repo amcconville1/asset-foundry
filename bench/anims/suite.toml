@@ -56,6 +56,6 @@ reference = "cases/overhead_slash/reference.png"
 note = "One-shot 24-frame (0.8s at 30 fps) two-handed overhead-to-low diagonal slash with clear windup, peak snap, and follow-through back to guard. Export clip named Overhead_Slash."
 
 [judge]
-cmd = ['python "{foundry}/bench/judges/agent_judge.py" --agent "agy -p --model gemini-4-neon-medium --dangerously-skip-permissions"']
+cmd = ['python "{foundry}/bench/judges/agent_judge.py" --agent "agy -p \\"{prompt}\\" --model gemini-4-neon-medium --dangerously-skip-permissions"']
 criteria = ["pose_silhouette", "timing_and_arc", "weight_and_balance", "loop_or_settle", "rig_cleanliness", "overall"]
 passes = 1
