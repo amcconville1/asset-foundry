@@ -33,15 +33,140 @@ def char_to_world(v) -> Vector:
     return Vector((-float(v[0]), -float(v[1]), float(v[2])))
 
 
-def action_fcurves(action):
-    """Iterate F-curves across Blender 4.4+/5.x layered channelbags or legacy fcurves."""
+def action_fcurve_collections(action):
+    """Yield every FCurve collection container across Blender 4.4+/5.x layered channelbags or legacy fcurves."""
     if hasattr(action, "layers") and action.layers:
         for layer in action.layers:
             for strip in layer.strips:
                 for bag in strip.channelbags:
-                    yield from bag.fcurves
-    else:
-        yield from getattr(action, "fcurves", [])
+                    yield bag.fcurves
+    elif hasattr(action, "fcurves"):
+        yield action.fcurves
+
+
+def action_fcurves(action):
+    """Iterate F-curves across Blender 4.4+/5.x layered channelbags or legacy fcurves."""
+    for fcs in action_fcurve_collections(action):
+        yield from fcs
+
+
+def _postprocess_baked_action(rig: bpy.types.Object, bm: dict, action: bpy.types.Action, clip: dict) -> None:
+    """Apply root-motion extraction and strip unintended scale / non-pelvis location tracks."""
+    root_name = bm.get("root", "root")
+    pelvis_name = bm.get("pelvis", "pelvis")
+    last = int(clip["frames"])
+
+    if clip.get("root_motion") == "extract_root" and root_name in rig.pose.bones and pelvis_name in rig.pose.bones:
+        rig.animation_data_create()
+        rig.animation_data.action = action
+        scene = bpy.context.scene
+        root_pb = rig.pose.bones[root_name]
+        pelvis_pb = rig.pose.bones[pelvis_name]
+        pelvis_world_xy = []
+        pelvis_locs = []
+        for f in range(last + 1):
+            scene.frame_set(f)
+            bpy.context.view_layer.update()
+            pw = (rig.matrix_world @ pelvis_pb.matrix).to_translation()
+            pelvis_world_xy.append((pw.x, pw.y))
+            pelvis_locs.append(pelvis_pb.location.copy())
+        x0, y0 = pelvis_world_xy[0]
+        # Transfer horizontal displacement relative to frame 0 onto root, and subtract from pelvis
+        inv_root_rot = (rig.matrix_world @ root_pb.bone.matrix_local).to_3x3().inverted()
+        inv_pelvis_rot = (rig.matrix_world @ pelvis_pb.bone.matrix_local).to_3x3().inverted()
+        for f in range(last + 1):
+            dx = pelvis_world_xy[f][0] - x0
+            dy = pelvis_world_xy[f][1] - y0
+            delta_w = Vector((dx, dy, 0.0))
+            root_pb.location = inv_root_rot @ delta_w
+            root_pb.keyframe_insert("location", frame=f)
+            pelvis_pb.location = pelvis_locs[f] - (inv_pelvis_rot @ delta_w)
+            pelvis_pb.keyframe_insert("location", frame=f)
+
+    # Strip scale curves on all bones, and location curves on non-root/pelvis bones (for proportion-safe sharing)
+    keep_all = bool(clip.get("keep_all_locations", False))
+    allowed_loc_bones = {root_name, pelvis_name}
+    for fcs in action_fcurve_collections(action):
+        to_remove = []
+        for fc in list(fcs):
+            dp = fc.data_path
+            if dp.endswith(".scale"):
+                to_remove.append(fc)
+            elif not keep_all and dp.endswith(".location") and dp.startswith('pose.bones["'):
+                bname = dp.split('"')[1]
+                if bname not in allowed_loc_bones:
+                    to_remove.append(fc)
+        for fc in to_remove:
+            fcs.remove(fc)
+
+
+def sample_clip_qa(rig: bpy.types.Object, bm: dict, action: bpy.types.Action, last: int) -> dict:
+    """Sample world-space pelvis/foot/hand trajectories and pose quaternions for pure-Python QA."""
+    rig.animation_data_create()
+    rig.animation_data.action = action
+    scene = bpy.context.scene
+
+    pelvis_b = bm.get("pelvis", "pelvis")
+    foot_l_b = bm.get("foot_l", "foot_l")
+    foot_r_b = bm.get("foot_r", "foot_r")
+    toe_l_b = bm.get("toe_l", "toe_l")
+    toe_r_b = bm.get("toe_r", "toe_r")
+    hand_r_b = bm.get("hand_r", "hand_r")
+    tracked_rot_bones = [
+        b for b in (
+            bm.get("pelvis"), bm.get("spine_01"), bm.get("spine_03"),
+            bm.get("upper_arm_r"), bm.get("lower_arm_r"), bm.get("hand_r"),
+            bm.get("upper_arm_l"), bm.get("lower_arm_l"),
+            bm.get("thigh_l"), bm.get("shin_l"), bm.get("thigh_r"), bm.get("shin_r"),
+        )
+        if b and b in rig.pose.bones
+    ]
+
+    pelvis_pos: list[list[float]] = []
+    foot_l_pos: list[list[float]] = []
+    foot_r_pos: list[list[float]] = []
+    hand_r_pos: list[list[float]] = []
+    min_z: list[float] = []
+    bone_quats: dict[str, list[list[float]]] = {b: [] for b in tracked_rot_bones}
+
+    for f in range(last + 1):
+        scene.frame_set(f)
+        bpy.context.view_layer.update()
+        mw = rig.matrix_world
+        if pelvis_b in rig.pose.bones:
+            p = mw @ rig.pose.bones[pelvis_b].head
+            pelvis_pos.append([round(p.x, 4), round(p.y, 4), round(p.z, 4)])
+        fl_z_vals = []
+        if foot_l_b in rig.pose.bones:
+            p = mw @ rig.pose.bones[foot_l_b].head
+            foot_l_pos.append([round(p.x, 4), round(p.y, 4), round(p.z, 4)])
+            fl_z_vals.append(p.z)
+            fl_z_vals.append((mw @ rig.pose.bones[foot_l_b].tail).z)
+        if toe_l_b in rig.pose.bones:
+            fl_z_vals.append((mw @ rig.pose.bones[toe_l_b].tail).z)
+        if foot_r_b in rig.pose.bones:
+            p = mw @ rig.pose.bones[foot_r_b].head
+            foot_r_pos.append([round(p.x, 4), round(p.y, 4), round(p.z, 4)])
+            fl_z_vals.append(p.z)
+            fl_z_vals.append((mw @ rig.pose.bones[foot_r_b].tail).z)
+        if toe_r_b in rig.pose.bones:
+            fl_z_vals.append((mw @ rig.pose.bones[toe_r_b].tail).z)
+        if hand_r_b in rig.pose.bones:
+            p = mw @ rig.pose.bones[hand_r_b].head
+            hand_r_pos.append([round(p.x, 4), round(p.y, 4), round(p.z, 4)])
+        min_z.append(round(min(fl_z_vals), 4) if fl_z_vals else 0.0)
+        for b in tracked_rot_bones:
+            q = rig.pose.bones[b].rotation_quaternion
+            bone_quats[b].append([round(q.w, 5), round(q.x, 5), round(q.y, 5), round(q.z, 5)])
+
+    return {
+        "pelvis_pos": pelvis_pos,
+        "foot_l_pos": foot_l_pos,
+        "foot_r_pos": foot_r_pos,
+        "hand_r_pos": hand_r_pos,
+        "min_z": min_z,
+        "bone_quats": bone_quats,
+    }
 
 
 def main():
@@ -63,13 +188,20 @@ def main():
         rest_info = capture_rest_info(rig, bm)
 
         baked_actions = []
+        actions_by_name = {}
         clip_reports = []
         for clip in cfg["clips"]:
-            if clip["kind"] == "additive":
+            kind = clip["kind"]
+            if kind == "additive":
                 act, rep = bake_additive_clip(rig, bm, clip, fps)
+            elif kind == "retarget":
+                act, rep = bake_retarget_clip(rig, bm, rest_info, clip, fps)
+            elif kind == "compose":
+                act, rep = bake_compose_clip(rig, bm, rest_info, clip, actions_by_name, fps)
             else:
                 act, rep = bake_ik_clip(rig, bm, rest_info, clip, fps)
             baked_actions.append(act)
+            actions_by_name[clip["name"]] = act
             clip_reports.append(rep)
 
         # Remove any non-baked scratch actions
@@ -100,10 +232,14 @@ def main():
         if cfg.get("render", True):
             n_frames = int(cfg.get("frames_per_strip", 6))
             size = int(cfg.get("render_size", 320))
-            render_strips(rig, preview_objs, baked_actions, clip_reports, out_dir, fps, n_frames, size)
+            views = list(cfg.get("views") or ["3/4"])
+            render_strips(rig, bm, preview_objs, baked_actions, clip_reports, out_dir, fps, n_frames, size, views)
             for rep in clip_reports:
                 for fr in rep.get("strip_frames", []):
                     result["files"].append(fr["file"])
+                for vlist in (rep.get("extra_views") or {}).values():
+                    for fr in vlist:
+                        result["files"].append(fr["file"])
 
         if cfg.get("still_frame") is not None and baked_actions:
             still_path = render_still(
@@ -476,15 +612,19 @@ def bake_ik_clip(rig: bpy.types.Object, bm: dict, rest_info: dict, clip: dict, f
     for obj in targets.values():
         bpy.data.objects.remove(obj, do_unlink=True)
 
+    _postprocess_baked_action(rig, bm, baked, clip)
+    qa_samples = sample_clip_qa(rig, bm, baked, last)
     cf = measure_contact_fraction(rig, bm["hand_r"], baked)
     rep = {
         "name": clip["name"],
         "kind": clip["kind"],
         "frames": last,
         "loop": bool(clip.get("loop", False)),
+        "root_motion": clip.get("root_motion", "in_place"),
         "duration_s": round(last / fps, 3),
         "contact_fraction": round(cf, 3),
         "reach_warnings": reach_warnings,
+        "qa_samples": qa_samples,
     }
     return baked, rep
 
@@ -577,6 +717,282 @@ def bake_additive_clip(rig: bpy.types.Object, bm: dict, clip: dict, fps: int):
         "duration_s": round(last / fps, 3),
         "contact_fraction": None,
         "reach_warnings": [],
+    }
+    return act, rep
+
+
+def _eval_time_warp(u: float, curve) -> float:
+    u = max(0.0, min(1.0, float(u)))
+    if not curve or len(curve) < 2:
+        return u
+    pts = sorted([(float(p[0]), float(p[1])) for p in curve], key=lambda x: x[0])
+    if u <= pts[0][0]:
+        return max(0.0, min(1.0, pts[0][1]))
+    for i in range(1, len(pts)):
+        x0, y0 = pts[i - 1]
+        x1, y1 = pts[i]
+        if u <= x1:
+            t = (u - x0) / max(x1 - x0, 1e-6)
+            return max(0.0, min(1.0, y0 + (y1 - y0) * t))
+    return max(0.0, min(1.0, pts[-1][1]))
+
+
+def _apply_loop_crossfade(frames_data: list[dict], blend_frames: int) -> None:
+    """Spherical-linearly crossfade the final `blend_frames` toward frame 0 for seamless looping."""
+    n = len(frames_data)
+    k = min(max(0, int(blend_frames)), max(0, n // 2))
+    if k <= 0 or n < 3:
+        return
+    f0 = frames_data[0]
+    for i in range(1, k + 1):
+        idx = n - 1 - k + i
+        w = i / float(k)
+        w = w * w * (3.0 - 2.0 * w)
+        fd = frames_data[idx]
+        for bname, q0 in f0["rot"].items():
+            if bname in fd["rot"]:
+                fd["rot"][bname] = fd["rot"][bname].slerp(q0, w)
+        for bname, l0 in f0["loc"].items():
+            if bname in fd["loc"]:
+                fd["loc"][bname] = fd["loc"][bname].lerp(l0, w)
+
+
+def bake_retarget_clip(rig: bpy.types.Object, bm: dict, rest_info: dict, clip: dict, fps: int):
+    """Import an external .glb/.bvh/.fbx clip and retarget its motion onto `rig`."""
+    src_path = clip["source"]
+    if not os.path.isfile(src_path):
+        raise FileNotFoundError(f"retarget source not found: {src_path}")
+
+    before_objs = set(bpy.data.objects)
+    before_acts = set(bpy.data.actions)
+    ext = os.path.splitext(src_path)[1].lower()
+    if ext in (".glb", ".gltf"):
+        bpy.ops.import_scene.gltf(filepath=src_path, bone_heuristic="BLENDER")
+    elif ext == ".bvh":
+        bpy.ops.import_anim.bvh(filepath=src_path)
+    elif ext == ".fbx":
+        bpy.ops.import_scene.fbx(filepath=src_path)
+    else:
+        raise ValueError(f"unsupported retarget source format {ext!r}; expected .glb, .gltf, .bvh, or .fbx")
+
+    new_objs = [o for o in bpy.data.objects if o not in before_objs]
+    new_acts = [a for a in bpy.data.actions if a not in before_acts]
+    src_arms = [o for o in new_objs if o.type == "ARMATURE"]
+    if not src_arms:
+        raise ValueError(f"retarget source {src_path!r} contains no ARMATURE")
+    src_rig = src_arms[0]
+    for pb in src_rig.pose.bones:
+        pb.rotation_mode = "QUATERNION"
+
+    req_act = clip.get("action")
+    src_act = None
+    if req_act:
+        for a in new_acts:
+            if a.name == req_act:
+                src_act = a
+                break
+        if src_act is None:
+            raise ValueError(f"retarget action {req_act!r} not found in {src_path!r}; available: {[a.name for a in new_acts]}")
+    elif src_rig.animation_data and src_rig.animation_data.action:
+        src_act = src_rig.animation_data.action
+    elif new_acts:
+        src_act = new_acts[0]
+    else:
+        raise ValueError(f"retarget source {src_path!r} contains no animation actions")
+
+    # Resolve source bone -> target bone pairs
+    src_map = clip.get("resolved_source_map") or {}
+    pairs: list[tuple[str, str]] = []
+    for sb_name, canonical in src_map.items():
+        tb_name = bm.get(canonical, canonical)
+        if sb_name in src_rig.pose.bones and tb_name in rig.pose.bones:
+            pairs.append((sb_name, tb_name))
+    if not pairs:
+        for sb in src_rig.pose.bones:
+            if sb.name in rig.pose.bones:
+                pairs.append((sb.name, sb.name))
+
+    # Capture rest-pose world-space rotation deltas between source and target bones
+    reset_pose(rig)
+    reset_pose(src_rig)
+    rest_delta: dict[str, tuple[Quaternion, Quaternion]] = {}
+    for sb_name, tb_name in pairs:
+        s_rest = (src_rig.matrix_world @ src_rig.data.bones[sb_name].matrix_local).to_quaternion()
+        t_rest = (rig.matrix_world @ rig.data.bones[tb_name].matrix_local).to_quaternion()
+        rest_delta[tb_name] = (s_rest, t_rest)
+
+    src_rig.animation_data_create()
+    src_rig.animation_data.action = src_act
+    a_start, a_end = src_act.frame_range
+    s_start = float(clip.get("start_frame", a_start))
+    s_end = float(clip.get("end_frame", a_end))
+    if s_end <= s_start:
+        s_end = s_start + 1.0
+
+    last = int(clip["frames"])
+    speed_curve = clip.get("speed_curve")
+    scene = bpy.context.scene
+    pelvis_tb = bm.get("pelvis", "pelvis")
+    pelvis_sb = next((sb for sb, tb in pairs if tb == pelvis_tb), None)
+    src_pelvis_rest = (src_rig.matrix_world @ src_rig.data.bones[pelvis_sb].matrix_local).to_translation() if pelvis_sb else Vector()
+    tgt_pelvis_rest_inv = (rig.matrix_world @ rig.data.bones[pelvis_tb].matrix_local).to_3x3().inverted() if pelvis_tb in rig.data.bones else Matrix.Identity(3)
+
+    sampled: list[dict] = []
+    for f in range(last + 1):
+        u = f / max(last, 1)
+        u_w = _eval_time_warp(u, speed_curve)
+        sf = s_start + (s_end - s_start) * u_w
+        scene.frame_set(int(sf), subframe=sf - int(sf))
+        bpy.context.view_layer.update()
+        rot_d: dict[str, Quaternion] = {}
+        loc_d: dict[str, Vector] = {}
+        for sb_name, tb_name in pairs:
+            s_rest, t_rest = rest_delta[tb_name]
+            q_s_local = src_rig.pose.bones[sb_name].matrix_basis.to_quaternion()
+            # Conjugate source local delta into world, then into target bone local frame
+            q_world_delta = s_rest @ q_s_local @ s_rest.inverted()
+            q_t_local = t_rest.inverted() @ q_world_delta @ t_rest
+            rot_d[tb_name] = q_t_local
+        if pelvis_sb and pelvis_tb in rig.pose.bones:
+            s_cur = (src_rig.matrix_world @ src_rig.pose.bones[pelvis_sb].matrix).to_translation()
+            delta_w = s_cur - src_pelvis_rest
+            loc_d[pelvis_tb] = tgt_pelvis_rest_inv @ delta_w
+        sampled.append({"rot": rot_d, "loc": loc_d})
+
+    if clip.get("loop") and clip.get("loop_blend_frames", 0) > 0:
+        _apply_loop_crossfade(sampled, int(clip["loop_blend_frames"]))
+
+    # Write baked action onto target rig
+    reset_pose(rig)
+    rig.animation_data_clear()
+    rig.animation_data_create()
+    act = bpy.data.actions.new(clip["name"])
+    act.use_fake_user = True
+    rig.animation_data.action = act
+
+    for f, fd in enumerate(sampled):
+        for bname, q in fd["rot"].items():
+            pb = rig.pose.bones[bname]
+            pb.rotation_quaternion = q
+            pb.keyframe_insert("rotation_quaternion", frame=f)
+        for bname, loc in fd["loc"].items():
+            pb = rig.pose.bones[bname]
+            pb.location = loc
+            pb.keyframe_insert("location", frame=f)
+
+    # Cleanup temporary source objects and actions
+    for o in new_objs:
+        if o.name in bpy.data.objects:
+            bpy.data.objects.remove(o, do_unlink=True)
+    for a in new_acts:
+        if a.name in bpy.data.actions:
+            bpy.data.actions.remove(a)
+
+    _postprocess_baked_action(rig, bm, act, clip)
+    qa_samples = sample_clip_qa(rig, bm, act, last)
+    cf = measure_contact_fraction(rig, bm["hand_r"], act) if bm["hand_r"] in rig.pose.bones else 0.0
+    rep = {
+        "name": clip["name"],
+        "kind": "retarget",
+        "frames": last,
+        "loop": bool(clip.get("loop", False)),
+        "root_motion": clip.get("root_motion", "in_place"),
+        "duration_s": round(last / fps, 3),
+        "contact_fraction": round(cf, 3),
+        "mapped_bones": len(pairs),
+        "reach_warnings": [],
+        "qa_samples": qa_samples,
+    }
+    return act, rep
+
+
+def bake_compose_clip(
+    rig: bpy.types.Object,
+    bm: dict,
+    rest_info: dict,
+    clip: dict,
+    actions_by_name: dict[str, bpy.types.Action],
+    fps: int,
+):
+    """Compose a clip by blending masked override or additive layers onto a base clip."""
+    base_act = actions_by_name[clip["base"]]
+    last = int(clip["frames"])
+    scene = bpy.context.scene
+    all_bones = [pb.name for pb in rig.pose.bones]
+
+    def _sample_action(action: bpy.types.Action) -> list[dict]:
+        reset_pose(rig)
+        rig.animation_data_create()
+        rig.animation_data.action = action
+        a_start, a_end = action.frame_range
+        span = max(a_end - a_start, 0.0)
+        out = []
+        for f in range(last + 1):
+            u = f / max(last, 1)
+            sf = a_start + span * u
+            scene.frame_set(int(sf), subframe=sf - int(sf))
+            bpy.context.view_layer.update()
+            out.append({
+                "rot": {b: rig.pose.bones[b].rotation_quaternion.copy() for b in all_bones},
+                "loc": {b: rig.pose.bones[b].location.copy() for b in all_bones},
+            })
+        return out
+
+    composed = _sample_action(base_act)
+    ident_q = Quaternion((1.0, 0.0, 0.0, 0.0))
+
+    for lyr in clip["layers"]:
+        l_act = actions_by_name[lyr["clip"]]
+        l_samples = _sample_action(l_act)
+        mask_bones = {bm.get(b, b) for b in lyr["bones"]}
+        weight = float(lyr["weight"])
+        mode = lyr["mode"]
+        for f in range(last + 1):
+            for b in mask_bones:
+                if b not in composed[f]["rot"]:
+                    continue
+                q_base = composed[f]["rot"][b]
+                q_lyr = l_samples[f]["rot"][b]
+                if mode == "additive":
+                    q_delta = ident_q.slerp(q_lyr, weight)
+                    composed[f]["rot"][b] = q_base @ q_delta
+                    composed[f]["loc"][b] = composed[f]["loc"][b] + l_samples[f]["loc"][b] * weight
+                else:
+                    composed[f]["rot"][b] = q_base.slerp(q_lyr, weight)
+                    composed[f]["loc"][b] = composed[f]["loc"][b].lerp(l_samples[f]["loc"][b], weight)
+
+    if clip.get("loop") and clip.get("loop_blend_frames", 0) > 0:
+        _apply_loop_crossfade(composed, int(clip["loop_blend_frames"]))
+
+    reset_pose(rig)
+    rig.animation_data_clear()
+    rig.animation_data_create()
+    act = bpy.data.actions.new(clip["name"])
+    act.use_fake_user = True
+    rig.animation_data.action = act
+
+    for f, fd in enumerate(composed):
+        for b in all_bones:
+            pb = rig.pose.bones[b]
+            pb.rotation_quaternion = fd["rot"][b]
+            pb.keyframe_insert("rotation_quaternion", frame=f)
+            if b in (bm.get("root", "root"), bm.get("pelvis", "pelvis")):
+                pb.location = fd["loc"][b]
+                pb.keyframe_insert("location", frame=f)
+
+    _postprocess_baked_action(rig, bm, act, clip)
+    qa_samples = sample_clip_qa(rig, bm, act, last)
+    cf = measure_contact_fraction(rig, bm["hand_r"], act) if bm["hand_r"] in rig.pose.bones else 0.0
+    rep = {
+        "name": clip["name"],
+        "kind": "compose",
+        "frames": last,
+        "loop": bool(clip.get("loop", False)),
+        "root_motion": clip.get("root_motion", "in_place"),
+        "duration_s": round(last / fps, 3),
+        "contact_fraction": round(cf, 3),
+        "reach_warnings": [],
+        "qa_samples": qa_samples,
     }
     return act, rep
 
@@ -701,8 +1117,16 @@ def export_animated(path: str, objects: list[bpy.types.Object]) -> None:
         )
 
 
+VIEW_DIRS = {
+    "3/4": Vector((-0.58, 0.78, -0.22)),
+    "side": Vector((-1.0, 0.0, -0.10)),
+    "front": Vector((0.0, 1.0, -0.10)),
+}
+
+
 def render_strips(
     rig: bpy.types.Object,
+    bm: dict,
     meshes: list[bpy.types.Object],
     actions: list[bpy.types.Action],
     reports: list[dict],
@@ -710,8 +1134,12 @@ def render_strips(
     fps: int,
     n_frames: int,
     size: int,
+    views: list[str] | None = None,
 ) -> None:
-    """Render N evenly spaced 3/4 workbench frames per clip for fast contact-sheet inspection."""
+    """Render N evenly spaced workbench frames per clip across requested views + 2D arc projections."""
+    from bpy_extras.object_utils import world_to_camera_view
+
+    req_views = [v for v in (views or ["3/4"]) if v in VIEW_DIRS] or ["3/4"]
     scene = bpy.context.scene
     scene.render.engine = "BLENDER_WORKBENCH"
     scene.render.resolution_x = scene.render.resolution_y = size
@@ -719,19 +1147,15 @@ def render_strips(
     scene.world = world
     job_utils.style(scene, world, "shaded")
 
-    # Add a subtle ground disc so stance, hip drop, and foot planting read immediately
     bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=1.25, depth=0.02, location=(0.0, 0.0, -0.01))
     floor = bpy.context.active_object
     fmat = bpy.data.materials.new("Ground")
     fmat.diffuse_color = (0.24, 0.26, 0.29, 1.0)
     floor.data.materials.append(fmat)
 
-    # Frame around a generous 2.6m vertical hero bounding box so weapons & overhead swings never clip
     centre = Vector((0.0, -0.05, 1.08))
     extent = 2.65
     cam = job_utils.camera(extent)
-    # Hero 3/4 view showing both depth and silhouette
-    job_utils.aim(cam, centre, Vector((-0.58, 0.78, -0.22)), extent)
 
     rig.animation_data_create()
     for act, rep in zip(actions, reports):
@@ -739,18 +1163,40 @@ def render_strips(
         rig.animation_data_create()
         rig.animation_data.action = act
         last = max(1, int(rep["frames"]))
-        # Sample frames across [0..last] (for loops stop slightly before last so frame 0 != last duplicate)
         span = last - 1 if rep.get("loop") and last > n_frames else last
         sample_frames = [round(span * i / max(1, n_frames - 1)) for i in range(n_frames)]
-        strip = []
-        for idx, fr in enumerate(sample_frames):
-            scene.frame_set(fr)
+        hand_pts = (rep.get("qa_samples") or {}).get("hand_r_pos") or []
+        arc_uv: dict[str, list[list[float]]] = {}
+        extra_views: dict[str, list[dict]] = {}
+
+        for v_idx, vname in enumerate(req_views):
+            job_utils.aim(cam, centre, VIEW_DIRS[vname], extent)
             bpy.context.view_layer.update()
-            rel = f"renders/{rep['name']}_f{idx:02d}.png"
-            scene.render.filepath = os.path.join(out_dir, rel)
-            bpy.ops.render.render(write_still=True)
-            strip.append({"frame": fr, "time_s": round(fr / fps, 3), "file": rel})
-        rep["strip_frames"] = strip
+            if hand_pts:
+                uvs = []
+                for p in hand_pts:
+                    co = world_to_camera_view(scene, cam, Vector(p))
+                    uvs.append([round(float(co.x), 4), round(float(1.0 - co.y), 4)])
+                arc_uv[vname] = uvs
+
+            strip = []
+            vsuf = "" if v_idx == 0 else f"_{vname.replace('/', '')}"
+            for idx, fr in enumerate(sample_frames):
+                scene.frame_set(fr)
+                bpy.context.view_layer.update()
+                rel = f"renders/{rep['name']}{vsuf}_f{idx:02d}.png"
+                scene.render.filepath = os.path.join(out_dir, rel)
+                bpy.ops.render.render(write_still=True)
+                strip.append({"frame": fr, "time_s": round(fr / fps, 3), "file": rel, "view": vname})
+            if v_idx == 0:
+                rep["strip_frames"] = strip
+            else:
+                extra_views[vname] = strip
+
+        if arc_uv:
+            rep["arc_uv"] = arc_uv
+        if extra_views:
+            rep["extra_views"] = extra_views
 
     bpy.data.objects.remove(floor, do_unlink=True)
 

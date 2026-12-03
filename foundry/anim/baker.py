@@ -7,10 +7,42 @@ import time
 from pathlib import Path
 
 from .. import blender_run
+from .qa import evaluate_clip_qa
 from .sheet import compose_anim_sheet
 from .spec import validate_anim_spec
 
 ANIM_JOB_SCRIPT = Path(__file__).resolve().parent.parent / "blender_side" / "anim_job.py"
+
+
+def check_anim_spec(
+    spec: dict,
+    base_dir: Path | None = None,
+    rig_override: str | None = None,
+) -> dict:
+    """Pure-Python validation and summary of an animation spec (no Blender required)."""
+    validated = validate_anim_spec(spec, base_dir=base_dir, rig_override=rig_override)
+    fps = validated["fps"]
+    clips_summary = []
+    for c in validated["clips"]:
+        clips_summary.append({
+            "name": c["name"],
+            "kind": c["kind"],
+            "frames": c["frames"],
+            "duration_s": round(c["frames"] / fps, 3),
+            "loop": c["loop"],
+            "root_motion": c["root_motion"],
+            "keys": len(c.get("keys") or []),
+            "events": c.get("events") or [],
+        })
+    return {
+        "ok": True,
+        "name": validated["name"],
+        "fps": fps,
+        "rig": validated["rig"],
+        "rig_exists": Path(validated["rig"]).is_file(),
+        "poses": sorted((validated.get("poses") or {}).keys()),
+        "clips": clips_summary,
+    }
 
 
 def bake_animations(
@@ -22,6 +54,7 @@ def bake_animations(
     render: bool = True,
     frames_per_strip: int = 6,
     render_size: int = 320,
+    views: list[str] | None = None,
     still_frame: int | None = None,
     still_size: int = 1024,
     timeout: float = 600.0,
@@ -40,6 +73,7 @@ def bake_animations(
         "render": bool(render),
         "frames_per_strip": max(2, int(frames_per_strip)),
         "render_size": max(128, int(render_size)),
+        "views": list(views) if views else ["3/4"],
         "still_frame": int(still_frame) if still_frame is not None else None,
         "still_size": max(256, int(still_size)),
     }
@@ -57,14 +91,34 @@ def bake_animations(
     if not res.get("ok"):
         raise RuntimeError(f"anim job error:\n{res.get('error', proc.stdout[-2000:])}")
 
+    # Attach normalized events & pure-Python QA metrics to clip reports, and write events.json
+    events_by_name = {c["name"]: c.get("events") or [] for c in validated["clips"]}
+    clips_out = res.get("clips", [])
+    for crep in clips_out:
+        crep["events"] = events_by_name.get(crep["name"], [])
+        qa_samples = crep.pop("qa_samples", None)
+        if qa_samples is not None:
+            crep["qa"] = evaluate_clip_qa(qa_samples, loop=bool(crep.get("loop", False)))
+
+    events_manifest = {
+        "name": validated["name"],
+        "fps": validated["fps"],
+        "clips": {c["name"]: c["events"] for c in clips_out},
+    }
+    (out_dir / "events.json").write_text(json.dumps(events_manifest, indent=2), encoding="utf-8")
+
+    files_out = list(res.get("files", []))
+    if "events.json" not in files_out:
+        files_out.append("events.json")
+
     report = {
         "ok": True,
         "name": validated["name"],
         "fps": validated["fps"],
         "rig": validated["rig"],
         "seconds": round(time.perf_counter() - t0, 2),
-        "clips": res.get("clips", []),
-        "files": res.get("files", []),
+        "clips": clips_out,
+        "files": files_out,
     }
     if render:
         sheet_p = compose_anim_sheet(out_dir, report)

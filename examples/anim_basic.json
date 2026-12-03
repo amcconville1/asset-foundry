@@ -2,6 +2,15 @@
   "name": "basic_moves",
   "rig": "out/hero/rig.glb",
   "fps": 30,
+  "poses": {
+    "guard": {
+      "drop": 0.04,
+      "twist": -12.0,
+      "hand_r": [0.28, 0.36, 1.18],
+      "hand_l": [-0.26, 0.30, 1.14],
+      "aim_r": [0.15, 0.55, 0.82]
+    }
+  },
   "clips": [
     {
       "name": "Guard_Idle",
@@ -9,22 +18,16 @@
       "frames": 30,
       "loop": true,
       "keys": [
-        {
-          "f": 0,
-          "pelvis_drop": 0.04,
-          "torso_yaw": -12.0,
-          "hand_r": [0.28, 0.36, 1.18],
-          "hand_l": [-0.26, 0.30, 1.14],
-          "aim_r": [0.15, 0.55, 0.82]
-        },
+        { "f": 0, "pose": "guard" },
         {
           "f": 15,
-          "pelvis_drop": 0.06,
-          "torso_yaw": -10.0,
+          "pose": "guard",
+          "drop": 0.06,
+          "twist": -10.0,
           "hand_r": [0.28, 0.37, 1.16],
-          "hand_l": [-0.26, 0.31, 1.12],
-          "aim_r": [0.15, 0.55, 0.82]
-        }
+          "hand_l": [-0.26, 0.31, 1.12]
+        },
+        { "f": 30, "pose": "guard" }
       ]
     },
     {
@@ -32,8 +35,12 @@
       "kind": "cycle",
       "frames": 30,
       "loop": true,
-      "stride": 0.68,
-      "lift": 0.12
+      "stride_length": 0.68,
+      "lift_height": 0.12,
+      "events": [
+        { "frame": 0, "name": "footstep_l" },
+        { "frame": 15, "name": "footstep_r" }
+      ]
     }
   ]
 }

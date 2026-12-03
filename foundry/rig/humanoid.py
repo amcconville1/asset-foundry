@@ -7,6 +7,7 @@ Convention (Blender world space, exported with glTF Y-up):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -108,6 +109,42 @@ BONE_NAMES: tuple[str, ...] = (
     "toe_r",
     *SOCKET_BONES,
 )
+
+BONE_MASKS: dict[str, tuple[str, ...]] = {
+    "upper_body": (
+        "spine_01", "spine_02", "spine_03", "neck", "head",
+        "clavicle_l", "upper_arm_l", "lower_arm_l", "hand_l",
+        "clavicle_r", "upper_arm_r", "lower_arm_r", "hand_r",
+    ),
+    "lower_body": (
+        "root", "pelvis",
+        "thigh_l", "shin_l", "foot_l", "toe_l",
+        "thigh_r", "shin_r", "foot_r", "toe_r",
+    ),
+    "left_arm": ("clavicle_l", "upper_arm_l", "lower_arm_l", "hand_l"),
+    "right_arm": ("clavicle_r", "upper_arm_r", "lower_arm_r", "hand_r"),
+    "arms_only": (
+        "clavicle_l", "upper_arm_l", "lower_arm_l", "hand_l",
+        "clavicle_r", "upper_arm_r", "lower_arm_r", "hand_r",
+    ),
+    "spine_head": ("spine_01", "spine_02", "spine_03", "neck", "head"),
+}
+
+
+def skeleton_fingerprint(joints: dict[str, dict]) -> str:
+    """Deterministic 16-hex compatibility hash of bone hierarchy and rest-pose coordinates."""
+    canonical = [
+        [
+            name,
+            joints[name].get("parent"),
+            bool(joints[name].get("deform", True)),
+            [round(float(c), 4) for c in joints[name]["head"]],
+            [round(float(c), 4) for c in joints[name]["tail"]],
+        ]
+        for name in sorted(joints)
+    ]
+    payload = json.dumps(canonical, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
 
 
 def validate_proportions(raw: dict | None) -> dict[str, float]:
@@ -317,7 +354,47 @@ def _compose_turnaround(out_dir: Path, title: str, subtitle: str) -> Path | None
     return out_path
 
 
-def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True) -> dict:
+def _compose_rom_sheet(out_dir: Path, title: str, subtitle: str) -> Path | None:
+    """Stitch the 6 Range-of-Motion skinning stress-test poses into a 3x2 `rom_sheet.png`."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    poses = [
+        ("T-Pose", out_dir / "renders" / "rom_t_pose.png"),
+        ("Overhead Reach", out_dir / "renders" / "rom_overhead_reach.png"),
+        ("Deep Squat", out_dir / "renders" / "rom_deep_squat.png"),
+        ("90° Torso Twist", out_dir / "renders" / "rom_torso_twist.png"),
+        ("Wrist Roll", out_dir / "renders" / "rom_wrist_roll.png"),
+        ("Forward Lunge", out_dir / "renders" / "rom_forward_lunge.png"),
+    ]
+    loaded = [(label, Image.open(p).convert("RGB")) for label, p in poses if p.is_file()]
+    if not loaded:
+        return None
+    w, h = loaded[0][1].size
+    cols = 3
+    rows = (len(loaded) + cols - 1) // cols
+    header_h = 54
+    label_h = 24
+    pad = 10
+    sheet_w = pad + cols * (w + pad)
+    sheet_h = header_h + rows * (h + label_h + pad) + pad
+    sheet = Image.new("RGB", (sheet_w, sheet_h), (24, 28, 36))
+    draw = ImageDraw.Draw(sheet)
+    draw.text((pad + 4, 8), f"{title} — ROM Skinning Stress Test", fill=(238, 242, 248))
+    draw.text((pad + 4, 30), subtitle, fill=(156, 170, 192))
+    for i, (label, im) in enumerate(loaded):
+        r, c = divmod(i, cols)
+        x = pad + c * (w + pad)
+        y = header_h + r * (h + label_h + pad)
+        sheet.paste(im, (x, y))
+        draw.text((x + 6, y + h + 4), label, fill=(205, 214, 226))
+    out_path = out_dir / "rom_sheet.png"
+    sheet.save(out_path, optimize=True)
+    return out_path
+
+
+def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True, rom: bool = False) -> dict:
     """Build a procedural humanoid rig `.glb` in Blender and write `rig_report.json`."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -325,6 +402,7 @@ def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True) -> d
     props = validate_proportions(spec.get("proportions"))
     features = validate_features(spec.get("features"))
     joints = compute_joints(props)
+    skel_hash = skeleton_fingerprint(joints)
 
     job = {
         "name": name,
@@ -335,6 +413,7 @@ def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True) -> d
         "materials": spec.get("materials", {}),
         "body_style": spec.get("body_style", "heroic"),
         "render": bool(render),
+        "rom": bool(rom),
         "size": int(spec.get("render_size", 512)),
     }
     job_path = out_dir / "rig_job.json"
@@ -353,23 +432,32 @@ def build_rig(spec: dict, out_dir: Path, profile=None, render: bool = True) -> d
 
     files = list(res.get("files", []))
     tris = int(res.get("tris", 0))
+    skin_qa = res.get("skin_qa") or {}
     if render:
         subtitle = (
-            f"height {props['height']:.2f}m  |  {tris} tris  |  "
+            f"height {props['height']:.2f}m  |  {tris} tris  |  hash {skel_hash}  |  "
             f"style: {features['torso_garment']} / {features['shading']} / {features['head_style']}"
         )
         sheet = _compose_turnaround(out_dir, name, subtitle)
         if sheet is not None:
             files.append("turnaround.png")
+    if rom:
+        rom_sub = f"hash {skel_hash}  |  max_inf={skin_qa.get('max_influences', '?')}  |  unweighted={skin_qa.get('unweighted_verts', '?')}"
+        rom_sheet = _compose_rom_sheet(out_dir, name, rom_sub)
+        if rom_sheet is not None:
+            files.append("rom_sheet.png")
 
     report = {
         "ok": True,
         "name": name,
+        "skeleton_hash": skel_hash,
         "proportions": props,
         "features": features,
         "bones": list(joints.keys()),
         "bone_count": len(joints),
+        "bone_masks": {k: list(v) for k, v in BONE_MASKS.items()},
         "arm_reach_m": round(props["upper_arm"] + props["lower_arm"], 4),
+        "skin_qa": skin_qa,
         "files": files,
         "tris": tris,
     }

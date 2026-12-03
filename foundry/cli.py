@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("spec")
     rg.add_argument("--out", required=True, help="output folder for rig.glb and renders")
     rg.add_argument("--no-render", action="store_true", help="skip workbench renders")
+    rg.add_argument("--rom", action="store_true", help="also render 6-pose Range-of-Motion skinning stress sheet (rom_sheet.png)")
 
     cr = sub.add_parser(
         "concept-rig",
@@ -130,12 +131,19 @@ def main(argv: list[str] | None = None) -> int:
 
     an = sub.add_parser("anim", parents=[sub_common], help="bake poses, cycles and additive clips onto a rig")
     an.add_argument("spec")
-    an.add_argument("--out", required=True, help="output folder for animations.glb, preview.glb and anim_sheet.png")
+    an.add_argument("--out", default=None, help="output folder for animations.glb, preview.glb and anim_sheet.png (required unless --check)")
+    an.add_argument("--check", action="store_true", help="validate and expand spec in pure Python without launching Blender")
     an.add_argument("--rig", default=None, help="override rig .glb path from spec")
     an.add_argument("--no-render", action="store_true", help="skip motion strip renders")
     an.add_argument("--frames-per-strip", type=int, default=6, help="frames rendered per clip strip")
+    an.add_argument("--views", default="3/4", help="comma-separated strip views: 3/4, side, front (e.g. 3/4,side)")
     an.add_argument("--still-frame", type=int, default=None, help="also render an EEVEE studio still of frame N to pose.png")
     an.add_argument("--still-size", type=int, default=1024, help="pixel size for --still-frame pose.png (default 1024)")
+
+    ac = sub.add_parser("anim-check", parents=[sub_common], help="verify animations.glb compatibility against a rig.glb (no Blender)")
+    ac.add_argument("rig_glb", help="target rig .glb")
+    ac.add_argument("anim_glb", help="exported animations .glb")
+    ac.add_argument("--json", action="store_true")
 
     asm_p = sub.add_parser("assemble", parents=[sub_common], help="combine a rig .glb and built attachments into one skinned model.glb")
     asm_p.add_argument("manifest", help="JSON manifest naming rig and attachments")
@@ -167,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "guide": cmd_guide,
                 "compare": cmd_compare, "new": cmd_new, "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
                 "export": cmd_export, "review": cmd_review, "rig": cmd_rig, "concept-rig": cmd_concept_rig,
-                "anim": cmd_anim, "assemble": cmd_assemble, "style": cmd_style, "eval": cmd_eval}
+                "anim": cmd_anim, "anim-check": cmd_anim_check, "assemble": cmd_assemble, "style": cmd_style, "eval": cmd_eval}
     try:
         profile = prof.load(args.profile)
         return commands[args.cmd](args, profile)
@@ -417,9 +425,11 @@ def cmd_rig(args, profile) -> int:
     spec_path = Path(args.spec)
     spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
     out = Path(args.out)
-    rep = rigger.build_rig(spec, out, profile=profile, render=not args.no_render)
-    print(f"PASS {rep['name']}: {rep['bone_count']} bones, {rep['tris']} tris, reach {rep['arm_reach_m']:.2f} m")
+    rep = rigger.build_rig(spec, out, profile=profile, render=not args.no_render, rom=bool(args.rom))
+    print(f"PASS {rep['name']}: {rep['bone_count']} bones, {rep['tris']} tris, reach {rep['arm_reach_m']:.2f} m, hash {rep['skeleton_hash']}")
     print(f"  out: {out / 'rig.glb'}")
+    if "rom_sheet.png" in rep.get("files", []):
+        print(f"  rom: {out / 'rom_sheet.png'}")
     return 0
 
 
@@ -457,7 +467,19 @@ def cmd_concept_rig(args, profile) -> int:
 def cmd_anim(args, profile) -> int:
     spec_path = Path(args.spec).resolve()
     spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+    if args.check:
+        rep = animator.check_anim_spec(spec, base_dir=spec_path.parent, rig_override=args.rig)
+        print(f"PASS {rep['name']}: {len(rep['clips'])} clips ({rep['fps']} fps, {len(rep['poses'])} pose presets)")
+        for c in rep["clips"]:
+            ev_n = len(c["events"])
+            ev_txt = f", {ev_n} event{'s' if ev_n != 1 else ''}" if ev_n else ""
+            rm_txt = f", {c['root_motion']}" if c["root_motion"] != "in_place" else ""
+            print(f"  - {c['name']} [{c['kind']}] {c['frames']}f ({c['duration_s']:.2f}s{ev_txt}{rm_txt})")
+        return 0
+    if not args.out:
+        raise ValueError("foundry anim requires --out <dir> (or pass --check for pure-Python validation)")
     out = Path(args.out)
+    views = [v.strip() for v in str(args.views).split(",") if v.strip()]
     rep = animator.bake_animations(
         spec,
         out,
@@ -466,18 +488,39 @@ def cmd_anim(args, profile) -> int:
         rig_override=args.rig,
         render=not args.no_render,
         frames_per_strip=args.frames_per_strip,
+        views=views,
         still_frame=args.still_frame,
         still_size=args.still_size,
     )
     print(f"PASS {rep['name']}: {len(rep['clips'])} clips in {rep['seconds']} s")
     for c in rep["clips"]:
         cf = f", peak@{c['contact_fraction']:.2f}" if c.get("contact_fraction") is not None else ""
-        w = f" ({len(c['reach_warnings'])} reach warn)" if c.get("reach_warnings") else ""
+        qa_w = (c.get("qa") or {}).get("qa_warnings") or []
+        r_w = c.get("reach_warnings") or []
+        w = f" ({len(r_w) + len(qa_w)} warn)" if (r_w or qa_w) else ""
         print(f"  - {c['name']} [{c['kind']}] {c['duration_s']:.2f}s{cf}{w}")
+        for msg in qa_w:
+            print(f"      QA: {msg}")
     print(f"  out: {out / 'animations.glb'}")
     if rep.get("sheet"):
         print(f"  look: {out / rep['sheet']}")
     return 0
+
+
+def cmd_anim_check(args, profile) -> int:
+    rep = animator.check_anim_compatibility(Path(args.rig_glb), Path(args.anim_glb))
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
+    status = "PASS" if rep["ok"] else "FAIL"
+    print(f"{status} anim-check: {len(rep['clips'])} clip(s) vs {rep['rig_bone_count']} rig bones")
+    for c in rep["clips"]:
+        print(f"  - {c['name']}: {c['bones']} bones, {c['channels']} channels")
+    for e in rep["errors"]:
+        print(f"  ERROR: {e}")
+    for w in rep["warnings"]:
+        print(f"  WARN: {w}")
+    return 0 if rep["ok"] else 1
 
 
 def cmd_assemble(args, profile) -> int:

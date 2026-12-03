@@ -82,6 +82,7 @@ Inside `my_parts.py`:
   `hem_style`, `collar_style`, `sleeve_style`, `boot_style`, `head_style`, `belt_style`, `chest_scale`,
   `waist_scale`, `hip_scale`, `head_scale`, `jaw_width`, `hide_regions`: list of `"head"|"torso"|"arms"|"legs"|"feet"`
   to avoid armor poke-through), `materials` (`{region: [r, g, b]}`). Feet auto-clamp to `z >= 0.0`.
+  Pass `--rom` to render a 6-pose `rom_sheet.png` skinning stress test; `rig_report.json` includes `skeleton_hash`, `bone_masks`, and `skin_qa`.
 - Universal 29 bones: `root`, `pelvis`, `spine_01..03`, `neck`, `head`, `clavicle/upper_arm/lower_arm/hand_l|r`,
   `thigh/shin/foot/toe_l|r`, plus 6 sockets `socket_hand_r|l`, `socket_forearm_l`, `socket_back`, `socket_hip_l|r`.
 - `foundry assemble` JSON keys: `name`, `rig`, `keep_body` (bool), `render_size`, `bone_map` (optional `{old: new}` rename),
@@ -89,9 +90,16 @@ Inside `my_parts.py`:
     transfer_bones, offset, rotate, scale, snap_socket, from_socket, smooth_angle}`.
   Passing `recipe: "path.json"` auto-builds all recipe attachments in parallel (`--export-only`), deduplicates
   materials, skins, and exports one unified `model.glb` + `turnaround.png` + full-res 2x2 `mockup.png`.
-- `foundry anim` JSON keys: `name`, `rig`, `fps`, `armor` (optional list of .glb), `props`,
-  `clips` (`{name, kind: "poses"|"cycle"|"swing"|"additive", frames, loop, keys: [{f, root, aim_r, ...}]}`).
-  Pass `--still-frame N` (and optional `--still-size 1024`) to render an EEVEE + AgX `pose.png` directly!
+- `foundry anim` JSON keys: `name`, `rig`, `fps`, `bone_map`, `armor` (optional .glb list), `props`,
+  `poses` (optional `{preset_name: {drop, twist, hand_r, aim_r, ...}}` shared presets), `clips`:
+  `{name, kind: "poses"|"cycle"|"swing"|"additive"|"retarget"|"compose", frames, loop, root_motion: "in_place"|"extract_root",
+    events: [{frame, name, data?}], keys: [{f, pose?, ease?, drop, shift, bend, twist, lean, hand_r, hand_l,
+    aim_r, aim_l, two_handed_grip, elbow, step, toes}]}`.
+  Cycle keys: `stride_length`, `stride_width`, `lift_height`, `stance_duty`, `hip_drop`, `hip_bob`, `carry_hand_r`, `carry_aim_r`.
+  Swing keys: `arc_center`, `arc_radius`, `arc_start_deg`, `arc_end_deg`, `plane_roll_deg`, `blade_lag_deg`, `lunge_fwd`.
+  Retarget keys: `source` (.glb/.bvh/.fbx), `action?`, `preset` (`"universal"|"mixamo"|"rigify"`), `source_bone_map?`, `start_frame?`, `end_frame?`, `speed_curve?`, `loop_blend_frames?`, `foot_lock?`.
+  Compose keys: `base` (earlier clip name), `layers: [{clip, mask: "upper_body"|"lower_body"|"arms_only"|..., weight, mode: "override"|"additive"}]`.
+  Run `foundry anim spec.json --check` for pure-Python validation, `foundry anim-check rig.glb animations.glb` to verify rig/clip compatibility, `--views 3/4,side` for dual-angle sheets with arc overlays, and `--still-frame N` for EEVEE `pose.png`.
 """
 
 

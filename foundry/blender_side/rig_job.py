@@ -64,6 +64,7 @@ def main():
             cfg.get("features") or {},
         )
         skin_body_to_armature(body_obj, arm_obj, cfg["joints"], vert_regions)
+        result["skin_qa"] = measure_skin_qa(body_obj)
 
         out_glb = os.path.join(out_dir, "rig.glb")
         job_utils.export(out_glb, [arm_obj, body_obj], with_tangents=True, skinned=True)
@@ -78,6 +79,9 @@ def main():
                 "renders/side.png",
                 "renders/back.png",
             ])
+        if cfg.get("rom", False):
+            rom_files = render_rom_views(arm_obj, body_obj, out_dir, min(512, int(cfg.get("size", 512))))
+            result["files"].extend(rom_files)
         result["ok"] = True
     except Exception:
         result["error"] = traceback.format_exc()
@@ -995,6 +999,86 @@ def render_rig_views(body: bpy.types.Object, out_dir: str, size: int = 512) -> N
         job_utils.aim(cam, centre, Vector(d), extent)
         scene.render.filepath = os.path.join(out_dir, "renders", f"{name}.png")
         bpy.ops.render.render(write_still=True)
+
+
+def measure_skin_qa(body: bpy.types.Object) -> dict:
+    """Measure vertex-group influence counts, normalization, and unweighted vertices."""
+    verts = body.data.vertices
+    max_inf = 0
+    over_4 = 0
+    unweighted = 0
+    unnormalized = 0
+    for v in verts:
+        ws = [g.weight for g in v.groups if g.weight > 1e-6]
+        n = len(ws)
+        if n > max_inf:
+            max_inf = n
+        if n == 0:
+            unweighted += 1
+        else:
+            if n > 4:
+                over_4 += 1
+            if abs(sum(ws) - 1.0) > 0.02:
+                unnormalized += 1
+    return {
+        "verts": len(verts),
+        "max_influences": max_inf,
+        "over_4_verts": over_4,
+        "unweighted_verts": unweighted,
+        "unnormalized_verts": unnormalized,
+    }
+
+
+def render_rom_views(arm: bpy.types.Object, body: bpy.types.Object, out_dir: str, size: int = 384) -> list[str]:
+    """Render 6 Range-of-Motion deformation stress poses to catch skinning pinch/clipping."""
+    from mathutils import Euler, Matrix
+
+    scene = bpy.context.scene
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.render.resolution_x = scene.render.resolution_y = size
+    world = bpy.data.worlds.new("RomWorld")
+    scene.world = world
+    job_utils.style(scene, world, "shaded")
+
+    lo, hi = job_utils.bounds([body])
+    extent = max(hi - lo) * 1.28
+    centre = (lo + hi) * 0.5
+    cam = job_utils.camera(extent)
+    job_utils.aim(cam, centre, Vector((-0.55, 0.80, -0.18)), extent)
+
+    rom_poses: list[tuple[str, dict[str, tuple[float, float, float]], tuple[float, float, float]]] = [
+        ("rom_t_pose", {"upper_arm_l": (0, 0, -28), "upper_arm_r": (0, 0, 28)}, (0, 0, 0)),
+        ("rom_overhead_reach", {"upper_arm_l": (0, 0, -110), "upper_arm_r": (0, 0, 110), "lower_arm_l": (0, 0, -20), "lower_arm_r": (0, 0, 20)}, (0, 0, 0)),
+        ("rom_deep_squat", {"thigh_l": (78, 0, 0), "thigh_r": (78, 0, 0), "shin_l": (-92, 0, 0), "shin_r": (-92, 0, 0), "spine_01": (16, 0, 0)}, (0, 0, -0.32)),
+        ("rom_torso_twist", {"spine_01": (0, 25, 0), "spine_02": (0, 30, 0), "spine_03": (0, 35, 0), "head": (0, -45, 0)}, (0, 0, 0)),
+        ("rom_wrist_roll", {"upper_arm_r": (50, 0, 15), "lower_arm_r": (40, 85, 0), "hand_r": (0, 65, 0), "upper_arm_l": (50, 0, -15), "lower_arm_l": (40, -85, 0)}, (0, 0, 0)),
+        ("rom_forward_lunge", {"thigh_l": (55, 0, 0), "shin_l": (-55, 0, 0), "thigh_r": (-35, 0, 0), "shin_r": (-40, 0, 0), "spine_01": (14, 0, 0)}, (0, -0.12, -0.18)),
+    ]
+
+    out_files: list[str] = []
+    for pb in arm.pose.bones:
+        pb.rotation_mode = "QUATERNION"
+
+    for fname, rots, pel_shift in rom_poses:
+        for pb in arm.pose.bones:
+            pb.matrix_basis = Matrix.Identity(4)
+        if any(abs(c) > 1e-5 for c in pel_shift) and "pelvis" in arm.pose.bones:
+            pel = arm.pose.bones["pelvis"]
+            pel.matrix = Matrix.Translation(Vector(pel_shift)) @ pel.matrix
+        for bname, degs in rots.items():
+            pb = arm.pose.bones.get(bname)
+            if pb:
+                pb.rotation_quaternion = Euler([math.radians(a) for a in degs]).to_quaternion()
+        bpy.context.view_layer.update()
+        rel = f"renders/{fname}.png"
+        scene.render.filepath = os.path.join(out_dir, rel)
+        bpy.ops.render.render(write_still=True)
+        out_files.append(rel)
+
+    for pb in arm.pose.bones:
+        pb.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+    return out_files
 
 
 if __name__ == "__main__":

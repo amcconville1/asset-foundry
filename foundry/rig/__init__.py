@@ -2,17 +2,20 @@
 
 from .from_concept import build_from_concept, compose_concept_turnaround, validate_concept_spec
 from .humanoid import (
+    BONE_MASKS,
     BONE_NAMES,
     DEFAULT_FEATURES,
     DEFAULT_PROPORTIONS,
     SOCKET_BONES,
     build_rig,
     compute_joints,
+    skeleton_fingerprint,
     validate_features,
     validate_proportions,
 )
 
 __all__ = [
+    "BONE_MASKS",
     "BONE_NAMES",
     "DEFAULT_FEATURES",
     "DEFAULT_PROPORTIONS",
@@ -21,6 +24,7 @@ __all__ = [
     "build_rig",
     "compose_concept_turnaround",
     "compute_joints",
+    "skeleton_fingerprint",
     "validate_concept_spec",
     "validate_features",
     "validate_proportions",

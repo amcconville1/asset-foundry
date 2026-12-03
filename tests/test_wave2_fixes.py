@@ -71,7 +71,7 @@ def test_anim_rig_override_resolves_against_cwd(tmp_path, monkeypatch):
     spec = {
         "name": "t",
         "rig": "unused.glb",
-        "clips": [{"name": "Walk", "kind": "cycle", "frames": 24, "stride": 0.6, "lift": 0.1}],
+        "clips": [{"name": "Walk", "kind": "cycle", "frames": 24, "stride_length": 0.6, "lift_height": 0.1}],
     }
     validated = validate_anim_spec(spec, base_dir=spec_dir, rig_override="deliver/rig.glb")
     assert Path(validated["rig"]).resolve() == rig.resolve()

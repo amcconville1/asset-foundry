@@ -16,7 +16,175 @@ import math
 from pathlib import Path
 
 VALID_EASES = {"linear", "smooth", "in", "out"}
-VALID_KINDS = {"poses", "cycle", "swing", "additive"}
+VALID_KINDS = {"poses", "cycle", "swing", "additive", "retarget", "compose"}
+VALID_ROOT_MOTION = {"in_place", "extract_root"}
+VALID_LAYER_MODES = {"override", "additive"}
+
+RETARGET_PRESETS: dict[str, dict[str, str]] = {
+    "universal": {
+        "root": "root", "pelvis": "pelvis",
+        "spine_01": "spine_01", "spine_02": "spine_02", "spine_03": "spine_03",
+        "neck": "neck", "head": "head",
+        "clavicle_l": "clavicle_l", "upper_arm_l": "upper_arm_l", "lower_arm_l": "lower_arm_l", "hand_l": "hand_l",
+        "clavicle_r": "clavicle_r", "upper_arm_r": "upper_arm_r", "lower_arm_r": "lower_arm_r", "hand_r": "hand_r",
+        "thigh_l": "thigh_l", "shin_l": "shin_l", "foot_l": "foot_l", "toe_l": "toe_l",
+        "thigh_r": "thigh_r", "shin_r": "shin_r", "foot_r": "foot_r", "toe_r": "toe_r",
+    },
+    "mixamo": {
+        "mixamorig:Hips": "pelvis",
+        "mixamorig:Spine": "spine_01", "mixamorig:Spine1": "spine_02", "mixamorig:Spine2": "spine_03",
+        "mixamorig:Neck": "neck", "mixamorig:Head": "head",
+        "mixamorig:LeftShoulder": "clavicle_l", "mixamorig:LeftArm": "upper_arm_l",
+        "mixamorig:LeftForeArm": "lower_arm_l", "mixamorig:LeftHand": "hand_l",
+        "mixamorig:RightShoulder": "clavicle_r", "mixamorig:RightArm": "upper_arm_r",
+        "mixamorig:RightForeArm": "lower_arm_r", "mixamorig:RightHand": "hand_r",
+        "mixamorig:LeftUpLeg": "thigh_l", "mixamorig:LeftLeg": "shin_l",
+        "mixamorig:LeftFoot": "foot_l", "mixamorig:LeftToeBase": "toe_l",
+        "mixamorig:RightUpLeg": "thigh_r", "mixamorig:RightLeg": "shin_r",
+        "mixamorig:RightFoot": "foot_r", "mixamorig:RightToeBase": "toe_r",
+    },
+    "rigify": {
+        "DEF-hips": "pelvis",
+        "DEF-spine.001": "spine_01", "DEF-spine.002": "spine_02", "DEF-spine.003": "spine_03",
+        "DEF-neck": "neck", "DEF-head": "head",
+        "DEF-shoulder.L": "clavicle_l", "DEF-upper_arm.L": "upper_arm_l",
+        "DEF-forearm.L": "lower_arm_l", "DEF-hand.L": "hand_l",
+        "DEF-shoulder.R": "clavicle_r", "DEF-upper_arm.R": "upper_arm_r",
+        "DEF-forearm.R": "lower_arm_r", "DEF-hand.R": "hand_r",
+        "DEF-thigh.L": "thigh_l", "DEF-shin.L": "shin_l",
+        "DEF-foot.L": "foot_l", "DEF-toe.L": "toe_l",
+        "DEF-thigh.R": "thigh_r", "DEF-shin.R": "shin_r",
+        "DEF-foot.R": "foot_r", "DEF-toe.R": "toe_r",
+    },
+}
+
+TOP_LEVEL_KEYS = {"name", "rig", "fps", "bone_map", "props", "armor", "poses", "clips"}
+COMMON_CLIP_KEYS = {
+    "name", "kind", "frames", "loop", "level_feet", "root_motion", "events",
+    "keep_all_locations", "default_hand_r", "default_hand_l", "default_aim_r",
+    "default_aim_l", "two_handed_grip", "carry_hands", "clamp_arm_reach", "elbow_pole",
+}
+POSES_CLIP_KEYS = COMMON_CLIP_KEYS | {"keys"}
+CYCLE_CLIP_KEYS = COMMON_CLIP_KEYS | {
+    "stride_length", "stride_width", "lift_height", "stance_duty",
+    "hip_drop", "hip_bob", "hip_sway", "torso_lean", "torso_twist", "torso_roll",
+    "pelvis_twist", "pelvis_roll", "arm_swing", "carry_bob_scale",
+    "carry_sway_r", "carry_sway_l", "carry_aim_sway_deg", "shoulder_bob",
+    "carry_hand_r", "carry_aim_r", "carry_hand_l", "carry_aim_l", "elbow",
+}
+SWING_CLIP_KEYS = COMMON_CLIP_KEYS | {
+    "windup_frac", "contact_frac", "follow_frac",
+    "guard_hand_r", "guard_aim_r", "guard_twist", "guard_bend", "guard_drop",
+    "arc_center", "arc_radius", "arc_start_deg", "arc_end_deg",
+    "plane_roll_deg", "plane_pitch_deg", "blade_lag_deg", "blade_pitch_deg",
+    "shoulder_drive_deg", "twist_windup", "twist_follow",
+    "pelvis_windup", "pelvis_follow", "bend_windup", "bend_impact",
+    "drop_windup", "drop_impact", "lunge_fwd", "lunge_foot", "elbow_lift",
+    "off_hand_guard", "off_hand_peak", "off_aim",
+}
+ADDITIVE_CLIP_KEYS = {
+    "name", "kind", "frames", "loop", "events",
+    "spine_bend", "spine_lean", "head_pitch", "head_yaw",
+    "shoulder_drop", "shoulder_roll", "arm_spread", "hip_drop",
+    "breath_amp", "breath_cycles", "tremor_amp",
+}
+KEYFRAME_KEYS = {
+    "f", "pose", "ease", "drop", "shift", "pelvis_twist", "pelvis_roll",
+    "bend", "twist", "lean", "shoulder_drop", "shoulder_yaw_l", "shoulder_yaw_r",
+    "head_pitch", "head_yaw", "hand_r", "hand_l", "aim_r", "aim_l",
+    "two_handed_grip", "carry_hands", "elbow", "step", "toes",
+}
+POSE_PRESET_KEYS = KEYFRAME_KEYS - {"f", "pose"}
+EVENT_KEYS = {"frame", "name", "data"}
+RETARGET_CLIP_KEYS = {
+    "name", "kind", "source", "action", "frames", "loop", "root_motion", "events",
+    "keep_all_locations", "preset", "source_bone_map", "start_frame", "end_frame",
+    "speed_curve", "loop_blend_frames", "foot_lock",
+}
+COMPOSE_CLIP_KEYS = {
+    "name", "kind", "base", "layers", "frames", "loop", "root_motion", "events",
+    "keep_all_locations", "start_frame", "end_frame", "loop_blend_frames",
+}
+COMPOSE_LAYER_KEYS = {"clip", "mask", "weight", "mode"}
+CLIP_KEYS_BY_KIND = {
+    "poses": POSES_CLIP_KEYS,
+    "cycle": CYCLE_CLIP_KEYS,
+    "swing": SWING_CLIP_KEYS,
+    "additive": ADDITIVE_CLIP_KEYS,
+    "retarget": RETARGET_CLIP_KEYS,
+    "compose": COMPOSE_CLIP_KEYS,
+}
+
+
+def eval_time_warp(u: float, curve: list[list[float]] | None) -> float:
+    """Evaluate a piecewise-linear monotonic time-warp curve `[[u, v], ...]` in [0..1]."""
+    u = max(0.0, min(1.0, float(u)))
+    if not curve or len(curve) < 2:
+        return u
+    pts = sorted([(float(p[0]), float(p[1])) for p in curve], key=lambda x: x[0])
+    if u <= pts[0][0]:
+        return max(0.0, min(1.0, pts[0][1]))
+    for i in range(1, len(pts)):
+        x0, y0 = pts[i - 1]
+        x1, y1 = pts[i]
+        if u <= x1:
+            span = max(x1 - x0, 1e-6)
+            t = (u - x0) / span
+            return max(0.0, min(1.0, y0 + (y1 - y0) * t))
+    return max(0.0, min(1.0, pts[-1][1]))
+
+
+def _check_keys(obj: dict, allowed: set[str], ctx: str) -> None:
+    bad = sorted(k for k in obj if k not in allowed)
+    if bad:
+        raise ValueError(f"{ctx}: unknown key(s) {bad}; allowed: {sorted(allowed)}")
+
+
+def _validate_poses(raw: object) -> dict[str, dict]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("'poses' must be an object mapping pose names to keyframe dicts")
+    out: dict[str, dict] = {}
+    for pname, pval in raw.items():
+        if not isinstance(pval, dict):
+            raise ValueError(f"pose {pname!r}: must be a JSON object")
+        _check_keys(pval, POSE_PRESET_KEYS, f"pose {pname!r}")
+        if "ease" in pval and pval["ease"] not in VALID_EASES:
+            raise ValueError(f"pose {pname!r}: invalid ease {pval['ease']!r}; expected {sorted(VALID_EASES)}")
+        out[str(pname)] = copy.deepcopy(pval)
+    return out
+
+
+def _validate_events(raw: object, frames: int, fps: int, clip_name: str) -> list[dict]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f"clip {clip_name!r}: 'events' must be a list")
+    out: list[dict] = []
+    for idx, ev in enumerate(raw):
+        if not isinstance(ev, dict):
+            raise ValueError(f"clip {clip_name!r} event[{idx}]: must be a JSON object")
+        _check_keys(ev, EVENT_KEYS, f"clip {clip_name!r} event[{idx}]")
+        ename = str(ev.get("name", "")).strip()
+        if not ename:
+            raise ValueError(f"clip {clip_name!r} event[{idx}]: missing non-empty 'name'")
+        if "frame" not in ev:
+            raise ValueError(f"clip {clip_name!r} event[{idx}]: missing 'frame'")
+        f = int(ev["frame"])
+        if f < 0 or f > frames:
+            raise ValueError(f"clip {clip_name!r} event {ename!r}: frame {f} outside [0, {frames}]")
+        item: dict = {
+            "frame": f,
+            "name": ename,
+            "time_s": round(f / max(fps, 1), 4),
+            "fraction": round(f / max(frames, 1), 4),
+        }
+        if "data" in ev:
+            item["data"] = copy.deepcopy(ev["data"])
+        out.append(item)
+    out.sort(key=lambda e: (e["frame"], e["name"]))
+    return out
 
 DEFAULT_BONE_MAP: dict[str, str] = {
     "root": "root",
@@ -472,8 +640,16 @@ def expand_swing(clip: dict) -> list[dict]:
     return keys
 
 
-def expand_clip(clip: dict) -> dict:
+def expand_clip(
+    clip: dict,
+    poses: dict[str, dict] | None = None,
+    fps: int = 30,
+    base_dir: Path | None = None,
+    prior_clips: set[str] | None = None,
+) -> dict:
     """Validate and normalize a single clip definition."""
+    from ..rig.humanoid import BONE_MASKS
+
     if not isinstance(clip, dict):
         raise ValueError("each clip must be a JSON object")
     name = str(clip.get("name", "")).strip()
@@ -482,9 +658,16 @@ def expand_clip(clip: dict) -> dict:
     kind = str(clip.get("kind", "poses"))
     if kind not in VALID_KINDS:
         raise ValueError(f"clip {name!r}: invalid kind {kind!r}; expected one of {sorted(VALID_KINDS)}")
+    _check_keys(clip, CLIP_KEYS_BY_KIND[kind], f"clip {name!r} ({kind})")
     frames = int(clip.get("frames", 0))
     if frames <= 0:
         raise ValueError(f"clip {name!r}: 'frames' must be positive (got {frames})")
+
+    root_motion = str(clip.get("root_motion", "in_place"))
+    if root_motion not in VALID_ROOT_MOTION:
+        raise ValueError(
+            f"clip {name!r}: invalid root_motion {root_motion!r}; expected {sorted(VALID_ROOT_MOTION)}"
+        )
 
     out = copy.deepcopy(clip)
     out["name"] = name
@@ -492,26 +675,117 @@ def expand_clip(clip: dict) -> dict:
     out["frames"] = frames
     out["loop"] = bool(clip.get("loop", kind in ("cycle", "additive")))
     out["level_feet"] = bool(clip.get("level_feet", True))
+    out["root_motion"] = root_motion
+    out["keep_all_locations"] = bool(clip.get("keep_all_locations", False))
+    out["events"] = _validate_events(clip.get("events"), frames, fps, name)
 
     if kind == "cycle":
         out["keys"] = expand_cycle(out)
     elif kind == "swing":
         out["keys"] = expand_swing(out)
+    elif kind == "retarget":
+        src_raw = clip.get("source")
+        if not src_raw:
+            raise ValueError(f"clip {name!r} (retarget): missing required 'source' path")
+        src_p = Path(str(src_raw))
+        if not src_p.is_absolute() and base_dir is not None:
+            src_p = (base_dir / src_p).resolve()
+        out["source"] = str(src_p)
+        preset = str(clip.get("preset", "universal"))
+        if preset not in RETARGET_PRESETS:
+            raise ValueError(
+                f"clip {name!r}: unknown retarget preset {preset!r}; allowed: {sorted(RETARGET_PRESETS)}"
+            )
+        src_map = dict(RETARGET_PRESETS[preset])
+        if clip.get("source_bone_map"):
+            src_map.update({str(k): str(v) for k, v in clip["source_bone_map"].items()})
+        out["preset"] = preset
+        out["resolved_source_map"] = src_map
+        out["loop_blend_frames"] = max(0, int(clip.get("loop_blend_frames", 0)))
+        out["foot_lock"] = bool(clip.get("foot_lock", False))
+        if clip.get("speed_curve") is not None:
+            sc = clip["speed_curve"]
+            if not isinstance(sc, list) or len(sc) < 2:
+                raise ValueError(f"clip {name!r}: 'speed_curve' must be a list of >= 2 [u, v] pairs")
+            out["speed_curve"] = [[float(p[0]), float(p[1])] for p in sc]
+    elif kind == "compose":
+        known = prior_clips or set()
+        base_name = str(clip.get("base", "")).strip()
+        if not base_name or base_name not in known:
+            raise ValueError(
+                f"clip {name!r} (compose): 'base' ({base_name!r}) must name an earlier clip in 'clips'; available: {sorted(known)}"
+            )
+        raw_layers = clip.get("layers")
+        if not isinstance(raw_layers, list) or not raw_layers:
+            raise ValueError(f"clip {name!r} (compose): requires a non-empty 'layers' list")
+        resolved_layers: list[dict] = []
+        for idx, lyr in enumerate(raw_layers):
+            if not isinstance(lyr, dict):
+                raise ValueError(f"clip {name!r} layer[{idx}]: must be a JSON object")
+            _check_keys(lyr, COMPOSE_LAYER_KEYS, f"clip {name!r} layer[{idx}]")
+            lclip = str(lyr.get("clip", "")).strip()
+            if not lclip or lclip not in known:
+                raise ValueError(
+                    f"clip {name!r} layer[{idx}]: 'clip' ({lclip!r}) must name an earlier clip in 'clips'; available: {sorted(known)}"
+                )
+            mask = lyr.get("mask", "upper_body")
+            if isinstance(mask, str):
+                if mask not in BONE_MASKS:
+                    raise ValueError(
+                        f"clip {name!r} layer[{idx}]: unknown bone mask {mask!r}; allowed: {sorted(BONE_MASKS)}"
+                    )
+                bones = list(BONE_MASKS[mask])
+            elif isinstance(mask, list) and mask:
+                bones = [str(b) for b in mask]
+            else:
+                raise ValueError(f"clip {name!r} layer[{idx}]: 'mask' must be a preset name or non-empty bone list")
+            mode = str(lyr.get("mode", "override"))
+            if mode not in VALID_LAYER_MODES:
+                raise ValueError(
+                    f"clip {name!r} layer[{idx}]: invalid mode {mode!r}; expected {sorted(VALID_LAYER_MODES)}"
+                )
+            weight = float(lyr.get("weight", 1.0))
+            if not (0.0 <= weight <= 1.0):
+                raise ValueError(f"clip {name!r} layer[{idx}]: weight must be in [0, 1] (got {weight})")
+            resolved_layers.append({"clip": lclip, "bones": bones, "weight": weight, "mode": mode})
+        out["base"] = base_name
+        out["layers"] = resolved_layers
+        out["loop_blend_frames"] = max(0, int(clip.get("loop_blend_frames", 0)))
     elif kind == "poses":
         keys = out.get("keys")
         if not isinstance(keys, list) or len(keys) < 2:
             raise ValueError(f"clip {name!r}: 'poses' clip requires at least 2 keyframes")
+        pose_lib = poses or {}
+        resolved_keys: list[dict] = []
         prev_f = -1
         for k in keys:
+            if not isinstance(k, dict):
+                raise ValueError(f"clip {name!r}: each keyframe must be a JSON object")
+            _check_keys(k, KEYFRAME_KEYS, f"clip {name!r} keyframe")
+            if "f" not in k:
+                raise ValueError(f"clip {name!r}: keyframe is missing 'f'")
             f = int(k["f"])
             if f < 0 or f > frames:
                 raise ValueError(f"clip {name!r}: keyframe f={f} outside [0, {frames}]")
             if f <= prev_f:
                 raise ValueError(f"clip {name!r}: keyframes must be strictly increasing (f={f} after {prev_f})")
-            ease = k.get("ease", "smooth")
+            merged: dict = {}
+            if "pose" in k:
+                pname = str(k["pose"])
+                if pname not in pose_lib:
+                    raise ValueError(
+                        f"clip {name!r} f={f}: unknown pose {pname!r}; defined poses: {sorted(pose_lib)}"
+                    )
+                merged.update(copy.deepcopy(pose_lib[pname]))
+            for kk, kv in k.items():
+                if kk != "pose":
+                    merged[kk] = copy.deepcopy(kv)
+            ease = merged.get("ease", "smooth")
             if ease not in VALID_EASES:
                 raise ValueError(f"clip {name!r} f={f}: invalid ease {ease!r}; expected {sorted(VALID_EASES)}")
             prev_f = f
+            resolved_keys.append(merged)
+        out["keys"] = resolved_keys
     return out
 
 
@@ -519,6 +793,7 @@ def validate_anim_spec(spec: dict, base_dir: Path | None = None, rig_override: s
     """Validate and resolve a full animation bundle JSON spec."""
     if not isinstance(spec, dict):
         raise ValueError("animation spec must be a JSON object")
+    _check_keys(spec, TOP_LEVEL_KEYS, "animation spec")
     out = copy.deepcopy(spec)
     out["name"] = str(spec.get("name", "animations"))
     out["fps"] = int(spec.get("fps", 30))
@@ -539,6 +814,9 @@ def validate_anim_spec(spec: dict, base_dir: Path | None = None, rig_override: s
     bone_map = dict(DEFAULT_BONE_MAP)
     bone_map.update(spec.get("bone_map") or {})
     out["bone_map"] = bone_map
+
+    poses = _validate_poses(spec.get("poses"))
+    out["poses"] = poses
 
     props = []
     for p in spec.get("props") or []:
@@ -561,10 +839,10 @@ def validate_anim_spec(spec: dict, base_dir: Path | None = None, rig_override: s
     clips = spec.get("clips")
     if not isinstance(clips, list) or not clips:
         raise ValueError("animation spec must define a non-empty 'clips' list")
-    seen = set()
+    seen: set[str] = set()
     expanded = []
     for c in clips:
-        ec = expand_clip(c)
+        ec = expand_clip(c, poses=poses, fps=out["fps"], base_dir=base_dir, prior_clips=seen)
         if ec["name"] in seen:
             raise ValueError(f"duplicate clip name {ec['name']!r}")
         seen.add(ec["name"])
