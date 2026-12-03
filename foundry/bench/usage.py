@@ -159,21 +159,26 @@ def parse_agy_stream_json(path: Path, forbid: list[str] | None = None) -> dict:
     return rep
 
 
+def _is_agy(path: Path) -> bool:
+    """An Antigravity transcript: its first line is an object keyed by `event`, with no `type`.
+    A `type` transcript may carry an `event` field too, so looking for the word is not enough."""
+    with Path(path).open(encoding="utf-8", errors="replace") as f:
+        first = f.readline()
+    try:
+        d = json.loads(first)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(d, dict) and "event" in d and "type" not in d
+
+
 def parse(kind: str, path: Path, forbid: list[str] | None = None) -> dict:
     if not Path(path).is_file():
         return empty()
-    if kind == "agy-stream-json":
+    if kind == "agy-stream-json" or (kind in ("stream-json", "json-stats") and _is_agy(path)):
         return parse_agy_stream_json(path, forbid)
     if kind == "stream-json":
-        # Auto-detect agy stream-json when `{"event": ...}` lines are present
-        head = Path(path).read_text(encoding="utf-8", errors="replace")[:256]
-        if '"event"' in head:
-            return parse_agy_stream_json(path, forbid)
         return parse_stream_json(path, forbid)
     if kind == "json-stats":
-        head = Path(path).read_text(encoding="utf-8", errors="replace")[:256]
-        if '"event"' in head:
-            return parse_agy_stream_json(path, forbid)
         return parse_json_stats(path)
     return empty()
 

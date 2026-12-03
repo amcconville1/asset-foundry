@@ -128,6 +128,17 @@ def test_usage_without_result_line_sums_messages(tmp_path):
     assert not u["finished"] and u["tokens"]["output"] == 9 and u["tokens"]["total"] == 12
 
 
+def test_stream_json_with_an_event_field_on_a_system_line_is_not_taken_for_agy(tmp_path):
+    """A transcript whose early system lines carry an `event` field is still a `type` transcript."""
+    log = tmp_path / "t.jsonl"
+    transcript(log, cost=2.5, out_tokens=400)
+    head = (json.dumps({"type": "system", "subtype": "session_state_changed", "state": "running"}) + "\n"
+            + json.dumps({"type": "system", "subtype": "ui_invalidate", "event": "ui.render"}) + "\n")
+    log.write_text(head + log.read_text(encoding="utf-8"), encoding="utf-8")
+    u = usage.parse("stream-json", log)
+    assert u["finished"] and u["cost_usd"] == 2.5 and u["turns"] == 9 and u["tokens"]["output"] == 400
+
+
 def test_friction_section_is_pulled_from_notes(tmp_path):
     notes = tmp_path / "NOTES.md"
     notes.write_text("# Notes\n## Approach\nA.\n## Friction\n- cmd X failed\n### detail\nmore\n## Wishlist\nW.\n", encoding="utf-8")
