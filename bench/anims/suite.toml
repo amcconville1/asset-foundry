@@ -23,9 +23,9 @@ min_clips = 1
 no_scale_tracks = true
 
 [agents.gemini]
-cmd = 'gemini -p "{prompt}" --yolo -o json {arm_flags}'
-transcript = "json-stats"
-dir_flag = '--include-directories "{dir}"'
+cmd = 'agy -p "{prompt}" --model gemini-4-neon-medium --dangerously-skip-permissions --output-format stream-json {arm_flags}'
+transcript = "stream-json"
+dir_flag = '--add-dir "{dir}"'
 timeout_min = 45
 
 [agents.opus]
@@ -56,6 +56,6 @@ reference = "cases/overhead_slash/reference.png"
 note = "One-shot 24-frame (0.8s at 30 fps) two-handed overhead-to-low diagonal slash with clear windup, peak snap, and follow-through back to guard. Export clip named Overhead_Slash."
 
 [judge]
-cmd = ['python "{foundry}/bench/judges/agent_judge.py" --agent "gemini -p --yolo"']
+cmd = ['python "{foundry}/bench/judges/agent_judge.py" --agent "agy -p --model gemini-4-neon-medium --dangerously-skip-permissions"']
 criteria = ["pose_silhouette", "timing_and_arc", "weight_and_balance", "loop_or_settle", "rig_cleanliness", "overall"]
 passes = 1
