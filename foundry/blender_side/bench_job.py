@@ -178,9 +178,14 @@ shot("back", 180)
 # from both neutral 3/4 and side cameras so animation benchmarks judge actual motion.
 if arms and bpy.data.actions:
     anim_arm = max(arms, key=lambda a: len(a.data.bones))
+    for pb in anim_arm.pose.bones:
+        pb.rotation_mode = "QUATERNION"
+        pb.matrix_basis = Matrix.Identity(4)
     act = (anim_arm.animation_data.action if anim_arm.animation_data and anim_arm.animation_data.action else None) or bpy.data.actions[0]
     anim_arm.animation_data_create()
     anim_arm.animation_data.action = act
+    if hasattr(act, "slots") and act.slots and getattr(anim_arm.animation_data, "action_slot", None) is None:
+        anim_arm.animation_data.action_slot = act.slots[0]
     f_start, f_end = act.frame_range
     if f_end <= f_start:
         f_end = f_start + 1.0
