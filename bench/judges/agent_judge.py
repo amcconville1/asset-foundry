@@ -23,6 +23,11 @@ MEANING = {
     "materials": "colours, metal against cloth, and glowing areas match the reference",
     "mesh_quality": "the clay view is clean: no holes, spikes, floating or intersecting pieces",
     "pose_holds": "in the pose view the model bends without tearing, collapsing or leaving parts behind",
+    "pose_silhouette": "key poses across the 6 frames match the reference poses and silhouette",
+    "timing_and_arc": "progression, pacing, and limb/weapon sweep across frames 0..5 match the reference",
+    "weight_and_balance": "hips, torso lean, and grounded feet read with natural weight and balance",
+    "loop_or_settle": "looping clips close smoothly from frame 5 back to frame 0; one-shots settle cleanly",
+    "rig_cleanliness": "mesh deforms cleanly without torn joints, collapsing limbs, or severe clipping",
     "overall": "how close this is to what a reviewer would accept as this design in 3D",
 }
 
@@ -30,15 +35,27 @@ MEANING = {
 def prompt(payload: dict) -> str:
     letters = ", ".join(f"`{name}` ({letter})" for letter, name in payload["candidates"].items())
     criteria = "\n".join(f"- {c}: {MEANING.get(c, c)}" for c in payload["criteria"])
+    views = payload.get("views", [])
+    if views and str(views[0]).startswith("anim_"):
+        intro = (
+            "You are judging 3D humanoid animation clips that were each built to match one reference motion strip.\n"
+            f"Open the reference `{payload['reference']}` and every candidate strip: {letters}. They are in the "
+            "current folder. Each candidate image shows 6 evenly spaced frames across the delivered animation "
+            "(top row: 3/4 view, bottom row: side view) rendered from the same fixed cameras and lights.\n\n"
+        )
+    else:
+        intro = (
+            "You are judging 3D models that were each built to match one reference image.\n"
+            f"Open the reference `{payload['reference']}` and every candidate strip: {letters}. They are in the "
+            "current folder. Each strip shows one candidate from the same fixed cameras and lights, in this "
+            f"order: {', '.join(views)} (clay is the form with no colour; posed is a bend test).\n\n"
+        )
     return (
-        "You are judging 3D models that were each built to match one reference image.\n"
-        f"Open the reference `{payload['reference']}` and every candidate strip: {letters}. They are in the "
-        "current folder. Each strip shows one candidate from the same fixed cameras and lights, in this "
-        f"order: {', '.join(payload.get('views', []))} (clay is the form with no colour; posed is a bend test).\n\n"
+        intro +
         "Score every candidate from 0 to 10 on each criterion:\n" + criteria + "\n\n"
         "Anchors: 0 = unrelated or broken; 3 = the right kind of thing, few specifics; 5 = recognisably this "
         "design with clear misses; 8 = a close match with small notes; 10 = this design, nothing to add. "
-        "Judge the model, not the render. Use the whole scale and score candidates against the reference, "
+        "Judge the asset/motion, not the background. Use the whole scale and score candidates against the reference, "
         "not against each other. You do not know who made which; do not guess.\n\n"
         "Reply with only this JSON and nothing else:\n"
         '{"scores": {"A": {"<criterion>": 0}}, "notes": {"A": "one sentence: the biggest miss"}, '

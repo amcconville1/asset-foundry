@@ -21,21 +21,34 @@ def blind(run_ids: list[str], seed: int) -> dict[str, str]:
 
 def strip(label: str, views: list[Path], out: Path, cell_h: int = 560) -> Path:
     """One candidate's neutral views side by side under its letter: what a judge looks at."""
+    return strip_rows(label, [views], out, cell_h=cell_h)
+
+
+def strip_rows(label: str, rows: list[list[Path]], out: Path, cell_h: int = 280) -> Path:
+    """One candidate's neutral views laid out in one or more horizontal rows under its letter."""
     from PIL import Image, ImageDraw  # optional dependency, like the sheet
 
-    cells = []
-    for path in views:
-        im = Image.open(path).convert("RGBA")
-        bg = Image.new("RGBA", im.size, (214, 216, 220, 255))
-        bg.alpha_composite(im)
-        cells.append(bg.convert("RGB").resize((max(1, round(im.width * cell_h / im.height)), cell_h)))
+    rendered_rows = []
+    for row in rows:
+        cells = []
+        for path in row:
+            im = Image.open(path).convert("RGBA")
+            bg = Image.new("RGBA", im.size, (214, 216, 220, 255))
+            bg.alpha_composite(im)
+            cells.append(bg.convert("RGB").resize((max(1, round(im.width * cell_h / im.height)), cell_h)))
+        rendered_rows.append(cells)
     pad, tag = 10, 30
-    sheet = Image.new("RGB", (sum(c.width + pad for c in cells) + pad, cell_h + tag + pad), (245, 245, 247))
+    max_w = max(sum(c.width + pad for c in r) + pad for r in rendered_rows)
+    total_h = tag + len(rendered_rows) * (cell_h + pad)
+    sheet = Image.new("RGB", (max_w, total_h), (245, 245, 247))
     ImageDraw.Draw(sheet).text((pad, 8), label, fill=(20, 20, 24))
-    x = pad
-    for cell in cells:
-        sheet.paste(cell, (x, tag))
-        x += cell.width + pad
+    y = tag
+    for cells in rendered_rows:
+        x = pad
+        for cell in cells:
+            sheet.paste(cell, (x, y))
+            x += cell.width + pad
+        y += cell_h + pad
     out.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out)
     return out

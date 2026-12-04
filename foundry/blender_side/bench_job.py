@@ -174,6 +174,28 @@ shot("threeq", 35, 8)
 shot("side", 90)
 shot("back", 180)
 
+# Motion strip: if the glTF carries an animation action, sample 6 evenly spaced frames
+# from both neutral 3/4 and side cameras so animation benchmarks judge actual motion.
+if arms and bpy.data.actions:
+    anim_arm = max(arms, key=lambda a: len(a.data.bones))
+    act = (anim_arm.animation_data.action if anim_arm.animation_data and anim_arm.animation_data.action else None) or bpy.data.actions[0]
+    anim_arm.animation_data_create()
+    anim_arm.animation_data.action = act
+    f_start, f_end = act.frame_range
+    if f_end <= f_start:
+        f_end = f_start + 1.0
+    sampled = [f_start + (f_end - f_start) * i / 5.0 for i in range(6)]
+    stats["anim_frames"] = [round(fr, 1) for fr in sampled]
+    for i, fr in enumerate(sampled):
+        scene.frame_set(int(fr), subframe=fr - int(fr))
+        bpy.context.view_layer.update()
+        shot(f"anim_f{i:02d}", 35, 8)
+        shot(f"anim_side_f{i:02d}", 90, 6)
+    anim_arm.animation_data.action = None
+    for pb in anim_arm.pose.bones:
+        pb.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+
 # Bend test: the same pose for any rig. Bones are found by name, sides by where the bone
 # sits, and turns are made about world axes so a rig's own bone axes don't change the pose:
 # both arms sweep forward, forearms bend in, the legs take a stride, the chest twists.

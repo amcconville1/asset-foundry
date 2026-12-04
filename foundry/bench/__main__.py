@@ -19,6 +19,8 @@ from . import judge, measure, report, runner, suite as suites, usage
 FOUNDRY_ROOT = Path(__file__).resolve().parents[2]
 RIGGED_VIEWS = ["front", "threeq", "back", "clay_threeq", "posed"]   # cases whose limits ask for skinning
 STATIC_VIEWS = ["front", "threeq", "side", "back", "clay_threeq"]
+ANIM_VIEWS_3Q = [f"anim_f{i:02d}" for i in range(6)]
+ANIM_VIEWS_SIDE = [f"anim_side_f{i:02d}" for i in range(6)]
 
 
 def _read(path: Path):
@@ -86,14 +88,23 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
     cmds = s["judge"]["cmds"]
     if not ids or not cmds:
         return {}
-    views = RIGGED_VIEWS if s["cases"][case]["limits"].get("skinned") else STATIC_VIEWS
+    is_anim = bool(s["cases"][case]["limits"].get("min_clips"))
+    fallback_views = RIGGED_VIEWS if s["cases"][case]["limits"].get("skinned") else STATIC_VIEWS
+    views = (ANIM_VIEWS_3Q + ANIM_VIEWS_SIDE) if is_anim else fallback_views
     criteria = s["cases"][case]["criteria"] or s["judge"]["criteria"]
     passes = []
     for k in range(1, s["judge"]["passes"] + 1):
         labels = judge.blind(ids, seed=k)
         pdir = out / "judge" / case / f"pass{k}"
-        strips = {letter: judge.strip(letter, [out / "scores" / rid / f"{v}.png" for v in views],
-                                      pdir / f"{letter}.png") for letter, rid in labels.items()}
+        strips = {}
+        for letter, rid in labels.items():
+            sdir = out / "scores" / rid
+            if is_anim and (sdir / "anim_f00.png").is_file():
+                row_3q = [sdir / f"{v}.png" for v in ANIM_VIEWS_3Q if (sdir / f"{v}.png").is_file()]
+                row_sd = [sdir / f"{v}.png" for v in ANIM_VIEWS_SIDE if (sdir / f"{v}.png").is_file()]
+                strips[letter] = judge.strip_rows(letter, [r for r in (row_3q, row_sd) if r], pdir / f"{letter}.png", cell_h=240)
+            else:
+                strips[letter] = judge.strip(letter, [sdir / f"{v}.png" for v in fallback_views], pdir / f"{letter}.png")
         source = s["cases"][case]["reference"]
         reference = pdir / f"reference{source.suffix}"  # beside the strips: the judge works in this folder
         shutil.copyfile(source, reference)

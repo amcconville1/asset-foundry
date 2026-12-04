@@ -25,6 +25,7 @@ def run_one(cmd: str, run_dir: Path, log_dir: Path, run_id: str, timeout_s: floa
     log_dir.mkdir(parents=True, exist_ok=True)
     started = time.time()
     timed_out = False
+    print(f"  start {run_id} (timeout {timeout_s / 60:.0f}m, log: {log_dir / (run_id + '.jsonl')})", flush=True)
     with open(log_dir / f"{run_id}.jsonl", "wb") as out, open(log_dir / f"{run_id}.stderr", "wb") as err:
         proc = subprocess.Popen(cmd, shell=True, cwd=run_dir, stdout=out, stderr=err, stdin=subprocess.DEVNULL)
         try:
@@ -36,6 +37,7 @@ def run_one(cmd: str, run_dir: Path, log_dir: Path, run_id: str, timeout_s: floa
     timing = {"id": run_id, "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(started)),
               "seconds": round(time.time() - started, 1), "exit": code, "timed_out": timed_out}
     (log_dir / f"{run_id}.timing.json").write_text(json.dumps(timing, indent=1), encoding="utf-8")
+    print(f"  done  {run_id}: {timing['seconds'] / 60:.1f} min, exit {code}{' (timed out)' if timed_out else ''}", flush=True)
     return timing
 
 
