@@ -594,18 +594,27 @@ def expand_swing(clip: dict) -> list[dict]:
         step_l = [-0.09, 0.14 + (lunge if lunge_foot == "L" else 0.0), 0.0]
         step_r = [0.10, -0.12 + (lunge if lunge_foot == "R" else 0.0), 0.0]
 
-        # Open elbow pole out & up in the swing plane so the cut drives from the shoulder, never pinned to ribs!
+        # Open elbow pole out & up in the swing plane unless overridden by clip-level `elbow_pole`
+        user_poles = clip.get("elbow_pole") or {}
         active_w = math.sin(min(1.0, max(0.0, stage_arm - 0.15) / 1.95) * math.pi)
-        elbow_r = [
-            round(0.68 + hand_r[0] * 0.42, 4),
-            round(-0.42 + hand_r[1] * 0.20, 4),
-            round(1.18 + elbow_lift * active_w + max(0.0, hand_r[2] - 1.25) * 0.65, 4),
-        ]
-        elbow_l = [
-            round(-0.62 + (-0.15 * active_w if two_hand is not None else 0.0), 4),
-            round(-0.45 + (0.20 * active_w if two_hand is not None else 0.0), 4),
-            round(1.18 + (elbow_lift * 0.85 * active_w if two_hand is not None else 0.0), 4),
-        ]
+        elbow_r = (
+            [round(float(c), 4) for c in user_poles["R"]]
+            if "R" in user_poles
+            else [
+                round(0.68 + hand_r[0] * 0.42, 4),
+                round(-0.42 + hand_r[1] * 0.20, 4),
+                round(1.18 + elbow_lift * active_w + max(0.0, hand_r[2] - 1.25) * 0.65, 4),
+            ]
+        )
+        elbow_l = (
+            [round(float(c), 4) for c in user_poles["L"]]
+            if "L" in user_poles
+            else [
+                round(-0.62 + (-0.15 * active_w if two_hand is not None else 0.0), 4),
+                round(-0.45 + (0.20 * active_w if two_hand is not None else 0.0), 4),
+                round(1.18 + (elbow_lift * 0.85 * active_w if two_hand is not None else 0.0), 4),
+            ]
+        )
 
         key: dict = {
             "f": f,

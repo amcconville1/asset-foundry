@@ -54,6 +54,9 @@ def test_qa_detects_loop_seam_foot_slide_penetration_and_rotation_pop():
     assert res["floor_penetration_m"] == pytest.approx(0.03, abs=1e-4)
     assert res["max_rot_step_deg"] == pytest.approx(95.0, abs=0.2)
     assert 1 in res["pop_frames"]
+    assert res["pop_details"][0]["bone"] == "upper_arm_r"
+    assert res["pop_details"][0]["frame"] == 1
+    assert any("upper_arm_r" in w for w in res["qa_warnings"])
     assert len(res["qa_warnings"]) >= 4
 
 

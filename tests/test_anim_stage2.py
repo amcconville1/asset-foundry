@@ -180,3 +180,31 @@ def test_end_to_end_stage1_stage2_and_anim_check_in_blender(tmp_path):
     assert cli.main(["anim", str(anim2_spec), "--out", str(anim2_dir), "--no-render"]) == 0
     assert (anim2_dir / "animations.glb").is_file()
     assert cli.main(["anim-check", str(rig_glb), str(anim2_dir / "animations.glb")]) == 0
+
+    # 5. Regression test for PC-22: symmetric left/right arm targets at 0.54m from shoulder
+    # must produce 0 reach warnings (lower_arm_l tail no longer chopped by socket_forearm_l)
+    sym_dir = tmp_path / "anim_sym"
+    sym_spec = tmp_path / "anim_sym.json"
+    sym_spec.write_text(
+        json.dumps({
+            "name": "sym_reach",
+            "rig": str(rig_glb),
+            "fps": 30,
+            "clips": [
+                {
+                    "name": "Sym_Guard",
+                    "kind": "poses",
+                    "frames": 8,
+                    "loop": True,
+                    "keys": [
+                        {"f": 0, "hand_r": [0.22, 0.52, 1.48], "hand_l": [-0.22, 0.52, 1.48]},
+                        {"f": 8, "hand_r": [0.22, 0.52, 1.48], "hand_l": [-0.22, 0.52, 1.48]},
+                    ],
+                }
+            ],
+        }),
+        encoding="utf-8",
+    )
+    assert cli.main(["anim", str(sym_spec), "--out", str(sym_dir), "--no-render"]) == 0
+    sym_rep = json.loads((sym_dir / "anim_report.json").read_text(encoding="utf-8"))
+    assert sym_rep["clips"][0]["reach_warnings"] == []

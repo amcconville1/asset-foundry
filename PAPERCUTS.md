@@ -177,3 +177,27 @@ project names, paths, lore, or emails).
 - **Symptom:** Agents had to read `foundry/anim/spec.py` directly to discover `windup_frac`/`contact_frac`/`twist_windup` and bent wrists downward until discovering `aim_r` tracks bone `+Z`.
 - **Workaround used:** Read `foundry/anim/spec.py` and `foundry/blender_side/anim_job.py`.
 - **Resolution:** Expanded `foundry/guide.py` §6 with full `cycle`/`swing` keys and an explicit `+Z` aim-axis note.
+
+### PC-22 — `lower_arm_l` tail chopped in half on glTF import (`socket_forearm_l` sibling child)
+- **Status:** done | **Hits:** 4 | **Area:** anim | **Added:** 2026-12-03 | **Closed:** 2026-12-03
+- **Symptom:** Because `lower_arm_l` has two children (`hand_l` and `socket_forearm_l`), Blender's glTF importer (`bone_heuristic="BLENDER"`) places `lower_arm_l.tail` at the average of both children (0.153 m instead of 0.281 m), causing left-arm IK to overshoot by ~13 cm and emit false `reach 0.46m` warnings on every two-handed clip.
+- **Workaround used:** Solved a custom 2-bone IK pre-compensation script outside the foundry.
+- **Resolution:** In `foundry/blender_side/anim_job.py::import_rig()`, snap `lower_arm_l/r.tail` to `hand_l/r.head` and `shin_l/r.tail` to `foot_l/r.head` in Edit mode right after glTF import.
+
+### PC-23 — `expand_swing` overrides clip-level `elbow_pole`
+- **Status:** done | **Hits:** 1 | **Area:** anim | **Added:** 2026-12-03 | **Closed:** 2026-12-03
+- **Symptom:** `expand_swing` unconditionally wrote per-key `elbow` poles, ignoring clip-level `elbow_pole` so overhead vertical swings could not tune poles to prevent IK flips.
+- **Workaround used:** Dumped expanded keys to a `poses` clip and replaced `elbow` per key.
+- **Resolution:** `expand_swing` in `foundry/anim/spec.py` now respects clip-level `elbow_pole["R"]` / `elbow_pole["L"]` when provided.
+
+### PC-24 — `pop_frames` QA warning omitted bone names and `sheet.py` hardcoded `"3/4"` on first view
+- **Status:** done | **Hits:** 2 | **Area:** anim | **Added:** 2026-12-03 | **Closed:** 2026-12-03
+- **Symptom:** `anim_report.json` flagged `rotation pop` frame numbers without naming the popping bone, and `--views front,side` labeled the first row `"3/4"`.
+- **Workaround used:** Wrote a custom GLB angle-step probe script.
+- **Resolution:** Added `pop_details` (`[{frame, bone, deg}]`) and bone-named warnings in `foundry/anim/qa.py`, and read `strip_frames[0]["view"]` in `foundry/anim/sheet.py`.
+
+### PC-25 — `foundry guide` omitted anim coordinate axes, `two_handed_grip` units, `ease` enum, and `peak@` meaning
+- **Status:** done | **Hits:** 3 | **Area:** docs | **Added:** 2026-12-03 | **Closed:** 2026-12-03
+- **Symptom:** Agents guessed `-Y` forward or passed `two_handed_grip: 1.0` (treating it as a weight instead of metres) and had to read source to find `ease` values and `peak@` meaning.
+- **Workaround used:** Read `foundry/anim/spec.py` and `foundry/blender_side/anim_job.py`.
+- **Resolution:** Documented all conventions and remaining `cycle` keys concisely in `foundry/guide.py` §6.

@@ -70,8 +70,9 @@ def compose_anim_sheet(out_dir: Path, report: dict, cell_px: int = 240) -> Path 
 
     for clip in rendered_clips:
         primary_frames = clip["strip_frames"]
+        primary_view = str(primary_frames[0].get("view", "3/4")) if primary_frames else "3/4"
         extra_views: dict[str, list[dict]] = clip.get("extra_views") or {}
-        view_rows: list[tuple[str, list[dict]]] = [("3/4", primary_frames)]
+        view_rows: list[tuple[str, list[dict]]] = [(primary_view, primary_frames)]
         for vname, vframes in extra_views.items():
             if vframes:
                 view_rows.append((vname, vframes))

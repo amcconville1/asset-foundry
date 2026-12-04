@@ -180,7 +180,7 @@ def main():
         fps = int(cfg.get("fps", 30))
         bpy.context.scene.render.fps = fps
 
-        rig, base_meshes = import_rig(cfg["rig"])
+        rig, base_meshes = import_rig(cfg["rig"], cfg["bone_map"])
         bm = cfg["bone_map"]
         for pb in rig.pose.bones:
             pb.rotation_mode = "QUATERNION"
@@ -255,7 +255,7 @@ def main():
     json.dump(result, open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8"), indent=1)
 
 
-def import_rig(rig_path: str):
+def import_rig(rig_path: str, bm: dict | None = None):
     bpy.ops.import_scene.gltf(filepath=rig_path, bone_heuristic="BLENDER")
     armatures = [o for o in bpy.context.view_layer.objects if o.type == "ARMATURE"]
     if not armatures:
@@ -266,6 +266,26 @@ def import_rig(rig_path: str):
     for act in list(bpy.data.actions):
         bpy.data.actions.remove(act)
     rig.animation_data_clear()
+
+    # Repair IK-chain bone tails when glTF import averages multiple children (e.g. lower_arm_l
+    # has both hand_l and socket_forearm_l, which would otherwise chop forearm length in half).
+    if bm:
+        bpy.context.view_layer.objects.active = rig
+        rig.select_set(True)
+        bpy.ops.object.mode_set(mode="EDIT")
+        ebones = rig.data.edit_bones
+        for lower_k, child_k in (
+            ("lower_arm_l", "hand_l"),
+            ("lower_arm_r", "hand_r"),
+            ("shin_l", "foot_l"),
+            ("shin_r", "foot_r"),
+        ):
+            lb = ebones.get(bm.get(lower_k, lower_k))
+            cb = ebones.get(bm.get(child_k, child_k))
+            if lb is not None and cb is not None and (cb.head - lb.head).length > 1e-4:
+                lb.tail = cb.head.copy()
+        bpy.ops.object.mode_set(mode="OBJECT")
+
     return rig, meshes
 
 

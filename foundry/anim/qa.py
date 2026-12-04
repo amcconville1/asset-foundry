@@ -90,18 +90,21 @@ def evaluate_clip_qa(samples: dict, loop: bool = False, *, in_place_cycle: bool 
     # Floor penetration: deepest point below z = 0
     floor_pen = round(max(0.0, -min(min_zs)), 4) if min_zs else 0.0
 
-    # Single-frame rotation pop detection
+    # Single-frame rotation pop detection (with per-bone attribution)
     max_step = 0.0
     pop_set: set[int] = set()
-    for qs in bone_quats.values():
+    pop_details: list[dict] = []
+    for bname, qs in bone_quats.items():
         for i in range(1, len(qs)):
             step = _quat_angle_deg(qs[i - 1], qs[i])
             if step > max_step:
                 max_step = step
             if step > POP_STEP_WARN_DEG:
                 pop_set.add(i)
+                pop_details.append({"frame": i, "bone": bname, "deg": round(step, 1)})
     max_step = round(max_step, 2)
     pop_frames = sorted(pop_set)
+    pop_details.sort(key=lambda d: (-d["deg"], d["frame"], d["bone"]))
 
     warnings: list[str] = []
     if loop_pos is not None and loop_pos > LOOP_POS_WARN_M:
@@ -121,8 +124,10 @@ def evaluate_clip_qa(samples: dict, loop: bool = False, *, in_place_cycle: bool 
             f"floor penetration {floor_pen:.3f}m (> {FLOOR_PEN_WARN_M}m): reduce drop or lift foot z"
         )
     if pop_frames:
+        top = pop_details[0]
         warnings.append(
-            f"rotation pop {max_step:.1f}deg at f{pop_frames[:5]}: add intermediate keyframe"
+            f"rotation pop {top['deg']:.1f}deg ({top['bone']} @ f{top['frame']}) at f{pop_frames[:5]}: "
+            "add intermediate keyframe or override elbow_pole"
         )
 
     return {
@@ -132,5 +137,6 @@ def evaluate_clip_qa(samples: dict, loop: bool = False, *, in_place_cycle: bool 
         "floor_penetration_m": floor_pen,
         "max_rot_step_deg": max_step,
         "pop_frames": pop_frames,
+        "pop_details": pop_details[:10],
         "qa_warnings": warnings,
     }

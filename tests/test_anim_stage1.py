@@ -161,3 +161,21 @@ def test_cli_anim_check_runs_without_blender_or_out(tmp_path, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "PASS" in out and "Idle" in out and "1 event" in out
+
+
+def test_expand_swing_respects_user_elbow_pole():
+    spec = {
+        "rig": "r.glb",
+        "clips": [
+            {
+                "name": "Overhead",
+                "kind": "swing",
+                "frames": 12,
+                "elbow_pole": {"R": [0.9, 0.0, 1.4], "L": [-0.9, 0.0, 1.4]},
+            }
+        ],
+    }
+    validated = anim.validate_anim_spec(spec)
+    for k in validated["clips"][0]["keys"]:
+        assert k["elbow"]["R"] == [0.9, 0.0, 1.4]
+        assert k["elbow"]["L"] == [-0.9, 0.0, 1.4]
