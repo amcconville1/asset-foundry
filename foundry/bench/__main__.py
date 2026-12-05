@@ -8,6 +8,7 @@ wrote under --out, so a step can be redone on its own.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import shutil
@@ -59,6 +60,7 @@ def score_run(s: dict, out: Path, run: dict, blender: str | None) -> dict:
     """Everything known about one run without a judge: cost, timing, the model's stats and limits."""
     log = out / "logs"
     row = dict(run)
+    row["agent_family"] = s["agents"][run["agent"]].get("family", "")
     row["usage"] = usage.parse(s["agents"][run["agent"]]["transcript"], log / f"{run['id']}.jsonl",
                                suites.forbidden_text(s, run["arm"], FOUNDRY_ROOT))
     timing = log / f"{run['id']}.timing.json"
@@ -111,8 +113,8 @@ def score_run(s: dict, out: Path, run: dict, blender: str | None) -> dict:
 def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dict]:
     """Blind passes over one case's delivered runs. Returns {run_id: judged}."""
     ids = [r["id"] for r in rows if r["case"] == case and r["delivered"] and r["stats"]]
-    cmds = s["judge"]["cmds"]
-    if not ids or not cmds:
+    cmds, named = s["judge"]["cmds"], s["judge"].get("judges") or []
+    if not ids or not (cmds or named):
         return {}
     start = s.get("start_from")
     is_anim = bool(s["cases"][case]["limits"].get("min_clips")) and start is None
@@ -146,21 +148,44 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
         reference = pdir / f"reference{source.suffix}"  # beside the strips: the judge works in this folder
         shutil.copyfile(source, reference)
         judge.board([reference, *strips.values()], pdir / "board.png")
+        # names this board's shuffle without naming any run, so a verdict kept outside (a person's)
+        # can be told apart from one given on another board
+        labels_sha = hashlib.sha256(json.dumps(labels, sort_keys=True).encode("utf-8")).hexdigest()[:16]
         payload = {"case": case, "reference": reference.name, "criteria": criteria, "scale": "0-10",
-                   "views": views, "candidates": {k_: v.name for k_, v in strips.items()}}
+                   "views": views, "candidates": {k_: v.name for k_, v in strips.items()}, "labels_sha": labels_sha}
         if start is not None:
             payload["rows"] = ["before", "after"]  # top row round 1, bottom row round 2
         (pdir / "payload.json").write_text(json.dumps(payload, indent=1), encoding="utf-8")
-        result_path, labels_path = pdir / "result.json", pdir / "labels.json"
-        # a finished pass is kept so a failed one can be redone alone, but only while it judged
+        labels_path = pdir / "labels.json"
+        # a finished verdict is kept so a failed one can be redone alone, but only while it judged
         # these same candidates under these same letters (a later run changes the board)
-        same = result_path.is_file() and labels_path.is_file() and _read(labels_path) == labels
+        same_labels = labels_path.is_file() and _read(labels_path) == labels
+        if not same_labels:  # verdicts on another board must never pass for this one's
+            for old in pdir.glob("result*.json"):
+                old.unlink()
         labels_path.write_text(json.dumps(labels, indent=1), encoding="utf-8")
-        if not same:
-            cmd = cmds[(k - 1) % len(cmds)].replace("{suite}", str(s["root"])).replace("{foundry}", str(FOUNDRY_ROOT))
-            result_path.write_text(json.dumps(judge.ask(cmd, payload, pdir), indent=1), encoding="utf-8")
-        passes.append({"labels": labels, "result": _read(result_path)})
-    return judge.unblind(passes, criteria)
+        if not named:
+            result_path = pdir / "result.json"
+            if not result_path.is_file():
+                result_path.write_text(json.dumps(judge.ask(_fill(s, cmds[(k - 1) % len(cmds)]), payload, pdir),
+                                                  indent=1), encoding="utf-8")
+            passes.append({"labels": labels, "result": _read(result_path)})
+            continue
+        for j in named:  # every judge scores every pass; one that fails or waits on a person is left out
+            result_path = pdir / f"result_{j['name']}.json"
+            if not result_path.is_file():
+                try:
+                    result = judge.ask(_fill(s, j["cmd"]), payload, pdir)
+                except RuntimeError as err:
+                    print(f"  judge: {case} pass{k} {j['name']}: {err}")
+                    continue
+                result_path.write_text(json.dumps(result, indent=1), encoding="utf-8")
+            passes.append({"labels": labels, "result": _read(result_path), "judge": j["name"], "family": j["family"]})
+    return judge.unblind(passes, criteria) if passes else {}
+
+
+def _fill(s: dict, cmd: str) -> str:
+    return cmd.replace("{suite}", str(s["root"])).replace("{foundry}", str(FOUNDRY_ROOT))
 
 
 def step_score(s: dict, out: Path, args) -> int:
@@ -177,6 +202,8 @@ def step_score(s: dict, out: Path, args) -> int:
         for r in rows:
             if r["case"] == case:
                 r["judged"] = judged.get(r["id"])
+                if s["judge"].get("judges") and r["judged"]:
+                    r["judged"]["cross_family_quality"] = judge.cross_family_quality(r["judged"], r.get("agent_family", ""))
     (out / "results.json").write_text(json.dumps({"suite": s["name"], "rows": rows}, indent=1), encoding="utf-8")
     for r in rows:
         q = (r.get("judged") or {}).get("quality")

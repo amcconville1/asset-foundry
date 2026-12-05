@@ -35,10 +35,10 @@ import shutil
 import tomllib
 from pathlib import Path
 
-TOP_KEYS = {"suite", "limits", "agents", "arms", "cases", "judge"}
+TOP_KEYS = {"suite", "limits", "agents", "arms", "cases", "judge", "judges"}
 SUITE_KEYS = {"name", "task", "repeats", "deliverable", "notes", "ledger", "baseline", "prompt",
               "start_from"}
-AGENT_KEYS = {"cmd", "transcript", "timeout_min", "dir_flag"}
+AGENT_KEYS = {"cmd", "transcript", "timeout_min", "dir_flag", "family"}
 ARM_KEYS = {"brief", "files", "flags", "dirs", "forbid"}
 CASE_KEYS = {"reference", "limits", "task", "note", "criteria", "truth_dir",
              "change", "keep", "keep_region"}
@@ -46,6 +46,7 @@ CHECK_LIMITS = ("closed", "outward_normals", "grounded", "no_degenerate", "singl
 LIMIT_KEYS = {"max_tris", "min_height", "max_height", "skinned", "min_bones", "min_clips", "no_scale_tracks",
               *CHECK_LIMITS, "sockets"}
 JUDGE_KEYS = {"cmd", "criteria", "passes"}
+NAMED_JUDGE_KEYS = {"cmd", "family"}
 TRANSCRIPTS = {"stream-json", "json-stats", "none"}
 DEFAULT_CRITERIA = ["silhouette", "proportions", "parts_present", "materials", "mesh_quality", "overall"]
 DEFAULT_PROMPT = "Read TASK.md in this folder and carry out the task it describes."
@@ -90,6 +91,27 @@ def _keep_region(where: str, region) -> list[float]:
     return vals
 
 
+def _text(where: str, value) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{where} = {value!r}: expected text, e.g. \"claude\", \"gemini\" or \"human\"")
+    return value
+
+
+def _named_judges(tables: dict) -> list[dict]:
+    """[judges.<name>] tables as [{"name", "cmd", "family"}], in file order."""
+    out = []
+    for name, j in tables.items():
+        where = f"[judges.{name}]"
+        if not isinstance(j, dict):
+            raise ValueError(f"{where}: expected a table with cmd (and an optional family)")
+        _keys(where, j, NAMED_JUDGE_KEYS)
+        cmd = _need(where, j, "cmd")
+        if not isinstance(cmd, str) or not cmd.strip():
+            raise ValueError(f"{where} cmd = {cmd!r}: expected one command line (text)")
+        out.append({"name": name, "cmd": cmd, "family": _text(f"{where} family", j.get("family", ""))})
+    return out
+
+
 def load(path: str | Path) -> dict:
     """Read and check a suite file. Paths in it are relative to the file."""
     path = Path(path).resolve()
@@ -109,7 +131,9 @@ def load(path: str | Path) -> dict:
         agents[name] = {"cmd": _need(f"[agents.{name}]", a, "cmd"), "transcript": kind,
                         "timeout_min": float(a.get("timeout_min", 120)),
                         # how this agent's CLI is given an extra folder; {dir} is one of the arm's `dirs`
-                        "dir_flag": a.get("dir_flag", "")}
+                        "dir_flag": a.get("dir_flag", ""),
+                        # the model family (e.g. "claude"): judges of the same family are left out of x-family quality
+                        "family": _text(f"[agents.{name}] family", a.get("family", ""))}
     arms = {}
     for name, a in data.get("arms", {}).items():
         _keys(f"[arms.{name}]", a, ARM_KEYS)
@@ -141,6 +165,10 @@ def load(path: str | Path) -> dict:
             raise ValueError(f"{path}: needs at least one entry under [{kind}.<name>]")
     judge = data.get("judge", {})
     _keys("[judge]", judge, JUDGE_KEYS)
+    judges = _named_judges(data.get("judges", {}))
+    if judges and "cmd" in judge:
+        raise ValueError("[judge] cmd and [judges.<name>] tables are both set; use one: [judges.<name>] with "
+                         "cmd (and an optional family) names each judge, [judge] cmd is the older unnamed form")
     missing = [str(p) for p in [root / _need("[suite]", head, "task")]
                + [a["brief"] for a in arms.values()] + [f for a in arms.values() for f in a["files"]]
                + [c["reference"] for c in cases.values()]
@@ -162,8 +190,10 @@ def load(path: str | Path) -> dict:
         "ledger": (root / head["ledger"]) if head.get("ledger") else None,
         "prompt": head.get("prompt", DEFAULT_PROMPT), "start_from": start_from,
         "agents": agents, "arms": arms, "cases": cases,
-        # one judge command, or several taken in turn pass by pass (different judges, same boards)
+        # one judge command, or several taken in turn pass by pass (different judges, same boards);
+        # or named judges, every one of which scores every pass
         "judge": {"cmds": [judge["cmd"]] if isinstance(judge.get("cmd"), str) else list(judge.get("cmd") or []),
+                  "judges": judges,
                   "criteria": list(judge.get("criteria", DEFAULT_CRITERIA)), "passes": int(judge.get("passes", 2))},
     }
 

@@ -86,24 +86,105 @@ def ask(cmd: str, payload: dict, cwd: Path, timeout: float = 900.0) -> dict:
     return res
 
 
+def _means(scores: dict[str, list[float]]) -> tuple[dict[str, float], int, float | None]:
+    """(mean per criterion, passes counted, mean of those means) for one run's collected scores."""
+    means = {c: round(sum(v) / len(v), 2) for c, v in scores.items() if v}
+    return (means, max((len(v) for v in scores.values()), default=0),
+            round(sum(means.values()) / len(means), 2) if means else None)
+
+
 def unblind(passes: list[dict], criteria: list[str]) -> dict[str, dict]:
-    """passes: [{"labels": {letter: run_id}, "result": judge JSON}]. Returns per run the mean
-    of each criterion, the mean of those (`quality`, 0-10), and the notes it drew."""
+    """passes: [{"labels": {letter: run_id}, "result": judge JSON}], each optionally naming its
+    `judge` and that judge's `family`. Returns per run the mean of each criterion over every
+    pass, the mean of those (`quality`, 0-10), and the notes it drew; when passes name their
+    judges, also `by_judge`: {name: {"family", "criteria", "passes", "quality"}}, the same
+    means taken over that judge's passes alone."""
     per_run: dict[str, dict] = {}
+    named = any("judge" in p for p in passes)
     for p in passes:
         for letter, rid in p["labels"].items():
             got = p["result"]["scores"][letter]
-            slot = per_run.setdefault(rid, {"scores": {c: [] for c in criteria}, "notes": []})
+            slot = per_run.setdefault(rid, {"scores": {c: [] for c in criteria}, "notes": [], "by_judge": {}})
+            mine = None
+            if named:
+                mine = slot["by_judge"].setdefault(p.get("judge", ""), {"family": p.get("family", ""),
+                                                                        "scores": {c: [] for c in criteria}})
             for c in criteria:
-                if isinstance(got.get(c), (int, float)):
+                if isinstance(got.get(c), (int, float)) and not isinstance(got.get(c), bool):
                     slot["scores"][c].append(float(got[c]))
+                    if mine is not None:
+                        mine["scores"][c].append(float(got[c]))
             note = (p["result"].get("notes") or {}).get(letter)
             if note:
                 slot["notes"].append(note)
     out = {}
     for rid, slot in per_run.items():
-        means = {c: round(sum(v) / len(v), 2) for c, v in slot["scores"].items() if v}
-        out[rid] = {"criteria": means, "passes": max((len(v) for v in slot["scores"].values()), default=0),
-                    "quality": round(sum(means.values()) / len(means), 2) if means else None,
-                    "notes": slot["notes"]}
+        means, n, quality = _means(slot["scores"])
+        out[rid] = {"criteria": means, "passes": n, "quality": quality, "notes": slot["notes"]}
+        if named:
+            out[rid]["by_judge"] = {}
+            for name, j in slot["by_judge"].items():
+                j_means, j_n, j_quality = _means(j["scores"])
+                out[rid]["by_judge"][name] = {"family": j["family"], "criteria": j_means, "passes": j_n,
+                                              "quality": j_quality}
+    return out
+
+
+def cross_family_quality(judged: dict | None, builder_family: str) -> float | None:
+    """Mean quality over the judges outside the builder's model family (judges with no family
+    are left out too, as they might be the same); every judge when the builder's family is unknown."""
+    by_judge = (judged or {}).get("by_judge")
+    if not isinstance(by_judge, dict):
+        return None
+    qs = [j["quality"] for j in by_judge.values() if j.get("quality") is not None
+          and (not builder_family or (j.get("family") and j["family"] != builder_family))]
+    return round(sum(qs) / len(qs), 2) if qs else None
+
+
+def _ranks(values: list[float]) -> list[float]:
+    """1-based ranks, tied values sharing the mean of their ranks."""
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            ranks[order[k]] = (i + j) / 2 + 1
+        i = j + 1
+    return ranks
+
+
+def spearman(a: list[float], b: list[float]) -> float | None:
+    """Spearman rank correlation (Pearson over average ranks); None when either side never varies."""
+    ra, rb = _ranks(a), _ranks(b)
+    ma, mb = sum(ra) / len(ra), sum(rb) / len(rb)
+    va, vb = sum((x - ma) ** 2 for x in ra), sum((y - mb) ** 2 for y in rb)
+    if va == 0 or vb == 0:
+        return None
+    return sum((x - ma) * (y - mb) for x, y in zip(ra, rb)) / (va * vb) ** 0.5
+
+
+def pairwise_agreement(rows: list[dict]) -> list[dict]:
+    """How far each pair of named judges agree on run quality, over the runs both scored (two or
+    more): mean absolute difference and Spearman rank correlation."""
+    quality: dict[str, dict[int, float]] = {}
+    for i, row in enumerate(rows):
+        by_judge = (row.get("judged") or {}).get("by_judge")
+        if not isinstance(by_judge, dict):
+            continue
+        for name, j in by_judge.items():
+            if j.get("quality") is not None:
+                quality.setdefault(name, {})[i] = float(j["quality"])
+    out = []
+    names = sorted(quality)
+    for x, a in enumerate(names):
+        for b in names[x + 1:]:
+            common = sorted(set(quality[a]) & set(quality[b]))
+            if len(common) < 2:
+                continue
+            qa, qb = [quality[a][i] for i in common], [quality[b][i] for i in common]
+            out.append({"judge_a": a, "judge_b": b, "n": len(common),
+                        "mae": sum(abs(p - q) for p, q in zip(qa, qb)) / len(common), "spearman": spearman(qa, qb)})
     return out

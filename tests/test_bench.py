@@ -1161,3 +1161,252 @@ def test_report_publish_refuses_a_case_without_source(tmp_path, capsys):
     assert bench_cli.main([str(path), "report", "--out", str(out), "--no-ledger", "--publish", "--publish-dir", str(pub)]) == 1
     msg = capsys.readouterr().out
     assert "SOURCE.md" in msg and "sword" in msg and not pub.exists()
+
+
+# --- named judges -------------------------------------------------------------
+
+HUMAN_JUDGE = Path(__file__).resolve().parents[1] / "bench" / "judges" / "human_judge.py"
+
+
+def scorer(tmp_path: Path, name: str, score: float) -> str:
+    """A judge command that scores every candidate `score` and logs one 'x' per call to <name>.calls."""
+    script = tmp_path / f"{name}_judge.py"
+    script.write_text(
+        "import json, sys, pathlib\n"
+        "p = json.load(sys.stdin)\n"
+        "log = pathlib.Path(sys.argv[1]); log.write_text((log.read_text() if log.exists() else '') + 'x')\n"
+        f"print(json.dumps({{'scores': {{k: {{c: {score} for c in p['criteria']}} for k in p['candidates']}},"
+        " 'notes': {k: 'n' for k in p['candidates']}}))\n", encoding="utf-8")
+    return f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}" "{(tmp_path / (name + ".calls")).as_posix()}"'
+
+
+def judges_suite(tmp_path: Path, judges: dict[str, tuple[str, str]]) -> Path:
+    tables = "".join(f"[judges.{n}]\ncmd = '{c}'\n" + (f'family = "{f}"\n' if f else "") for n, (c, f) in judges.items())
+    text = SUITE.replace('transcript = "stream-json"', 'transcript = "stream-json"\nfamily = "claude"') + tables
+    return make_suite(tmp_path, text)
+
+
+def test_named_judges_and_agent_family_load(tmp_path):
+    s = suites.load(judges_suite(tmp_path, {"ana": ("judge-a", "gemini"), "sam": ("judge-b", "")}))
+    assert s["judge"]["judges"] == [{"name": "ana", "cmd": "judge-a", "family": "gemini"},
+                                    {"name": "sam", "cmd": "judge-b", "family": ""}]
+    assert s["judge"]["cmds"] == [] and s["judge"]["passes"] == 2
+    assert s["agents"]["small"]["family"] == "claude"
+
+
+def test_legacy_judge_cmd_still_loads_and_both_forms_together_are_refused(tmp_path):
+    legacy = suites.load(make_suite(tmp_path / "a", SUITE.replace("[judge]", '[judge]\ncmd = ["j1", "j2"]')))
+    assert legacy["judge"]["cmds"] == ["j1", "j2"] and legacy["judge"]["judges"] == []
+    assert legacy["agents"]["small"]["family"] == ""
+    both = judges_suite(tmp_path / "b", {"ana": ("judge-a", "")}).read_text(encoding="utf-8")
+    path = make_suite(tmp_path / "c", both.replace("[judge]", '[judge]\ncmd = "j1"'))
+    with pytest.raises(ValueError, match=r"\[judge\] cmd.*\[judges"):
+        suites.load(path)
+    path = make_suite(tmp_path / "d", SUITE + "[judges.ana]\nfamily = 'x'\n")
+    with pytest.raises(ValueError, match="cmd"):
+        suites.load(path)
+    path = make_suite(tmp_path / "e", SUITE + "[judges.ana]\ncmd = 'x'\nmodel = 'y'\n")
+    with pytest.raises(ValueError, match="unknown key"):
+        suites.load(path)
+
+
+def judge_rows(out: Path, rids: list[str]) -> list[dict]:
+    for rid in rids:
+        for v in bench_cli.RIGGED_VIEWS:
+            render(out / "scores" / rid / f"{v}.png", [((10, 10, 60, 90), (90, 90, 90))])
+    return [{"id": rid, "case": "sword", "delivered": True, "stats": {"tris": 1}} for rid in rids]
+
+
+def calls(tmp_path: Path, name: str) -> int:
+    f = tmp_path / f"{name}.calls"
+    return len(f.read_text()) if f.exists() else 0
+
+
+def test_every_named_judge_scores_every_pass_and_caches_on_its_own(tmp_path):
+    s = suites.load(judges_suite(tmp_path, {"ana": (scorer(tmp_path, "ana", 8), "gemini"),
+                                            "sam": (scorer(tmp_path, "sam", 4), "claude")}))
+    out = tmp_path / "out"
+    rows = judge_rows(out, ["r1", "r2"])
+    got = bench_cli.judge_case(s, out, "sword", rows)
+    assert calls(tmp_path, "ana") == 2 and calls(tmp_path, "sam") == 2
+    for k in (1, 2):
+        pdir = out / "judge" / "sword" / f"pass{k}"
+        assert (pdir / "result_ana.json").is_file() and (pdir / "result_sam.json").is_file()
+        payload = json.loads((pdir / "payload.json").read_text())
+        labels = json.loads((pdir / "labels.json").read_text())
+        assert payload["labels_sha"] == __import__("hashlib").sha256(
+            json.dumps(labels, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+        assert "r1" not in json.dumps(payload)
+    assert got["r1"]["quality"] == 6.0 and got["r1"]["passes"] == 4
+    assert got["r1"]["by_judge"]["ana"] == {"family": "gemini", "criteria": {"silhouette": 8.0, "overall": 8.0},
+                                            "passes": 2, "quality": 8.0}
+
+    for k in (1, 2):  # judge sam lost its verdicts; ana's are kept
+        (out / "judge" / "sword" / f"pass{k}" / "result_sam.json").unlink()
+    bench_cli.judge_case(s, out, "sword", rows)
+    assert calls(tmp_path, "ana") == 2 and calls(tmp_path, "sam") == 4
+
+    rows = judge_rows(out, ["r1", "r2", "r3"])  # a new candidate: every judge again
+    got = bench_cli.judge_case(s, out, "sword", rows)
+    assert calls(tmp_path, "ana") == 4 and calls(tmp_path, "sam") == 6 and got["r3"]["quality"] == 6.0
+
+
+def test_a_pending_human_judge_does_not_stop_the_others(tmp_path, monkeypatch, capsys):
+    verdicts = tmp_path / "verdicts"
+    human = f'"{Path(sys.executable).as_posix()}" "{HUMAN_JUDGE.as_posix()}" --verdicts "{verdicts.as_posix()}"'
+    path = judges_suite(tmp_path, {"bot": (scorer(tmp_path, "bot", 6), "gemini"), "ana": (human, "human")})
+    text = path.read_text(encoding="utf-8").replace("passes = 2", "passes = 1").replace("repeats = 2", "repeats = 1")
+    path.write_text(text, encoding="utf-8")
+    out = tmp_path / "out"
+    assert bench_cli.main([str(path), "prepare", "--out", str(out)]) == 0
+    rids = ["sword-foundry-small-r1", "sword-baseline-small-r1"]
+    judge_rows(out, rids)
+    for rid in rids:
+        transcript(out / "logs" / f"{rid}.jsonl", cost=1.0, out_tokens=10)
+        (out / "runs" / rid / "deliver").mkdir()
+        (out / "runs" / rid / "deliver" / "model.glb").write_bytes(b"glTF")
+    real_score = bench_cli.score_run
+
+    def fake_score(s, o, run, blender):
+        row = real_score(s, o, run, None)
+        row["stats"], row["limits_ok"] = {"tris": 10}, True
+        return row
+
+    monkeypatch.setattr(bench_cli, "score_run", fake_score)
+    assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
+    assert "pass1 ana" in capsys.readouterr().out
+    template = verdicts / "sword" / "pass1.json"
+    assert template.is_file()
+    rows = json.loads((out / "results.json").read_text())["rows"]
+    assert all(set(r["judged"]["by_judge"]) == {"bot"} for r in rows)
+    assert rows[0]["agent_family"] == "claude" and rows[0]["judged"]["cross_family_quality"] == 6.0
+
+    filled = json.loads(template.read_text())
+    filled["scores"] = {k: {c: 9 for c in v} for k, v in filled["scores"].items()}
+    template.write_text(json.dumps(filled))
+    assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
+    rows = json.loads((out / "results.json").read_text())["rows"]
+    assert calls(tmp_path, "bot") == 1  # the machine verdict was kept
+    assert all(set(r["judged"]["by_judge"]) == {"bot", "ana"} for r in rows)
+    assert rows[0]["judged"]["quality"] == 7.5 and rows[0]["judged"]["cross_family_quality"] == 7.5
+
+
+def test_legacy_rows_carry_no_cross_family_quality(tmp_path):
+    s = suites.load(make_suite(tmp_path, SUITE.replace("passes = 2", f"passes = 1\ncmd = '{scorer(tmp_path, 'j', 5)}'")))
+    out = tmp_path / "out"
+    got = bench_cli.judge_case(s, out, "sword", judge_rows(out, ["r1"]))
+    assert "by_judge" not in got["r1"] and (out / "judge" / "sword" / "pass1" / "result.json").is_file()
+
+
+def test_unblind_with_named_judges_keeps_the_overall_mean_and_splits_by_judge():
+    def res(a, b):
+        return {"scores": {"A": {"silhouette": a, "overall": a}, "B": {"silhouette": b, "overall": b}}}
+    passes = [{"labels": {"A": "x", "B": "y"}, "result": res(8, 2), "judge": "ana", "family": "gemini"},
+              {"labels": {"A": "y", "B": "x"}, "result": res(4, 6), "judge": "ana", "family": "gemini"},
+              {"labels": {"A": "x", "B": "y"}, "result": res(1, 3), "judge": "sam", "family": "claude"}]
+    got = judge.unblind(passes, ["silhouette", "overall"])
+    assert got["x"]["quality"] == 5.0 and got["x"]["passes"] == 3 and got["x"]["criteria"]["overall"] == 5.0
+    assert got["x"]["by_judge"]["ana"] == {"family": "gemini", "criteria": {"silhouette": 7.0, "overall": 7.0},
+                                           "passes": 2, "quality": 7.0}
+    assert got["x"]["by_judge"]["sam"]["quality"] == 1.0 and got["y"]["by_judge"]["sam"]["passes"] == 1
+
+
+def test_cross_family_quality_leaves_out_the_builders_family():
+    judged = {"by_judge": {"a": {"family": "claude", "quality": 9.0}, "b": {"family": "gemini", "quality": 6.0},
+                           "h": {"family": "human", "quality": 4.0}, "u": {"family": "", "quality": 1.0},
+                           "n": {"family": "openai", "quality": None}}}
+    assert judge.cross_family_quality(judged, "claude") == 5.0
+    assert judge.cross_family_quality(judged, "") == 5.0
+    assert judge.cross_family_quality(None, "claude") is None
+    assert judge.cross_family_quality({"quality": 3.0}, "claude") is None
+    assert judge.cross_family_quality({"by_judge": {"a": {"family": "claude", "quality": 9.0}}}, "claude") is None
+
+
+def test_pairwise_agreement_mae_and_spearman_with_ties():
+    def r(**q):
+        return {"judged": {"by_judge": {j: {"family": "", "quality": v} for j, v in q.items()}}}
+    rows = [r(a=1.0, b=2.0, c=5.0), r(a=2.0, b=2.0, c=5.0), r(a=3.0, b=4.0, c=5.0), r(a=4.0, b=None),
+            {"judged": None}, {"judged": {"quality": 3.0}}, {}]
+    got = {(p["judge_a"], p["judge_b"]): p for p in judge.pairwise_agreement(rows)}
+    assert set(got) == {("a", "b"), ("a", "c"), ("b", "c")}
+    ab = got[("a", "b")]
+    assert ab["n"] == 3 and ab["mae"] == pytest.approx(2 / 3)
+    # ranks a = 1, 2, 3; b = 1.5, 1.5, 3 -> Pearson of ranks = 0.866...
+    assert ab["spearman"] == pytest.approx(3 ** 0.5 / 2)
+    assert got[("a", "c")]["spearman"] is None and got[("a", "c")]["mae"] == pytest.approx(3.0)
+    assert judge.pairwise_agreement([r(a=1.0, b=2.0)]) == []
+
+
+def run_human(tmp_path: Path, payload: dict, verdicts: Path):
+    import subprocess
+    cwd = tmp_path / "pass1"
+    cwd.mkdir(exist_ok=True)
+    return subprocess.run([sys.executable, str(HUMAN_JUDGE), "--verdicts", str(verdicts)], cwd=cwd,
+                          input=json.dumps(payload), capture_output=True, text=True)
+
+
+def test_human_judge_writes_a_template_then_checks_and_prints_the_verdict(tmp_path):
+    payload = {"case": "sword", "criteria": ["silhouette", "overall"], "candidates": {"A": "A.png", "B": "B.png"},
+               "labels_sha": "abc123"}
+    verdicts = tmp_path / "verdicts"
+    p = run_human(tmp_path, payload, verdicts)
+    file = verdicts / "sword" / "pass1.json"
+    assert p.returncode == 1 and str(file) in p.stderr
+    tpl = json.loads(file.read_text())
+    assert tpl == {"case": "sword", "pass": "pass1", "board": "board.png", "labels_sha": "abc123",
+                   "scores": {"A": {"silhouette": None, "overall": None}, "B": {"silhouette": None, "overall": None}},
+                   "notes": {"A": "", "B": ""}}
+
+    p = run_human(tmp_path, payload, verdicts)  # still blank
+    assert p.returncode == 1 and "A" in p.stderr and "silhouette" in p.stderr
+
+    tpl["scores"] = {"A": {"silhouette": 7, "overall": 8.5}, "B": {"silhouette": 2, "overall": 3}}
+    file.write_text(json.dumps(tpl))
+    p = run_human(tmp_path, payload, verdicts)
+    assert p.returncode == 0 and json.loads(p.stdout)["scores"]["A"]["overall"] == 8.5
+
+    tpl["scores"]["B"]["overall"] = 11
+    file.write_text(json.dumps(tpl))
+    assert run_human(tmp_path, payload, verdicts).returncode == 1
+
+    tpl["scores"]["B"]["overall"] = 3
+    file.write_text(json.dumps(tpl))
+    p = run_human(tmp_path, {**payload, "labels_sha": "fff999"}, verdicts)
+    assert p.returncode == 1 and "labels_sha" in p.stderr and "stale" in p.stderr
+
+    single = tmp_path / "one.json"
+    single.write_text(json.dumps(tpl))
+    assert run_human(tmp_path, payload, single).returncode == 0
+
+
+def judged_row(rid, agent, quality, by_judge, xf=None):
+    r = row(rid, "foundry", 1.0, 100, 60, quality)
+    r["agent"] = agent
+    if by_judge is not None:
+        r["judged"].update(by_judge={j: {"family": f, "criteria": {"overall": q}, "passes": 1, "quality": q}
+                                     for j, (f, q) in by_judge.items()},
+                           cross_family_quality=xf, notes=["the private judge note"])
+    return r
+
+
+def test_report_judges_section_only_with_named_judges_and_publish_keeps_it(tmp_path):
+    rows = [judged_row("r1", "small", 6.0, {"ana": ("gemini", 8.0), "sam": ("claude", 4.0)}, 8.0),
+            judged_row("r2", "small", 5.0, {"ana": ("gemini", 6.0), "sam": ("claude", 4.0)}, 6.0),
+            judged_row("r3", "small", 7.0, {"ana": ("gemini", 9.0), "sam": ("claude", 5.0)}, 9.0)]
+    assert report.flat(rows[0])["cross_family_quality"] == 8.0
+    md = report.markdown("demo", rows, None)
+    assert "## Judges" in md
+    assert "| agent | arm | ana | sam | x-family |" in md and "| small | foundry | 8.00 | 4.00 | 8.00 |" in md
+    assert "| judge_a | judge_b | n | MAE | Spearman |" in md and "| ana | sam | 3 | 3.33 | 0.87 |" in md
+    legacy = [row("r1", "foundry", 1.0, 100, 60, 6.0)]
+    assert "## Judges" not in report.markdown("demo", legacy, None)
+    assert report.flat(legacy[0])["cross_family_quality"] is None
+
+    got = report.scrub_results({"suite": "demo", "rows": rows})
+    judged = got["rows"][0]["judged"]
+    assert judged["cross_family_quality"] == 8.0 and "notes" not in judged
+    rows[0]["judged"]["by_judge"]["ana"]["notes"] = ["the private judge note"]
+    rows[0]["judged"]["by_judge"]["ana"]["path"] = FAKE_HOME
+    judged = report.scrub_results({"suite": "demo", "rows": rows})["rows"][0]["judged"]
+    assert set(judged["by_judge"]["ana"]) == {"family", "criteria", "passes", "quality"}
+    assert "private" not in json.dumps(judged) and "## Judges" in report.markdown("demo", got["rows"], None)

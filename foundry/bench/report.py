@@ -12,6 +12,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from .judge import pairwise_agreement
+
 METRICS = [("cost_usd", "cost $", 2), ("tokens_total", "tokens", 0), ("tokens_output", "output tok", 0),
            ("minutes", "minutes", 1), ("turns", "turns", 0), ("tool_errors", "tool errors", 0),
            ("looks", "looks", 0), ("quality", "quality /10", 2), ("truth_iou", "truth IoU", 2)]
@@ -30,6 +32,7 @@ def flat(row: dict) -> dict:
         "minutes": round(seconds / 60, 1) if seconds else None, "turns": u.get("turns"),
         "tool_errors": u.get("tool_errors"), "looks": u.get("looks"),
         "quality": (row.get("judged") or {}).get("quality"),
+        "cross_family_quality": (row.get("judged") or {}).get("cross_family_quality"),
         "truth_iou": (row.get("truth_iou") or {}).get("mean"),
         **revision(row),
     }
@@ -214,11 +217,47 @@ def markdown(suite_name: str, rows: list[dict], baseline: str | None) -> str:
             lines.append(f"| {r['id']} | {_cell(r['r1_cost_usd'], 2)} | {_cell(r['cost_usd'], 2)} | "
                          f"{_cell(r['r1_plus_r2_cost'], 2)} | {_cell(r['r2_over_r1_ratio'], 2)} | "
                          f"{_cell(r['mean_mask_iou'], 3)} | {_cell(r['mean_rgb_l1'], 3)} |")
+    lines += judges_section(rows)
     n = thinnest_cell(rows)
     if n < 3:
         lines += ["", f"**Small sample:** the thinnest (case, agent, arm) cell has {n} delivered run(s). Treat differences as a "
                       "hint, not a result; three or more cases with repeats are needed to trust a ratio."]
     return "\n".join(lines) + "\n"
+
+
+def _by_judge(row: dict) -> dict:
+    by = (row.get("judged") or {}).get("by_judge")
+    return by if isinstance(by, dict) else {}
+
+
+def judges_section(rows: list[dict]) -> list[str]:
+    """Per named judge, median quality per (agent, arm) beside the cross-family median, then how
+    far each pair of judges agree. Nothing when no row was scored by named judges."""
+    if not any(_by_judge(r) for r in rows):
+        return []
+    names = sorted({name for r in rows for name in _by_judge(r)})
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        f = flat(r)
+        if f["delivered"] and f["clean"]:
+            groups.setdefault((f["agent"], f["arm"]), []).append(r)
+    lines = ["", "## Judges", "",
+             "Median quality per judge over the same runs as the medians above; x-family leaves out judges "
+             "of the building agent's own model family.", "",
+             "| agent | arm | " + " | ".join(names) + " | x-family |", "|---|---|" + "---|" * (len(names) + 1)]
+    for (agent, arm), rs in sorted(groups.items()):
+        cells = [_cell(_median([_by_judge(r).get(n, {}).get("quality") for r in rs]), 2) for n in names]
+        xf = _cell(_median([flat(r)["cross_family_quality"] for r in rs]), 2)
+        lines.append(f"| {agent} | {arm} | " + " | ".join(cells) + f" | {xf} |")
+    pairs = pairwise_agreement(rows)
+    lines += ["", "Agreement between judges over the runs both scored: mean absolute difference in quality "
+                  "(0 = the same) and Spearman rank correlation (1 = the same order).", "",
+              "| judge_a | judge_b | n | MAE | Spearman |", "|---|---|---|---|---|"]
+    lines += [f"| {p['judge_a']} | {p['judge_b']} | {p['n']} | {_cell(p['mae'], 2)} | {_cell(p['spearman'], 2)} |"
+              for p in pairs]
+    if not pairs:
+        lines.append("| - | - | 0 | - | - |")
+    return lines
 
 
 # What `report --publish` keeps of a results row: numbers and checks, never notes, errors,
@@ -229,7 +268,8 @@ PUBLISH_ROW_KEYS = ("id", "case", "arm", "agent", "repeat", "delivered", "limits
 PUBLISH_TIMING_KEYS = ("seconds", "exit", "timed_out")
 PUBLISH_USAGE_KEYS = ("finished", "cost_usd", "seconds", "api_seconds", "turns", "tokens", "tool_calls",
                       "tool_errors", "looks", "forbidden")
-PUBLISH_JUDGED_KEYS = ("criteria", "passes", "quality")   # never the judges' notes
+PUBLISH_JUDGED_KEYS = ("criteria", "passes", "quality", "by_judge", "cross_family_quality")   # never the judges' notes
+PUBLISH_BY_JUDGE_KEYS = ("family", "criteria", "passes", "quality")
 REDACTED = "<redacted>"
 _CHECK_PRIVATE = Path(__file__).resolve().parents[2] / "tools" / "check_private.py"
 
@@ -274,6 +314,9 @@ def scrub_results(payload: dict, *, root: Path | None = None) -> dict:
         for key, keys in (("timing", PUBLISH_TIMING_KEYS), ("usage", PUBLISH_USAGE_KEYS), ("judged", PUBLISH_JUDGED_KEYS)):
             if key in kept:
                 kept[key] = _pick(kept[key], keys)
+        by_judge = (kept.get("judged") or {}).get("by_judge")
+        if isinstance(by_judge, dict):
+            kept["judged"]["by_judge"] = {name: _pick(j, PUBLISH_BY_JUDGE_KEYS) for name, j in by_judge.items()}
         rows.append(clean(kept))
     return {"suite": clean(payload.get("suite")), "rows": rows}
 

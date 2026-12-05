@@ -86,6 +86,30 @@ folder, where `reference.png` and one strip per letter sit. `judges/agent_judge.
 reference judge that asks an agent CLI able to read images. List several commands under
 `[judge] cmd` to rotate judges across passes.
 
+Or name each judge, and every one scores every pass:
+
+```toml
+[agents.builder]
+cmd = '...'
+family = "claude"          # the builder's model family
+
+[judges.gem]
+cmd = 'python "{foundry}/bench/judges/agent_judge.py" --agent "..."'
+family = "gemini"
+
+[judges.ana]               # a person, scoring the same blind boards
+cmd = 'python "{foundry}/bench/judges/human_judge.py" --verdicts "{suite}/verdicts"'
+family = "human"
+```
+
+Each judge's verdict is kept as `result_<name>.json` in the pass folder until the board
+changes. A judge that fails is left out of that pass and the rest still count:
+`human_judge.py` writes a blank verdict the first time, to fill in from `board.png` before
+scoring again. The report adds a `## Judges` section: median quality per judge, `x-family`
+quality (leaving out judges of the builder's own family, so a model does not mark its own
+kind of work), and how far each pair of judges agree (mean absolute difference, Spearman).
+`[judge] cmd` and `[judges.<name>]` cannot be used together.
+
 ## Not built yet
 
 - Silhouette overlap against a known mesh, for cases built from a recipe (an objective
