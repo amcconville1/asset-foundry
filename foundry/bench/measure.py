@@ -446,13 +446,12 @@ def set_consistency(item_dirs: list[Path], item_stats: list[dict],
 
 
 DISTINCT_VIEWS = ("front", "side", "back")
-# (view of A, view of B, mirror B) for B turned 0, 90, 180 and 270 degrees about Z. Opposite
-# orthographic views are mirror images, and the bench's back camera is a real 180-degree
-# camera, so a model turned 180 degrees shows its front in the back view unmirrored.
+# (view of A, view of B, mirror B) for B turned 0, 90, 180 and 270 degrees about Z: the exact
+# cardinal alignments of the bench spec. At 180 degrees every view is compared mirrored.
 YAW_ALIGNMENTS = {
     0: (("front", "front", False), ("side", "side", False), ("back", "back", False)),
     90: (("front", "side", False), ("side", "back", False), ("back", "side", True)),
-    180: (("front", "back", False), ("side", "side", True), ("back", "front", False)),
+    180: (("front", "back", True), ("side", "side", True), ("back", "front", True)),
     270: (("front", "side", True), ("side", "front", False), ("back", "side", False)),
 }
 

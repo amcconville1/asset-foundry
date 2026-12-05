@@ -1531,8 +1531,9 @@ def test_variant_distinctness_counts_turned_duplicates_once(tmp_path):
     same = shaped(tmp_path / "same", FRONT, SIDE, mirror(FRONT))
     # the same model turned 90 degrees: its side camera sees a's front, its back camera a's side
     turn90 = shaped(tmp_path / "t90", mirror(SIDE), FRONT, SIDE)
-    # turned 180: the front camera sees a's back, the back camera a's front, the side is mirrored
-    turn180 = shaped(tmp_path / "t180", mirror(FRONT), mirror(SIDE), FRONT)
+    # turned 180 (the spec's alignment mirrors every view): front and back mirror a's back and
+    # front, the side is mirrored; none of these silhouettes is mirror-symmetric
+    turn180 = shaped(tmp_path / "t180", FRONT, mirror(SIDE), mirror(FRONT))
     # turned 270: the front camera sees a's side, the side camera a's back
     turn270 = shaped(tmp_path / "t270", SIDE, mirror(FRONT), mirror(SIDE))
     other = shaped(tmp_path / "o", [(15, 0, 25, 50)], [(0, 20, 40, 30)], [(15, 0, 25, 50)])
@@ -1540,13 +1541,14 @@ def test_variant_distinctness_counts_turned_duplicates_once(tmp_path):
         got = measure.variant_distinctness([a, twin], [True, True])
         assert got["distinct_valid"] == 1 and got["kept_indices"] == [0], twin.name
         assert got["max_pair_iou"] == 1.0 and got["mean_distinctness"] == 0.0
-    # a 180-degree turn shows the front unmirrored in the back camera: mirroring it as well
-    # would miss this duplicate (mean over the three views under 0.85)
+    assert measure.YAW_ALIGNMENTS[180] == (("front", "back", True), ("side", "side", True), ("back", "front", True))
+    # comparing front and back unmirrored at 180 degrees would miss this duplicate
     from foundry.style import mask_iou
     ma, mt = measure._masks(a), measure._masks(turn180)
-    wrong = [mask_iou(ma[va][0].tobytes(), mt[vb][1].tobytes())
-             for va, vb in (("front", "back"), ("side", "side"), ("back", "front"))]
+    wrong = [mask_iou(ma[va][0].tobytes(), mt[vb][1 if flip else 0].tobytes())
+             for va, vb, flip in (("front", "back", False), ("side", "side", True), ("back", "front", False))]
     assert sum(wrong) / 3 < 0.85
+    assert measure.variant_distinctness([a, turn180], [True, True])["max_pair_iou"] == 1.0
     got = measure.variant_distinctness([a, other], [True, True])
     assert got["distinct_valid"] == 2 and got["kept_indices"] == [0, 1] and got["max_pair_iou"] < 0.85
     got = measure.variant_distinctness([a, same, other], [False, True, True], iou_max=0.85)
