@@ -37,11 +37,12 @@ from pathlib import Path
 
 TOP_KEYS = {"suite", "limits", "agents", "arms", "cases", "judge", "judges"}
 SUITE_KEYS = {"name", "task", "repeats", "deliverable", "notes", "ledger", "baseline", "prompt",
-              "start_from"}
+              "start_from", "deliverables", "min_count", "mode", "quality_floor", "distinct_iou_max"}
 AGENT_KEYS = {"cmd", "transcript", "timeout_min", "dir_flag", "family"}
 ARM_KEYS = {"brief", "files", "flags", "dirs", "forbid"}
 CASE_KEYS = {"reference", "limits", "task", "note", "criteria", "truth_dir",
-             "change", "keep", "keep_region"}
+             "change", "keep", "keep_region", "deliverables", "min_count"}
+MODES = ("single", "set", "variants")
 CHECK_LIMITS = ("closed", "outward_normals", "grounded", "no_degenerate", "single_part")
 LIMIT_KEYS = {"max_tris", "min_height", "max_height", "skinned", "min_bones", "min_clips", "no_scale_tracks",
               *CHECK_LIMITS, "sockets"}
@@ -89,6 +90,67 @@ def _keep_region(where: str, region) -> list[float]:
                          "[xmin, ymin, zmin, xmax, ymax, zmax] (box in round-1 bounds), every value 0..1 "
                          "and each min below its max")
     return vals
+
+
+def _deliverables(where: str, value) -> list[str]:
+    ok = isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value)
+    if ok:
+        for v in value:
+            parts = Path(v.replace("\\", "/")).parts
+            if Path(v).is_absolute() or v.startswith(("/", "\\")) or ".." in parts or (parts and ":" in parts[0]):
+                ok = False
+    if not ok:
+        raise ValueError(f"{where} deliverables = {value!r}: expected a non-empty list of relative paths or glob "
+                         "patterns inside the run folder (no '..', not absolute), e.g. [\"deliver/*.glb\"]")
+    return list(value)
+
+
+def _min_count(where: str, value) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError(f"{where} min_count = {value!r}: expected a whole number, 1 or more")
+    return value
+
+
+def _number(where: str, key: str, value, lo: float, hi: float, lo_open: bool, hi_open: bool) -> float:
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if ok:
+        ok = (lo < value if lo_open else lo <= value) and (value < hi if hi_open else value <= hi)
+    if not ok:
+        span = f"{'(' if lo_open else '['}{lo}, {hi}{')' if hi_open else ']'}"
+        raise ValueError(f"{where} {key} = {value!r}: expected a number in {span}")
+    return float(value)
+
+
+def _modes(head: dict, cases: dict) -> dict:
+    """Check mode, deliverables and min_count across [suite] and the cases; return the suite-level values."""
+    mode = head.get("mode", "single")
+    if mode not in MODES:
+        raise ValueError(f"[suite] mode = {mode!r}; allowed: {list(MODES)}")
+    tables = [("[suite]", head)] + [(f"[cases.{n}]", c) for n, c in cases.items()]
+    if mode == "single":
+        for where, obj in tables:
+            for key in ("deliverables", "min_count"):
+                if key in obj:
+                    raise ValueError(f"{where} {key}: only for mode = \"set\" or \"variants\"; a single-asset "
+                                     "suite names its one model with [suite] deliverable")
+    elif head.get("start_from"):
+        raise ValueError(f"[suite] start_from cannot be combined with mode = {mode!r}; revisions take one model "
+                         "(mode = \"single\")")
+    out = {"mode": mode,
+           "quality_floor": _number("[suite]", "quality_floor", head.get("quality_floor", 5.0), 0.0, 10.0, False, False),
+           "distinct_iou_max": _number("[suite]", "distinct_iou_max", head.get("distinct_iou_max", 0.85),
+                                       0.0, 1.0, True, True),
+           "deliverables": _deliverables("[suite]", head["deliverables"]) if "deliverables" in head else None,
+           "min_count": _min_count("[suite]", head["min_count"]) if "min_count" in head else None}
+    for where, obj in tables[1:]:
+        if "deliverables" in obj:
+            _deliverables(where, obj["deliverables"])
+        if "min_count" in obj:
+            _min_count(where, obj["min_count"])
+        if mode != "single" and not (obj.get("deliverables") or out["deliverables"]):
+            raise ValueError(f"{where}: mode = {mode!r} needs deliverables, on [suite] or on the case, "
+                             "e.g. deliverables = [\"deliver/*.glb\"]")
+    return out
 
 
 def _text(where: str, value) -> str:
@@ -160,6 +222,10 @@ def load(path: str | Path) -> dict:
                        "criteria": list(c["criteria"]) if c.get("criteria") else None,
                        "truth_dir": truth, "change": c.get("change", ""), "keep": c.get("keep", ""),
                        "keep_region": _keep_region(f"[cases.{name}]", c["keep_region"]) if "keep_region" in c else None}
+    multi = _modes(head, data.get("cases", {}))
+    for name, c in data.get("cases", {}).items():
+        cases[name]["deliverables"] = list(c["deliverables"]) if "deliverables" in c else multi["deliverables"]
+        cases[name]["min_count"] = c["min_count"] if "min_count" in c else multi["min_count"]
     for kind, group in (("agents", agents), ("arms", arms), ("cases", cases)):
         if not group:
             raise ValueError(f"{path}: needs at least one entry under [{kind}.<name>]")
@@ -189,7 +255,7 @@ def load(path: str | Path) -> dict:
         "notes": head.get("notes", "deliver/NOTES.md"),
         "ledger": (root / head["ledger"]) if head.get("ledger") else None,
         "prompt": head.get("prompt", DEFAULT_PROMPT), "start_from": start_from,
-        "agents": agents, "arms": arms, "cases": cases,
+        "agents": agents, "arms": arms, "cases": cases, **multi,
         # one judge command, or several taken in turn pass by pass (different judges, same boards);
         # or named judges, every one of which scores every pass
         "judge": {"cmds": [judge["cmd"]] if isinstance(judge.get("cmd"), str) else list(judge.get("cmd") or []),
@@ -230,6 +296,7 @@ def prepare(suite: dict, out: Path, foundry_root: Path = FOUNDRY_ROOT) -> list[d
         task = (case["task"] or suite["task"]).read_text(encoding="utf-8").rstrip()
         note = f"\n\n## This case\n\n{case['note'].strip()}" if case["note"].strip() else ""
         revision = _revision_text(suite, case) if suite.get("start_from") else ""
+        revision += _deliverables_text(case) if suite.get("mode", "single") != "single" else ""
         (run_dir / "TASK.md").write_text(task + note + "\n\n" + brief + revision, encoding="utf-8")
         if run["id"] in previous:  # round 1's model and recipes only: never its task, notes or arm files
             glb, recipes = previous[run["id"]]
@@ -277,6 +344,18 @@ def _revision_text(suite: dict, case: dict) -> str:
     return ("\n\n## Revision\n\n" + "".join(line + "\n" for line in lines)
             + f"\nStart from round 1's model in `previous/{suite['deliverable']}` and deliver the revised "
             f"model to `{suite['deliverable']}` as before.\n")
+
+
+def needed(case: dict) -> int:
+    """How many models a multi-deliverable case must deliver."""
+    return case["min_count"] if case.get("min_count") is not None else len(case["deliverables"])
+
+
+def _deliverables_text(case: dict) -> str:
+    """The section of TASK.md that says where the models go and how many are wanted."""
+    lines = "".join(f"- `{p}`\n" for p in case["deliverables"])
+    return (f"\n\n## Deliverables\n\nDeliver at least {needed(case)} .glb model(s), saved where these paths or "
+            f"patterns (relative to this folder) find them:\n\n{lines}")
 
 
 def command(suite: dict, run: dict, out: Path, foundry_root: Path) -> str:

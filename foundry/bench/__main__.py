@@ -67,6 +67,8 @@ def score_run(s: dict, out: Path, run: dict, blender: str | None) -> dict:
     row["timing"] = _read(timing) if timing.is_file() else None
     run_dir = out / "runs" / run["id"]
     row["friction"] = usage.friction(run_dir / s["notes"])
+    if s.get("mode", "single") != "single":
+        return _score_items(s, out, run, row, blender)
     glb = run_dir / s["deliverable"]
     row["delivered"], row["limits"], row["stats"], row["error"] = glb.is_file(), [], None, None
     keep_region = s["cases"][run["case"]].get("keep_region")
@@ -110,6 +112,79 @@ def score_run(s: dict, out: Path, run: dict, blender: str | None) -> dict:
     return row
 
 
+def _measure_cached(blender: str, glb: Path, score_dir: Path) -> dict:
+    """The model's stats, measured again only when the model is newer or the checks are older."""
+    stats_path = score_dir / "stats.json"
+    if stats_path.is_file() and stats_path.stat().st_mtime >= glb.stat().st_mtime:
+        cached = _read(stats_path)
+        if "mesh_checks" in cached:
+            return cached
+    return measure.measure(blender, glb, score_dir)
+
+
+def _score_items(s: dict, out: Path, run: dict, row: dict, blender: str | None) -> dict:
+    """A set or variants run: every delivered model measured on its own and checked against the
+    case's limits, then the set's consistency or the variants' distinctness."""
+    case = s["cases"][run["case"]]
+    run_dir = out / "runs" / run["id"]
+    patterns, need = case["deliverables"], suites.needed(case)
+    try:
+        glbs = measure.expand_deliverables(run_dir, patterns)
+        row["error"] = None
+    except ValueError as e:
+        glbs, row["error"] = [], str(e)
+    items = []
+    for idx, glb in enumerate(glbs):
+        score_dir = out / "scores" / run["id"] / f"item_{idx:02d}"
+        item = {"path": glb.relative_to(run_dir.resolve()).as_posix(), "score_dir": f"item_{idx:02d}",
+                "stats": None, "limits": [], "limits_ok": False}
+        if blender:
+            try:
+                item["stats"] = _measure_cached(blender, glb, score_dir)
+                item["limits"] = measure.check_limits(item["stats"], case["limits"])
+                item["limits_ok"] = all(c["ok"] for c in item["limits"])
+            except RuntimeError as e:
+                item["error"] = str(e)
+        items.append(item)
+    row["items"], row["limits"], row["preservation"], row["truth_iou"] = items, [], None, None
+    row["delivered"] = len(items) >= need
+    if not row["delivered"] and row["error"] is None:
+        row["error"] = f"delivered {len(items)}/{need} items for {patterns}"
+    row["limits_ok"] = row["delivered"] and all(it["limits_ok"] for it in items)
+    measured = [it for it in items if it["stats"]]
+    row["stats"] = {"items": len(items), "tris": sum(it["stats"].get("tris", 0) for it in measured)} if measured else None
+    dirs = [out / "scores" / run["id"] / it["score_dir"] for it in items]
+    if s["mode"] == "set":
+        row["set_metrics"] = {**measure.set_consistency(dirs, [it["stats"] for it in items]),
+                              "floor_passed": row["limits_ok"], "quality_checked": False}
+    else:
+        row["variant_metrics"] = {**measure.variant_distinctness(dirs, [it["limits_ok"] for it in items],
+                                                                 iou_max=s.get("distinct_iou_max", 0.85)),
+                                  "floor_passed": row["limits_ok"], "quality_checked": False}
+    return row
+
+
+def apply_quality_floor(row: dict, mode: str, quality_floor: float, *, distinct_iou_max: float = 0.85) -> None:
+    """After judging: a run whose judged quality is under the floor keeps none of its set
+    consistency or variant distinctness, so poor models cannot buy a good score there.
+    `distinct_iou_max` is the threshold the variant metrics were computed with (kept for the record)."""
+    key = {"set": "set_metrics", "variants": "variant_metrics"}.get(mode)
+    metrics = row.get(key) if key else None
+    if metrics is None:
+        return
+    q = (row.get("judged") or {}).get("quality")
+    if q is None:
+        return
+    metrics["quality_checked"] = True
+    metrics["quality_floor"] = quality_floor
+    if mode == "variants":
+        metrics["distinct_iou_max"] = distinct_iou_max
+    if q < quality_floor:
+        metrics["floor_passed"] = False
+        if mode == "variants":
+            metrics["distinct_valid"], metrics["kept_indices"] = 0, []
+
+
 def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dict]:
     """Blind passes over one case's delivered runs. Returns {run_id: judged}."""
     ids = [r["id"] for r in rows if r["case"] == case and r["delivered"] and r["stats"]]
@@ -121,6 +196,7 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
     fallback_views = RIGGED_VIEWS if s["cases"][case]["limits"].get("skinned") else STATIC_VIEWS
     views = (ANIM_VIEWS_3Q + ANIM_VIEWS_SIDE) if is_anim else fallback_views
     criteria = s["cases"][case]["criteria"] or s["judge"]["criteria"]
+    row_items = {r["id"]: r.get("items") for r in rows if r["id"] in ids}  # a set or variants: one row per model
     if start is not None:  # a revision is judged as round 1 above round 2, the same views
         for rid in ids:
             missing = [v for v in fallback_views if not (start / "scores" / rid / f"{v}.png").is_file()]
@@ -134,7 +210,13 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
         strips = {}
         for letter, rid in labels.items():
             sdir = out / "scores" / rid
-            if start is not None:
+            if row_items.get(rid):
+                n = len(row_items[rid])
+                grid = [[sdir / it["score_dir"] / f"{v}.png" for v in fallback_views
+                         if (sdir / it["score_dir"] / f"{v}.png").is_file()] for it in row_items[rid]]
+                strips[letter] = judge.strip_rows(letter, [g for g in grid if g], pdir / f"{letter}.png",
+                                                  cell_h=max(120, min(280, 1400 // max(n, 1))))
+            elif start is not None:
                 before = [start / "scores" / rid / f"{v}.png" for v in fallback_views]
                 after = [sdir / f"{v}.png" for v in fallback_views]
                 strips[letter] = judge.strip_rows(letter, [before, after], pdir / f"{letter}.png", cell_h=280)
@@ -155,6 +237,9 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
                    "views": views, "candidates": {k_: v.name for k_, v in strips.items()}, "labels_sha": labels_sha}
         if start is not None:
             payload["rows"] = ["before", "after"]  # top row round 1, bottom row round 2
+        elif any(row_items.values()):
+            payload["mode"] = s.get("mode")
+            payload["rows"] = "one row per delivered model"
         (pdir / "payload.json").write_text(json.dumps(payload, indent=1), encoding="utf-8")
         labels_path = pdir / "labels.json"
         # a finished verdict is kept so a failed one can be redone alone, but only while it judged
@@ -204,6 +289,8 @@ def step_score(s: dict, out: Path, args) -> int:
                 r["judged"] = judged.get(r["id"])
                 if s["judge"].get("judges") and r["judged"]:
                     r["judged"]["cross_family_quality"] = judge.cross_family_quality(r["judged"], r.get("agent_family", ""))
+                apply_quality_floor(r, s.get("mode", "single"), s.get("quality_floor", 5.0),
+                                    distinct_iou_max=s.get("distinct_iou_max", 0.85))
     (out / "results.json").write_text(json.dumps({"suite": s["name"], "rows": rows}, indent=1), encoding="utf-8")
     for r in rows:
         q = (r.get("judged") or {}).get("quality")

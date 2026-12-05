@@ -340,3 +340,169 @@ def revise_checks(r1_dir: Path, r2_dir: Path, keep_region: list[float], r1_stats
         return round(sum(vals) / len(vals), 4) if vals else None
 
     return {"views": res, "mean_mask_iou": mean("mask_iou"), "mean_rgb_l1": mean("rgb_l1"), "mean_psnr": mean("psnr")}
+
+
+# --- multi-deliverable runs: a matching set, or a round of variants ---------------------
+
+def expand_deliverables(run_dir: Path, patterns: list[str]) -> list[Path]:
+    """Every existing .glb inside `run_dir` that one of `patterns` (relative paths or globs)
+    names, sorted and without repeats. A pattern, or a match, outside `run_dir` is refused."""
+    root = Path(run_dir).resolve()
+    found = set()
+    for pat in patterns:
+        parts = Path(pat.replace("\\", "/")).parts
+        if not pat.strip() or Path(pat).is_absolute() or pat.startswith(("/", "\\")) or ".." in parts \
+                or (parts and ":" in parts[0]):
+            raise ValueError(f"deliverable pattern {pat!r} leaves the run folder; use a relative path or glob "
+                             "inside it, e.g. \"deliver/*.glb\"")
+        for p in root.glob(pat.replace("\\", "/")):
+            rp = p.resolve()
+            if not rp.is_relative_to(root):
+                raise ValueError(f"deliverable {p} (from {pat!r}) resolves outside the run folder {root}")
+            if rp.is_file() and rp.suffix.lower() == ".glb":
+                found.add(rp)
+    return sorted(found)
+
+
+LAB_QUANTILES = 64
+_SRGB_TO_XYZ = ((0.4124564, 0.3575761, 0.1804375), (0.2126729, 0.7151522, 0.0721750),
+                (0.0193339, 0.1191920, 0.9503041))
+_D65 = (0.95047, 1.0, 1.08883)
+
+
+def _lab(rgb: tuple[int, int, int]) -> tuple[float, float, float]:
+    """sRGB (0..255) -> linear -> XYZ (D65) -> CIE L*a*b*."""
+    lin = [c / 255.0 for c in rgb]
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in lin]
+    xyz = [sum(m * c for m, c in zip(row, lin)) / w for row, w in zip(_SRGB_TO_XYZ, _D65)]
+
+    def f(t: float) -> float:
+        return t ** (1 / 3) if t > (6 / 29) ** 3 else t / (3 * (6 / 29) ** 2) + 4 / 29
+
+    fx, fy, fz = (f(v) for v in xyz)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def _palette(item_dir: Path, views: tuple[str, ...]) -> list[list[float]] | None:
+    """Per Lab channel, the LAB_QUANTILES quantiles of the foreground (alpha > 127) pixels over
+    `views`; None when no view has any foreground."""
+    from PIL import Image
+
+    counts: dict[tuple, int] = {}
+    for v in views:
+        path = Path(item_dir) / f"{v}.png"
+        if not path.is_file():
+            continue
+        im = Image.open(path).convert("RGBA")
+        for n, (r, g, b, a) in im.getcolors(im.width * im.height) or []:
+            if a > 127:
+                counts[(r, g, b)] = counts.get((r, g, b), 0) + n
+    if not counts:
+        return None
+    labs = [(_lab(c), n) for c, n in counts.items()]
+    total = sum(counts.values())
+    out = []
+    for ch in range(3):
+        pts = sorted((lab[ch], n) for lab, n in labs)
+        qs, i, seen = [], 0, pts[0][1]
+        for k in range(LAB_QUANTILES):
+            target = (k + 0.5) / LAB_QUANTILES * total
+            while seen < target and i + 1 < len(pts):
+                i += 1
+                seen += pts[i][1]
+            qs.append(pts[i][0])
+        out.append(qs)
+    return out
+
+
+def _palette_dist(a: list[list[float]], b: list[list[float]]) -> float:
+    """Sum over L*, a*, b* of the 1D Wasserstein-1 distance between two quantile palettes."""
+    return sum(sum(abs(x - y) for x, y in zip(ca, cb)) / len(ca) for ca, cb in zip(a, b))
+
+
+def set_consistency(item_dirs: list[Path], item_stats: list[dict],
+                    views: tuple[str, ...] = ("front", "threeq", "side", "back")) -> dict:
+    """How much a set of models reads as one family: `mean_lab_dist`, the mean over pairs of
+    their foreground colour palettes' distance in CIE Lab (summed per-channel Wasserstein-1;
+    0 = the same palette); `tri_density_cv`, the coefficient of variation (population std /
+    mean) of triangles per metre of height; and `metallic_spread` / `roughness_spread`
+    (max - min) where stats carry `materials_pbr`. Each None when fewer than two items count."""
+    palettes = [p for p in (_palette(d, views) for d in item_dirs) if p is not None]
+    dists = [_palette_dist(palettes[i], palettes[j]) for i in range(len(palettes)) for j in range(i + 1, len(palettes))]
+    dens = [s["tris"] / max(float(s.get("height_m") or 0.0), 1e-6) for s in item_stats if s and "tris" in s]
+    cv = None
+    if len(dens) >= 2:
+        mean = sum(dens) / len(dens)
+        if mean > 0:
+            cv = round(math.sqrt(sum((d - mean) ** 2 for d in dens) / len(dens)) / mean, 4)
+
+    def spread(key: str) -> float | None:
+        vals = [(s.get("materials_pbr") or {}).get(key) for s in item_stats if s and isinstance(s.get("materials_pbr"), dict)]
+        vals = [float(v) for v in vals if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        return round(max(vals) - min(vals), 4) if len(vals) >= 2 else None
+
+    return {"items": len(item_dirs), "mean_lab_dist": round(sum(dists) / len(dists), 4) if dists else None,
+            "tri_density_cv": cv, "metallic_spread": spread("metallic"), "roughness_spread": spread("roughness")}
+
+
+DISTINCT_VIEWS = ("front", "side", "back")
+# (view of A, view of B, mirror B) for B turned 0, 90, 180 and 270 degrees about Z. Opposite
+# orthographic views are mirror images, and the bench's back camera is a real 180-degree
+# camera, so a model turned 180 degrees shows its front in the back view unmirrored.
+YAW_ALIGNMENTS = {
+    0: (("front", "front", False), ("side", "side", False), ("back", "back", False)),
+    90: (("front", "side", False), ("side", "back", False), ("back", "side", True)),
+    180: (("front", "back", False), ("side", "side", True), ("back", "front", False)),
+    270: (("front", "side", True), ("side", "front", False), ("back", "side", False)),
+}
+
+
+def _masks(item_dir: Path) -> dict:
+    from PIL import Image
+
+    out = {}
+    for v in DISTINCT_VIEWS:
+        path = Path(item_dir) / f"{v}.png"
+        if path.is_file():
+            m = _silhouette(path)
+            out[v] = (m, m.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+    return out
+
+
+def _pair_iou(a: dict, b: dict) -> float:
+    """The highest mean silhouette IoU of a and b over the four yaw alignments (0 when no view compares)."""
+    from PIL import Image
+
+    from ..style import mask_iou
+
+    best = 0.0
+    for pairs in YAW_ALIGNMENTS.values():
+        scores = []
+        for va, vb, flip in pairs:
+            if va not in a or vb not in b:
+                continue
+            ma, mb = a[va][0], b[vb][1 if flip else 0]
+            if mb.size != ma.size:
+                mb = mb.resize(ma.size, Image.Resampling.NEAREST)
+            scores.append(mask_iou(ma.tobytes(), mb.tobytes()))
+        if scores:
+            best = max(best, sum(scores) / len(scores))
+    return best
+
+
+def variant_distinctness(item_dirs: list[Path], item_valid: list[bool], *, iou_max: float = 0.85) -> dict:
+    """How many valid variants are really different shapes. Two variants match by their
+    silhouettes in the cardinal views (front, side, back; the three-quarter view has no
+    counterpart once turned), compared under each of the four quarter turns about Z and taking
+    the best; a variant is kept when it overlaps every variant kept before it by less than
+    `iou_max`. `mean_distinctness` is 1 - the mean pair overlap over valid pairs."""
+    valid = [i for i, ok in enumerate(item_valid) if ok]
+    masks = {i: _masks(item_dirs[i]) for i in valid}
+    ious = {(i, j): _pair_iou(masks[i], masks[j]) for n, i in enumerate(valid) for j in valid[n + 1:]}
+    kept: list[int] = []
+    for i in valid:
+        if all(ious[(k, i)] < iou_max for k in kept):
+            kept.append(i)
+    return {"total": len(item_dirs), "valid": len(valid), "distinct_valid": len(kept), "kept_indices": kept,
+            "max_pair_iou": round(max(ious.values()), 4) if ious else None,
+            "mean_distinctness": round(1.0 - sum(ious.values()) / len(ious), 4) if ious else None}

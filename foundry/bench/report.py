@@ -34,8 +34,20 @@ def flat(row: dict) -> dict:
         "quality": (row.get("judged") or {}).get("quality"),
         "cross_family_quality": (row.get("judged") or {}).get("cross_family_quality"),
         "truth_iou": (row.get("truth_iou") or {}).get("mean"),
-        **revision(row),
+        **revision(row), **multi(row, u.get("cost_usd")),
     }
+
+
+def multi(row: dict, cost) -> dict:
+    """A set or variants run: models delivered, the set's consistency, the variants' distinct count."""
+    sm, vm = row.get("set_metrics") or {}, row.get("variant_metrics") or {}
+    distinct = vm.get("distinct_valid")
+    return {"items_delivered": len(row["items"]) if isinstance(row.get("items"), list) else None,
+            "set_lab_dist": sm.get("mean_lab_dist"), "set_tri_cv": sm.get("tri_density_cv"),
+            "set_floor_passed": sm.get("floor_passed"), "distinct_valid": distinct,
+            "variants_valid": vm.get("valid"), "mean_distinctness": vm.get("mean_distinctness"),
+            "variants_floor_passed": vm.get("floor_passed"),
+            "cost_per_distinct_variant": round(cost / distinct, 4) if cost is not None and distinct else None}
 
 
 def revision(row: dict) -> dict:
@@ -217,12 +229,46 @@ def markdown(suite_name: str, rows: list[dict], baseline: str | None) -> str:
             lines.append(f"| {r['id']} | {_cell(r['r1_cost_usd'], 2)} | {_cell(r['cost_usd'], 2)} | "
                          f"{_cell(r['r1_plus_r2_cost'], 2)} | {_cell(r['r2_over_r1_ratio'], 2)} | "
                          f"{_cell(r['mean_mask_iou'], 3)} | {_cell(r['mean_rgb_l1'], 3)} |")
+    lines += multi_section(rows)
     lines += judges_section(rows)
     n = thinnest_cell(rows)
     if n < 3:
         lines += ["", f"**Small sample:** the thinnest (case, agent, arm) cell has {n} delivered run(s). Treat differences as a "
                       "hint, not a result; three or more cases with repeats are needed to trust a ratio."]
     return "\n".join(lines) + "\n"
+
+
+def _yes(value) -> str:
+    return "-" if value is None else ("yes" if value else "no")
+
+
+def multi_section(rows: list[dict]) -> list[str]:
+    """Per run, the set's consistency and the variants' distinctness; nothing for single-model suites."""
+    lines = []
+    if any(r.get("set_metrics") for r in rows):
+        lines += ["", "## Set consistency", "",
+                  "Lab dist is the mean palette distance between the set's models (0 = the same colours); tri CV is "
+                  "how much triangles per metre vary (0 = the same density). Floor: every model met its limits and "
+                  "the run's judged quality reached the suite's quality_floor.", "",
+                  "| run | models | Lab dist | tri CV | floor |", "|---|---|---|---|---|"]
+        for r in rows:
+            if r.get("set_metrics"):
+                f = flat(r)
+                lines.append(f"| {r['id']} | {_cell(f['items_delivered'], 0)} | {_cell(f['set_lab_dist'], 2)} | "
+                             f"{_cell(f['set_tri_cv'], 3)} | {_yes(f['set_floor_passed'])} |")
+    if any(r.get("variant_metrics") for r in rows):
+        lines += ["", "## Variants", "",
+                  "Valid variants met their limits; distinct valid ones differ in silhouette from every one kept "
+                  "before them (under any quarter turn). A run under the quality floor keeps no distinct variants.", "",
+                  "| run | valid | distinct valid | cost / distinct | mean distinctness | floor |",
+                  "|---|---|---|---|---|---|"]
+        for r in rows:
+            if r.get("variant_metrics"):
+                f = flat(r)
+                lines.append(f"| {r['id']} | {_cell(f['variants_valid'], 0)} | {_cell(f['distinct_valid'], 0)} | "
+                             f"{_cell(f['cost_per_distinct_variant'], 2)} | {_cell(f['mean_distinctness'], 2)} | "
+                             f"{_yes(f['variants_floor_passed'])} |")
+    return lines
 
 
 def _by_judge(row: dict) -> dict:
@@ -264,7 +310,8 @@ def judges_section(rows: list[dict]) -> list[str]:
 # transcripts or paths. A key not listed here is dropped.
 PUBLISH_ROW_KEYS = ("id", "case", "arm", "agent", "repeat", "delivered", "limits_ok", "limits", "stats",
                     "truth_iou", "preservation", "r1_id", "r1_cost_usd", "r1_plus_r2_cost", "r2_over_r1_ratio",
-                    "usage", "timing", "judged")
+                    "usage", "timing", "judged", "items", "set_metrics", "variant_metrics")
+PUBLISH_ITEM_KEYS = ("path", "score_dir", "stats", "limits", "limits_ok")
 PUBLISH_TIMING_KEYS = ("seconds", "exit", "timed_out")
 PUBLISH_USAGE_KEYS = ("finished", "cost_usd", "seconds", "api_seconds", "turns", "tokens", "tool_calls",
                       "tool_errors", "looks", "forbidden")
@@ -314,6 +361,8 @@ def scrub_results(payload: dict, *, root: Path | None = None) -> dict:
         for key, keys in (("timing", PUBLISH_TIMING_KEYS), ("usage", PUBLISH_USAGE_KEYS), ("judged", PUBLISH_JUDGED_KEYS)):
             if key in kept:
                 kept[key] = _pick(kept[key], keys)
+        if isinstance(kept.get("items"), list):  # paths are relative to the run folder; anything else is cut
+            kept["items"] = [_pick(it, PUBLISH_ITEM_KEYS) for it in kept["items"]]
         by_judge = (kept.get("judged") or {}).get("by_judge")
         if isinstance(by_judge, dict):
             kept["judged"]["by_judge"] = {name: _pick(j, PUBLISH_BY_JUDGE_KEYS) for name, j in by_judge.items()}

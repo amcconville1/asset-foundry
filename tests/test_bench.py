@@ -1410,3 +1410,293 @@ def test_report_judges_section_only_with_named_judges_and_publish_keeps_it(tmp_p
     judged = report.scrub_results({"suite": "demo", "rows": rows})["rows"][0]["judged"]
     assert set(judged["by_judge"]["ana"]) == {"family", "criteria", "passes", "quality"}
     assert "private" not in json.dumps(judged) and "## Judges" in report.markdown("demo", got["rows"], None)
+
+
+# --- multi-deliverable suites: a matching set, a round of variants -----------
+
+SINGLE_ONE = SUITE.replace("repeats = 2", "repeats = 1")
+
+
+def multi_suite(tmp_path: Path, mode: str = "set", head: str = 'deliverables = ["deliver/*.glb"]\nmin_count = 2',
+                case: str = "") -> Path:
+    text = SINGLE_ONE.replace('deliverable = "deliver/model.glb"', f'mode = "{mode}"\n{head}')
+    text = text.replace("limits = { max_tris = 500 }", "limits = { max_tris = 500 }\n" + case)
+    return make_suite(tmp_path, text)
+
+
+def test_set_and_variants_suites_load_and_prepare_a_deliverables_note(tmp_path):
+    s = suites.load(multi_suite(tmp_path / "a"))
+    assert (s["mode"], s["quality_floor"], s["distinct_iou_max"]) == ("set", 5.0, 0.85)
+    assert s["cases"]["sword"]["deliverables"] == ["deliver/*.glb"] and s["cases"]["sword"]["min_count"] == 2
+    out = tmp_path / "out_a"
+    suites.prepare(s, out)
+    task = (out / "runs" / "sword-foundry-small-r1" / "TASK.md").read_text(encoding="utf-8")
+    assert "## Deliverables" in task and "at least 2" in task and "`deliver/*.glb`" in task
+
+    v = suites.load(multi_suite(tmp_path / "b", "variants", 'quality_floor = 6\ndistinct_iou_max = 0.8',
+                                'deliverables = ["deliver/a.glb", "deliver/b.glb", "deliver/c.glb"]'))
+    assert v["mode"] == "variants" and v["quality_floor"] == 6.0 and v["distinct_iou_max"] == 0.8
+    assert v["cases"]["sword"]["min_count"] is None and suites.needed(v["cases"]["sword"]) == 3
+    suites.prepare(v, tmp_path / "out_b")
+    task = (tmp_path / "out_b" / "runs" / "sword-foundry-small-r1" / "TASK.md").read_text(encoding="utf-8")
+    assert "at least 3" in task and "`deliver/c.glb`" in task
+
+    single = suites.load(make_suite(tmp_path / "c", SINGLE_ONE))
+    assert single["mode"] == "single" and single["cases"]["sword"]["deliverables"] is None
+    suites.prepare(single, tmp_path / "out_c")
+    assert "## Deliverables" not in (tmp_path / "out_c" / "runs" / "sword-foundry-small-r1" / "TASK.md").read_text()
+
+
+@pytest.mark.parametrize("mode,head,case,match", [
+    ("solo", 'deliverables = ["a.glb"]', "", "mode = 'solo'.*allowed"),
+    ("single", 'deliverables = ["a.glb"]', "", r"\[suite\] deliverables: only for mode"),
+    ("single", "", "min_count = 2", r"\[cases.sword\] min_count: only for mode"),
+    ("set", "", "", r"\[cases.sword\]: mode = 'set' needs deliverables"),
+    ("variants", 'deliverables = []', "", "non-empty list"),
+    ("set", 'deliverables = ["../x.glb"]', "", "no '..'"),
+    ("set", 'deliverables = ["/abs/x.glb"]', "", "not absolute"),
+    ("set", 'deliverables = ["a.glb"]\nmin_count = 0', "", "min_count = 0"),
+    ("set", 'deliverables = ["a.glb"]\nmin_count = true', "", "min_count = True"),
+    ("set", 'deliverables = ["a.glb"]\nquality_floor = 11', "", r"quality_floor = 11.*\[0.0, 10.0\]"),
+    ("set", 'deliverables = ["a.glb"]\nquality_floor = true', "", "quality_floor = True"),
+    ("variants", 'deliverables = ["a.glb"]\ndistinct_iou_max = 1.0', "", r"distinct_iou_max = 1.0.*\(0.0, 1.0\)"),
+    ("variants", 'deliverables = ["a.glb"]\ndistinct_iou_max = 0', "", "distinct_iou_max = 0"),
+    ("set", 'deliverables = ["a.glb"]\nstart_from = "r1"', "", "start_from cannot be combined"),
+    ("set", 'deliverables = ["a.glb"]', 'mode = "set"', "unknown key"),
+])
+def test_multi_deliverable_suite_errors_say_what_is_allowed(tmp_path, mode, head, case, match):
+    with pytest.raises(ValueError, match=match):
+        suites.load(multi_suite(tmp_path, mode, head, case))
+
+
+def test_expand_deliverables_globs_lists_and_refuses_escapes(tmp_path):
+    run = tmp_path / "run"
+    for name in ("deliver/b.glb", "deliver/a.glb", "deliver/notes.txt", "extra/c.glb"):
+        (run / name).parent.mkdir(parents=True, exist_ok=True)
+        (run / name).write_bytes(b"glTF")
+    (tmp_path / "outside.glb").write_bytes(b"glTF")
+    root = run.resolve()
+    assert measure.expand_deliverables(run, ["deliver/*.glb"]) == [root / "deliver/a.glb", root / "deliver/b.glb"]
+    assert measure.expand_deliverables(run, ["extra/c.glb", "deliver/a.glb", "deliver/*.glb", "deliver/missing.glb"]) == [
+        root / "deliver/a.glb", root / "deliver/b.glb", root / "extra/c.glb"]
+    assert measure.expand_deliverables(run, ["**/*.glb"]) == [root / "deliver/a.glb", root / "deliver/b.glb",
+                                                              root / "extra/c.glb"]
+    for bad in ("../outside.glb", str(tmp_path / "outside.glb"), "deliver/../../outside.glb"):
+        with pytest.raises(ValueError, match="leaves the run folder"):
+            measure.expand_deliverables(run, [bad])
+
+
+def views(item: Path, rgb=(200, 40, 40), boxes=None, size=(40, 50)) -> Path:
+    """Front/threeq/side/back renders, each one box (or `boxes[view]`) in one colour."""
+    boxes = boxes or {}
+    for v in ("front", "threeq", "side", "back"):
+        render(item / f"{v}.png", [(boxes.get(v, (10, 10, 30, 40)), rgb)], size=size)
+    return item
+
+
+def test_set_consistency_palette_distance_and_triangle_density_cv(tmp_path):
+    red, red2, blue = views(tmp_path / "r"), views(tmp_path / "r2"), views(tmp_path / "b", (40, 40, 200))
+    stats = [{"tris": 100, "height_m": 1.0}, {"tris": 300, "height_m": 3.0}]
+    same = measure.set_consistency([red, red2], stats)
+    assert same["mean_lab_dist"] == 0.0 and same["tri_density_cv"] == 0.0 and same["items"] == 2
+    apart = measure.set_consistency([red, blue], [{"tris": 100, "height_m": 1.0}, {"tris": 300, "height_m": 1.0}])
+    assert apart["mean_lab_dist"] > 50  # red and blue are far apart in a* and b*
+    assert apart["tri_density_cv"] == 0.5  # densities 100 and 300: std 100 over mean 200
+    assert apart["metallic_spread"] is None
+    pbr = measure.set_consistency([red, blue], [{"tris": 1, "height_m": 0.0, "materials_pbr": {"metallic": 0.2, "roughness": 0.5}},
+                                                {"tris": 1, "height_m": 0.0, "materials_pbr": {"metallic": 0.9, "roughness": 0.5}}])
+    assert pbr["metallic_spread"] == 0.7 and pbr["roughness_spread"] == 0.0
+    lone = measure.set_consistency([red, tmp_path / "nothing"], [stats[0], None])
+    assert lone["mean_lab_dist"] is None and lone["tri_density_cv"] is None
+    assert measure._lab((255, 255, 255))[0] == pytest.approx(100.0, abs=0.01)
+
+
+# an asymmetric model: an L in front (mirrored from behind), a different L from the side
+FRONT, SIDE = [(4, 4, 14, 46), (14, 36, 36, 46)], [(20, 4, 30, 46), (4, 4, 20, 14)]
+
+
+def shaped(item: Path, front: list, side: list, back: list) -> Path:
+    """Front, side and back renders, each a list of boxes as that camera sees them."""
+    for v, bxs in (("front", front), ("side", side), ("back", back), ("threeq", front)):
+        render(item / f"{v}.png", [(b, (90, 90, 90)) for b in bxs], size=(40, 50))
+    return item
+
+
+def mirror(boxes: list, w: int = 40) -> list:
+    return [(w - x1, y0, w - x0, y1) for x0, y0, x1, y1 in boxes]
+
+
+def test_variant_distinctness_counts_turned_duplicates_once(tmp_path):
+    a = shaped(tmp_path / "a", FRONT, SIDE, mirror(FRONT))
+    same = shaped(tmp_path / "same", FRONT, SIDE, mirror(FRONT))
+    # the same model turned 90 degrees: its side camera sees a's front, its back camera a's side
+    turn90 = shaped(tmp_path / "t90", mirror(SIDE), FRONT, SIDE)
+    # turned 180: the front camera sees a's back, the back camera a's front, the side is mirrored
+    turn180 = shaped(tmp_path / "t180", mirror(FRONT), mirror(SIDE), FRONT)
+    # turned 270: the front camera sees a's side, the side camera a's back
+    turn270 = shaped(tmp_path / "t270", SIDE, mirror(FRONT), mirror(SIDE))
+    other = shaped(tmp_path / "o", [(15, 0, 25, 50)], [(0, 20, 40, 30)], [(15, 0, 25, 50)])
+    for twin in (same, turn90, turn180, turn270):
+        got = measure.variant_distinctness([a, twin], [True, True])
+        assert got["distinct_valid"] == 1 and got["kept_indices"] == [0], twin.name
+        assert got["max_pair_iou"] == 1.0 and got["mean_distinctness"] == 0.0
+    # a 180-degree turn shows the front unmirrored in the back camera: mirroring it as well
+    # would miss this duplicate (mean over the three views under 0.85)
+    from foundry.style import mask_iou
+    ma, mt = measure._masks(a), measure._masks(turn180)
+    wrong = [mask_iou(ma[va][0].tobytes(), mt[vb][1].tobytes())
+             for va, vb in (("front", "back"), ("side", "side"), ("back", "front"))]
+    assert sum(wrong) / 3 < 0.85
+    got = measure.variant_distinctness([a, other], [True, True])
+    assert got["distinct_valid"] == 2 and got["kept_indices"] == [0, 1] and got["max_pair_iou"] < 0.85
+    got = measure.variant_distinctness([a, same, other], [False, True, True], iou_max=0.85)
+    assert (got["total"], got["valid"], got["distinct_valid"], got["kept_indices"]) == (3, 2, 2, [1, 2])
+    lone = measure.variant_distinctness([a, other], [True, False])
+    assert lone["distinct_valid"] == 1 and lone["max_pair_iou"] is None and lone["mean_distinctness"] is None
+
+
+def fake_item_measure(calls: list, tris=(12, 40)):
+    """measure.measure for a multi-deliverable run: item n gets `tris[n]` and a box drawn n wide."""
+    def go(blender, glb, out_dir, frame=None):
+        n = int(out_dir.name.split("_")[1])
+        calls.append(out_dir.name)
+        boxes = {"front": (10, 10, 30 + 20 * n, 40), "side": (10, 10 + 30 * n, 30, 90), "back": (10, 10, 30 + 20 * n, 40)}
+        for v in bench_cli.STATIC_VIEWS:
+            render(out_dir / f"{v}.png", [(boxes.get(v, (10, 10, 30, 40)), (200, 40 + 150 * n, 40))])
+        stats = {"tris": tris[n], "height_m": 1.0, "armatures": 1, "deforming_bones": 1, "skinned_vert_share": 1.0,
+                 "bone_parented_meshes": 0, "mesh_checks": {}}
+        (out_dir / "stats.json").write_text(json.dumps(stats), encoding="utf-8")
+        return stats
+    return go
+
+
+def multi_run(tmp_path: Path, mode: str, models=("a", "b"), head='deliverables = ["deliver/*.glb"]\nmin_count = 2',
+              judge_cmd: str | None = None):
+    path = multi_suite(tmp_path, mode, head)
+    if judge_cmd:
+        text = path.read_text(encoding="utf-8").replace("passes = 2", f"passes = 1\ncmd = '{judge_cmd}'")
+        path.write_text(text, encoding="utf-8")
+    s = suites.load(path)
+    out = tmp_path / "out"
+    suites.prepare(s, out)
+    run = suites.matrix(s)[0]
+    for m in models:
+        glb = out / "runs" / run["id"] / "deliver" / f"{m}.glb"
+        glb.parent.mkdir(exist_ok=True)
+        glb.write_bytes(b"glTF")
+    return s, out, run
+
+
+def test_score_run_measures_each_item_and_needs_the_count(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(measure, "measure", fake_item_measure(calls))
+    s, out, run = multi_run(tmp_path, "set")
+    row = bench_cli.score_run(s, out, run, "blender")
+    assert calls == ["item_00", "item_01"] and row["delivered"] and row["limits_ok"] and row["error"] is None
+    assert [it["path"] for it in row["items"]] == ["deliver/a.glb", "deliver/b.glb"]
+    assert [it["score_dir"] for it in row["items"]] == ["item_00", "item_01"]
+    assert row["stats"] == {"items": 2, "tris": 52}
+    sm = row["set_metrics"]
+    assert sm["floor_passed"] and not sm["quality_checked"] and sm["mean_lab_dist"] > 0 and sm["tri_density_cv"] > 0
+    bench_cli.score_run(s, out, run, "blender")
+    assert len(calls) == 2  # unchanged models are not measured again
+
+    monkeypatch.setattr(measure, "measure", fake_item_measure(calls, tris=(12, 900)))  # over max_tris = 500
+    for f in (out / "scores" / run["id"]).glob("item_*/stats.json"):
+        f.unlink()
+    row = bench_cli.score_run(s, out, run, "blender")
+    assert row["delivered"] and not row["limits_ok"] and [it["limits_ok"] for it in row["items"]] == [True, False]
+    assert not row["set_metrics"]["floor_passed"]
+
+    s1, out1, run1 = multi_run(tmp_path / "short", "variants", models=("a",))
+    row = bench_cli.score_run(s1, out1, run1, "blender")
+    assert not row["delivered"] and not row["limits_ok"]
+    assert row["error"] == "delivered 1/2 items for ['deliver/*.glb']"
+    assert row["stats"] == {"items": 1, "tris": 12}
+    assert row["variant_metrics"]["valid"] == 1 and not row["variant_metrics"]["floor_passed"]
+
+    s2, out2, run2 = multi_run(tmp_path / "list", "variants",
+                               head='deliverables = ["deliver/a.glb", "deliver/b.glb", "deliver/c.glb"]')
+    row = bench_cli.score_run(s2, out2, run2, None)  # no Blender: delivered is counted, nothing measured
+    assert row["error"] == "delivered 2/3 items for ['deliver/a.glb', 'deliver/b.glb', 'deliver/c.glb']"
+    assert row["stats"] is None and not row["limits_ok"]
+
+
+def test_apply_quality_floor_after_judging(tmp_path):
+    def vrow(q):
+        return {"judged": {"quality": q} if q is not None else None,
+                "variant_metrics": {"valid": 3, "distinct_valid": 3, "kept_indices": [0, 1, 2], "floor_passed": True,
+                                    "quality_checked": False}}
+    unjudged = vrow(None)
+    bench_cli.apply_quality_floor(unjudged, "variants", 5.0)
+    assert unjudged["variant_metrics"]["distinct_valid"] == 3 and not unjudged["variant_metrics"]["quality_checked"]
+    good = vrow(6.0)
+    bench_cli.apply_quality_floor(good, "variants", 5.0)
+    vm = good["variant_metrics"]
+    assert vm["quality_checked"] and vm["floor_passed"] and vm["distinct_valid"] == 3
+    poor = vrow(4.5)
+    bench_cli.apply_quality_floor(poor, "variants", 5.0, distinct_iou_max=0.8)
+    vm = poor["variant_metrics"]
+    assert vm["quality_checked"] and not vm["floor_passed"] and vm["distinct_valid"] == 0 and vm["kept_indices"] == []
+    assert vm["valid"] == 3  # still valid meshes; they just do not count as distinct
+    set_row = {"judged": {"quality": 4.0}, "set_metrics": {"mean_lab_dist": 3.0, "floor_passed": True}}
+    bench_cli.apply_quality_floor(set_row, "set", 5.0)
+    assert not set_row["set_metrics"]["floor_passed"] and set_row["set_metrics"]["mean_lab_dist"] == 3.0
+    single = {"judged": {"quality": 1.0}}
+    bench_cli.apply_quality_floor(single, "single", 5.0)
+    assert single == {"judged": {"quality": 1.0}}
+
+
+def test_multi_deliverable_score_judges_every_item_floors_and_reports(tmp_path, monkeypatch, capsys):
+    script = tmp_path / "judge.py"
+    script.write_text("import json, sys\np = json.load(sys.stdin)\n"
+                      "print(json.dumps({'scores': {k: {c: 4 for c in p['criteria']} for k in p['candidates']}}))\n",
+                      encoding="utf-8")
+    cmd = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+    monkeypatch.setattr(measure, "measure", fake_item_measure([], tris=(12, 40, 60)))
+    s, out, run = multi_run(tmp_path, "variants", models=("a", "b", "c"), judge_cmd=cmd)
+    monkeypatch.setattr(bench_cli.blender_run, "find", lambda _: "blender")
+    (out / "logs").mkdir()
+    transcript(out / "logs" / f"{run['id']}.jsonl", 3.0, 100)
+    assert bench_cli.main([str(s["root"] / "suite.toml"), "score", "--out", str(out)]) == 0
+    rows = json.loads((out / "results.json").read_text(encoding="utf-8"))["rows"]
+    r = next(x for x in rows if x["id"] == run["id"])
+    assert r["judged"]["quality"] == 4.0
+    vm = r["variant_metrics"]
+    assert vm["valid"] == 3 and vm["quality_checked"] and not vm["floor_passed"] and vm["distinct_valid"] == 0
+    from PIL import Image
+    strip_png = next((out / "judge" / "sword" / "pass1").glob("[A-Z].png"))
+    w, h = Image.open(strip_png).size
+    cell_h = max(120, min(280, 1400 // 3))
+    assert h == 30 + 3 * (cell_h + 10)  # one row per delivered model, none left out
+    payload = json.loads((out / "judge" / "sword" / "pass1" / "payload.json").read_text(encoding="utf-8"))
+    assert payload["mode"] == "variants"
+
+    good = {**r, "id": "good", "variant_metrics": {**vm, "distinct_valid": 2, "valid": 3, "floor_passed": True,
+                                                    "mean_distinctness": 0.4}}
+    set_row = {"id": "set1", "case": "sword", "arm": "baseline", "agent": "small", "repeat": 1, "delivered": True,
+               "limits_ok": True, "usage": {"cost_usd": 2.0}, "items": [{"path": "deliver/a.glb"}] * 4,
+               "set_metrics": {"mean_lab_dist": 7.25, "tri_density_cv": 0.125, "floor_passed": True}}
+    f = report.flat(good)
+    assert f["items_delivered"] == 3 and f["distinct_valid"] == 2 and f["cost_per_distinct_variant"] == 1.5
+    assert report.flat(r)["cost_per_distinct_variant"] is None
+    fs = report.flat(set_row)
+    assert (fs["items_delivered"], fs["set_lab_dist"], fs["set_tri_cv"], fs["set_floor_passed"]) == (4, 7.25, 0.125, True)
+    assert report.flat(row("x", "foundry", 1.0, 10, 60, 5.0))["items_delivered"] is None
+    text = report.markdown("demo", [r, good, set_row], "baseline")
+    assert "## Set consistency" in text and "| set1 | 4 | 7.25 | 0.125 | yes |" in text
+    assert "## Variants" in text and "| good | 3 | 2 | 1.50 | 0.40 | yes |" in text
+    assert f"| {r['id']} | 3 | 0 | - |" in text
+    plain = report.markdown("demo", [row("x", "foundry", 1.0, 10, 60, 5.0)], "baseline")
+    assert "## Set consistency" not in plain and "## Variants" not in plain
+
+    raw = {"suite": "demo", "rows": [{**r, "items": [{**it, "error": "boom at " + FAKE_HOME,
+                                                       "stats": {**it["stats"], "file": FAKE_HOME + "\\a.glb"}}
+                                                      for it in r["items"]]}, set_row]}
+    pub = report.scrub_results(raw, root=tmp_path)
+    p0 = pub["rows"][0]
+    assert p0["variant_metrics"] == vm and pub["rows"][1]["set_metrics"] == set_row["set_metrics"]
+    assert [it["path"] for it in p0["items"]] == ["deliver/a.glb", "deliver/b.glb", "deliver/c.glb"]
+    assert all(set(it) <= set(report.PUBLISH_ITEM_KEYS) for it in p0["items"])
+    text = json.dumps(pub)
+    assert not [bit for bit in PRIVATE_BITS if bit in text] and str(tmp_path) not in text
