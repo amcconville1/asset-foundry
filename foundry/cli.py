@@ -13,6 +13,32 @@ from .catalog import Catalog, CatalogError, parse_round
 from .review.server import DEFAULT_PORT
 
 
+RIG_EPILOG = """spec JSON keys (all optional):
+  name          rig name (default "humanoid_rig")
+  proportions   metres/degrees: height, hip_height, shoulder_height, shoulder_width,
+                hip_width, a_pose_deg (0..60); unknown keys are rejected
+  features      look choices: shading, torso_garment, hem_style, collar_style,
+                sleeve_style, boot_style, head_style, belt_style
+  extensions    forearm_twist (bool), cloth_chains (presets or objects); core bones unchanged
+  materials     slot -> [r, g, b] in 0..1 (tunic, trousers, leather, accent)
+  body_style    body build (default "heroic")
+  render_size   render pixel size (default 512)
+
+example: examples/rig_hero.json    full reference: foundry guide
+"""
+
+ANIM_EPILOG = """spec JSON keys:
+  rig           rig .glb path, relative to the spec (required unless --rig)
+  clips         non-empty list; each clip has name, kind, frames, loop, events
+                kind: poses (keys of named poses), cycle (stride_length, lift_height),
+                swing, additive, retarget, compose
+  poses         named poses reused by clip keys (drop, twist, hand_r, hand_l, aim_r)
+  name, fps     bundle name (default "animations"), frames per second (default 30)
+  bone_map, props, armor, family, brief, lineage   optional
+
+example: examples/anim_basic.json    full reference: foundry guide
+"""
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="foundry", description="Recipe-built 3D assets in variant rounds.")
     ap.add_argument("--profile", default=os.environ.get("FOUNDRY_PROFILE"), help="profile .toml (or $FOUNDRY_PROFILE)")
@@ -106,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--dir", dest="direct_dir", default=None, help="preview an animation/rig output folder directly")
     v.add_argument("--no-open", action="store_true")
 
-    rg = sub.add_parser("rig", parents=[sub_common], help="build a procedural humanoid rig .glb from a spec")
+    rg = sub.add_parser("rig", parents=[sub_common], help="build a procedural humanoid rig .glb from a spec",
+                        epilog=RIG_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     rg.add_argument("spec")
     rg.add_argument("--out", required=True, help="output folder for rig.glb and renders")
     rg.add_argument("--no-render", action="store_true", help="skip workbench renders")
@@ -129,7 +156,8 @@ def main(argv: list[str] | None = None) -> int:
     cr.add_argument("--gpu-python", default=os.environ.get("FOUNDRY_GPU_PYTHON"), help="CUDA venv python for [gen3d]")
     cr.add_argument("--no-render", action="store_true", help="skip studio turnaround renders")
 
-    an = sub.add_parser("anim", parents=[sub_common], help="bake poses, cycles and additive clips onto a rig")
+    an = sub.add_parser("anim", parents=[sub_common], help="bake poses, cycles and additive clips onto a rig",
+                        epilog=ANIM_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     an.add_argument("spec")
     an.add_argument("--out", default=None, help="output folder for animations.glb, preview.glb and anim_sheet.png (required unless --check)")
     an.add_argument("--check", action="store_true", help="validate and expand spec in pure Python without launching Blender")
