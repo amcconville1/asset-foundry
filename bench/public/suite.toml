@@ -1,0 +1,70 @@
+# Public suite: six small objects whose references anyone may publish.
+# Every reference was drawn by `generate.py` in this folder from a made-up procedural mesh
+# (plain Python and Pillow, no foundry code, no recipe), and is CC0-1.0: see each case's
+# SOURCE.md. Neither arm has a head start on these shapes. Three cases also carry the
+# mesh's own renders in `truth/`, scored as silhouette overlap (`truth_iou`).
+#
+#   python bench/public/generate.py                                    # redraw the references
+#   python -m foundry.bench bench/public/suite.toml prepare --out ../bench-out/public
+#   python -m foundry.bench bench/public/suite.toml run     --out ../bench-out/public
+#   python -m foundry.bench bench/public/suite.toml score   --out ../bench-out/public
+#   python -m foundry.bench bench/public/suite.toml report  --out ../bench-out/public --publish
+
+[suite]
+name = "public"
+task = "task.md"
+repeats = 2
+deliverable = "deliver/model.glb"
+notes = "deliver/NOTES.md"
+baseline = "baseline"
+
+[limits]
+max_tris = 6000
+
+# An agent is any command run inside the run folder (see ../props/suite.toml for the keys).
+[agents.opus]
+cmd = 'claude -p "{prompt}" --model opus --effort high --safe-mode --output-format stream-json --verbose --allowedTools "Bash,PowerShell,Read,Write,Edit,Glob,Grep" --disallowedTools "WebFetch,WebSearch,Agent" {arm_flags}'
+transcript = "stream-json"
+dir_flag = '--add-dir "{dir}"'
+timeout_min = 90
+
+[arms.foundry]
+brief = "arms/foundry.md"
+files = ["profile.toml"]
+dirs = ["{foundry}"]
+
+[arms.baseline]
+brief = "arms/baseline.md"
+forbid = ["foundry ", "{foundry}"]   # a tool call containing either marks the run contaminated
+
+[cases.chalice]
+reference = "cases/chalice/reference.png"
+truth_dir = "cases/chalice/truth"
+note = "About 0.32 m tall."
+
+[cases.lantern]
+reference = "cases/lantern/reference.png"
+truth_dir = "cases/lantern/truth"
+note = "About 0.47 m tall, handle included."
+
+[cases.pillar]
+reference = "cases/pillar/reference.png"
+truth_dir = "cases/pillar/truth"
+note = "About 1.8 m tall."
+
+[cases.anvil]
+reference = "cases/anvil/reference.png"
+note = "About 0.67 m long, horn included."
+
+[cases.shield]
+reference = "cases/shield/reference.png"
+note = "About 0.88 m across, standing on its rim."
+
+[cases.crate]
+reference = "cases/crate/reference.png"
+note = "About 0.66 m tall."
+
+[judge]
+cmd = ['python "{foundry}/bench/judges/agent_judge.py" --agent "claude -p --model opus --safe-mode --allowedTools Read"']
+criteria = ["silhouette", "proportions", "parts_present", "materials", "mesh_quality", "overall"]
+passes = 2

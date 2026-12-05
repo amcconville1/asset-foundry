@@ -11,6 +11,7 @@ import argparse
 import json
 import sys
 import shutil
+from datetime import date
 from pathlib import Path
 
 from .. import blender_run
@@ -192,7 +193,13 @@ def step_report(s: dict, out: Path, args) -> int:
     results = out / "results.json"
     if not results.is_file():
         raise FileNotFoundError(f"{results} not found; run the `score` step first")
-    rows = _read(results)["rows"]
+    raw = _read(results)
+    if args.publish:
+        unsourced = [name for name, c in s["cases"].items() if not (c["reference"].parent / "SOURCE.md").is_file()]
+        if unsourced:
+            raise ValueError(f"--publish: case(s) {unsourced} have no SOURCE.md beside their reference image; "
+                             "only references with a stated source and licence (e.g. CC0-1.0) can be published")
+    rows = raw["rows"]
     text = report.markdown(s["name"], rows, s["baseline"])
     (out / "report.md").write_text(text, encoding="utf-8")
     print(text)
@@ -201,7 +208,24 @@ def step_report(s: dict, out: Path, args) -> int:
         report.append_ledger(ledger, s["name"], rows, s["baseline"], report.foundry_rev(FOUNDRY_ROOT))
         print(f"ledger: {ledger}")
     print(f"report: {out / 'report.md'}")
+    if args.publish:
+        publish(s, out, raw, Path(args.publish_dir).resolve() if args.publish_dir
+                else FOUNDRY_ROOT / "docs" / "bench" / s["name"] / date.today().isoformat())
     return 0
+
+
+def publish(s: dict, out: Path, raw: dict, pub: Path) -> None:
+    """Scrubbed results.json and report.md, and the judges' boards: never models, logs or notes."""
+    scrubbed = report.scrub_results(raw, root=FOUNDRY_ROOT)
+    pub.mkdir(parents=True, exist_ok=True)
+    (pub / "results.json").write_text(json.dumps(scrubbed, indent=1) + "\n", encoding="utf-8")
+    (pub / "report.md").write_text(report.markdown(s["name"], scrubbed["rows"], s["baseline"]), encoding="utf-8")
+    for case in s["cases"]:
+        for board in sorted((out / "judge" / case).glob("pass*/board.png")):
+            target = pub / "judge" / case / board.parent.name / "board.png"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(board, target)
+    print(f"published: {pub}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -215,6 +239,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-render", action="store_true", help="score: skip Blender (cost numbers only)")
     ap.add_argument("--no-judge", action="store_true", help="score: skip the judge command")
     ap.add_argument("--no-ledger", action="store_true", help="report: don't append a ledger line")
+    ap.add_argument("--publish", action="store_true",
+                    help="report: also write scrubbed results.json, report.md and judge boards for the repo's docs "
+                         "(every case needs a SOURCE.md beside its reference)")
+    ap.add_argument("--publish-dir", help="report --publish: where to write (default docs/bench/<suite>/<today>)")
     args = ap.parse_args(argv)
     steps = {"prepare": step_prepare, "run": step_run, "score": step_score, "report": step_report}
     try:

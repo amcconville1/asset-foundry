@@ -50,6 +50,16 @@ person's eye is the verdict.
 - Every report appends a line to the ledger with the foundry's commit, so the same suite
   can be compared before and after a change to the foundry.
 
+## Publish results
+
+`report --publish` also writes `results.json`, `report.md` and the judges' `board.png`
+images to `docs/bench/<suite>/<date>/` (or `--publish-dir`). Rows keep only an allowlist of
+numbers and checks: no `friction`, `error`, judge notes, transcripts, logs or models, and
+any home-folder path or private email left in a string is replaced with `<redacted>`.
+It refuses a suite whose cases lack a `SOURCE.md` beside the reference, so only references
+with a stated source and licence are published. Run `python tools/check_private.py` before
+committing the result.
+
 ## Suites and cases
 
 A suite is a TOML file beside its task text, arm briefs and cases (`props/suite.toml`
@@ -58,6 +68,11 @@ documents every key). A case is one reference image plus limits.
 - `props/` ships with the repo: three small objects whose references were rendered from the
   example recipes. The foundry arm has a head start on those shapes, so use it to track
   cost and speed across foundry versions, not to compare quality between arms.
+- `public/` ships with the repo too: six objects (chalice, lantern, pillar, anvil, shield,
+  crate) drawn by `public/generate.py` from made-up procedural meshes, with plain Python and
+  Pillow and no foundry code, so neither arm has a head start. Every reference is CC0-1.0
+  (each case's `SOURCE.md` says so); chalice, lantern and pillar also carry `truth/` renders
+  scored as silhouette overlap. Rerun `python bench/public/generate.py` to redraw them.
 - For a fair quality comparison, make a suite in your own project from references the
   foundry did not make (concept art, photos of your own, sketches) and keep it there: this
   repo is public and takes no project data. Aim for five or more cases across what you

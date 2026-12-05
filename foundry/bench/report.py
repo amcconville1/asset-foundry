@@ -4,6 +4,7 @@ the same suite can be compared across versions of the foundry."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import random
 import statistics
@@ -218,6 +219,63 @@ def markdown(suite_name: str, rows: list[dict], baseline: str | None) -> str:
         lines += ["", f"**Small sample:** the thinnest (case, agent, arm) cell has {n} delivered run(s). Treat differences as a "
                       "hint, not a result; three or more cases with repeats are needed to trust a ratio."]
     return "\n".join(lines) + "\n"
+
+
+# What `report --publish` keeps of a results row: numbers and checks, never notes, errors,
+# transcripts or paths. A key not listed here is dropped.
+PUBLISH_ROW_KEYS = ("id", "case", "arm", "agent", "repeat", "delivered", "limits_ok", "limits", "stats",
+                    "truth_iou", "preservation", "r1_id", "r1_cost_usd", "r1_plus_r2_cost", "r2_over_r1_ratio",
+                    "usage", "timing", "judged")
+PUBLISH_TIMING_KEYS = ("seconds", "exit", "timed_out")
+PUBLISH_USAGE_KEYS = ("finished", "cost_usd", "seconds", "api_seconds", "turns", "tokens", "tool_calls",
+                      "tool_errors", "looks", "forbidden")
+PUBLISH_JUDGED_KEYS = ("criteria", "passes", "quality")   # never the judges' notes
+REDACTED = "<redacted>"
+_CHECK_PRIVATE = Path(__file__).resolve().parents[2] / "tools" / "check_private.py"
+
+
+def _private_patterns():
+    """HOME_PATH, EMAIL and ALLOWED_EMAIL from the repo's own pre-commit check, so a published
+    file is held to exactly the rules that check enforces."""
+    if not _CHECK_PRIVATE.is_file():
+        raise FileNotFoundError(f"{_CHECK_PRIVATE} not found; publish from a checkout of the foundry repo")
+    spec = importlib.util.spec_from_file_location("_foundry_check_private", _CHECK_PRIVATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.HOME_PATH, mod.EMAIL, mod.ALLOWED_EMAIL
+
+
+def _pick(obj, keys):
+    return {k: obj[k] for k in keys if k in obj} if isinstance(obj, dict) else obj
+
+
+def scrub_results(payload: dict, *, root: Path | None = None) -> dict:
+    """A copy of results.json fit to publish: the same {"suite", "rows"} shape, each row cut to
+    the allowlisted keys (dropping friction, error and the judges' notes), and every string left
+    with `root` written as `<foundry>`, home-folder paths and non-no-reply emails as `<redacted>`."""
+    home, email, allowed = _private_patterns()
+    roots = sorted({str(root), Path(root).as_posix()}, key=len, reverse=True) if root is not None else []
+
+    def clean(value):
+        if isinstance(value, str):
+            for r in roots:
+                value = value.replace(r, "<foundry>")
+            value = home.sub(REDACTED, value)
+            return email.sub(lambda m: m.group(0) if allowed.search(m.group(0)) else REDACTED, value)
+        if isinstance(value, dict):
+            return {clean(k): clean(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [clean(v) for v in value]
+        return value
+
+    rows = []
+    for row in payload.get("rows", []):
+        kept = _pick(row, PUBLISH_ROW_KEYS)
+        for key, keys in (("timing", PUBLISH_TIMING_KEYS), ("usage", PUBLISH_USAGE_KEYS), ("judged", PUBLISH_JUDGED_KEYS)):
+            if key in kept:
+                kept[key] = _pick(kept[key], keys)
+        rows.append(clean(kept))
+    return {"suite": clean(payload.get("suite")), "rows": rows}
 
 
 def foundry_rev(root: Path) -> str:

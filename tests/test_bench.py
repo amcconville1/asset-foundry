@@ -1001,3 +1001,163 @@ def test_bench_job_frames_on_round_one_bounds(tmp_path):
     # framed on bounds four times as large: the cube covers about a sixteenth as many pixels
     ratio = covered(tmp_path / "framed" / "front.png") / covered(tmp_path / "plain" / "front.png")
     assert 0.04 < ratio < 0.09
+
+
+# --- the public suite and published results ---------------------------------
+
+REPO = Path(__file__).resolve().parent.parent
+PUBLIC = REPO / "bench" / "public"
+PUBLIC_CASES = ("chalice", "lantern", "pillar", "anvil", "shield", "crate")
+TRUTH_CASES = ("chalice", "lantern", "pillar")
+
+
+def _check_private():
+    sys.path.insert(0, str(REPO / "tools"))
+    try:
+        import check_private
+    finally:
+        sys.path.pop(0)
+    return check_private
+
+
+def test_public_suite_loads_with_cc0_sources_truth_and_no_private_data():
+    s = suites.load(PUBLIC / "suite.toml")
+    assert tuple(s["cases"]) == PUBLIC_CASES and s["baseline"] == "baseline"
+    for name, case in s["cases"].items():
+        assert case["reference"] == PUBLIC / "cases" / name / "reference.png" and case["reference"].is_file()
+        source = (case["reference"].parent / "SOURCE.md").read_text(encoding="utf-8")
+        assert "CC0-1.0" in source and "generate.py" in source, name
+        if name in TRUTH_CASES:
+            assert case["truth_dir"] == PUBLIC / "cases" / name / "truth"
+            assert sorted(p.name for p in case["truth_dir"].glob("*.png")) == ["back.png", "front.png", "side.png", "threeq.png"]
+        else:
+            assert case["truth_dir"] is None
+    cp = _check_private()
+    files = [p for p in PUBLIC.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    assert files and not [prob for p in files
+                          for prob in cp.check_file(p.relative_to(REPO).as_posix(), p.read_bytes(), [])]
+
+
+def test_public_generator_imports_nothing_from_the_foundry():
+    import ast
+    tree = ast.parse((PUBLIC / "generate.py").read_text(encoding="utf-8"))
+    names = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+    names += [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    assert names and not [m for m in names if m.split(".")[0] in ("foundry", "bpy", "bmesh", "mathutils")]
+    assert {m.split(".")[0] for m in names} <= {"__future__", "argparse", "math", "pathlib", "PIL"}
+
+
+def _mask(path: Path, background=None):
+    im = Image.open(path)
+    if background is None:
+        return im.getchannel("A").point(lambda a: 255 if a > 0 else 0).tobytes()
+    data, bg = im.convert("RGB").tobytes(), bytes(background)
+    return bytes(0 if data[i:i + 3] == bg else 255 for i in range(0, len(data), 3))
+
+
+def _iou(a: bytes, b: bytes) -> float:
+    both = sum(1 for x, y in zip(a, b) if x and y)
+    either = sum(1 for x, y in zip(a, b) if x or y)
+    return both / either if either else 1.0
+
+
+def test_public_generator_is_deterministic_and_matches_the_committed_images(tmp_path):
+    pytest.importorskip("PIL")
+    import subprocess
+    for d in ("a", "b"):
+        subprocess.run([sys.executable, str(PUBLIC / "generate.py"), "--out", str(tmp_path / d)], check=True,
+                       capture_output=True)
+    made = sorted(p.relative_to(tmp_path / "a").as_posix() for p in (tmp_path / "a").rglob("*.png"))
+    assert len(made) == len(PUBLIC_CASES) + 4 * len(TRUTH_CASES)
+    for rel in made:
+        one, two = Image.open(tmp_path / "a" / rel).convert("RGBA"), Image.open(tmp_path / "b" / rel).convert("RGBA")
+        assert one.size == two.size and one.tobytes() == two.tobytes(), rel
+    for name in PUBLIC_CASES:
+        assert (tmp_path / "a" / "cases" / name / "SOURCE.md").read_text(encoding="utf-8") == \
+            (PUBLIC / "cases" / name / "SOURCE.md").read_text(encoding="utf-8")
+        panel_grey = Image.open(PUBLIC / "cases" / name / "reference.png").convert("RGB").getpixel((20, 20))
+        assert _iou(_mask(PUBLIC / "cases" / name / "reference.png", panel_grey),
+                    _mask(tmp_path / "a" / "cases" / name / "reference.png", panel_grey)) >= 0.99, name
+    for name in TRUTH_CASES:
+        for view in ("front", "threeq", "side", "back"):
+            committed = PUBLIC / "cases" / name / "truth" / f"{view}.png"
+            im = Image.open(committed)
+            assert im.size == (800, 1000) and im.mode == "RGBA"
+            x0, y0, x1, y1 = im.getchannel("A").getbbox()  # non-empty, centred on the frame
+            assert abs((x0 + x1) / 2 - 400) <= 3 and abs((y0 + y1) / 2 - 500) <= 30, (name, view)
+            assert _iou(_mask(committed), _mask(tmp_path / "a" / "cases" / name / "truth" / f"{view}.png")) >= 0.99
+
+
+# built in pieces so this file's own text passes tools/check_private.py
+FAKE_HOME, FAKE_EMAIL = "C:" + "\\Users\\someone\\secret", "bad" + "@private.org"
+PRIVATE_BITS = (FAKE_HOME, FAKE_EMAIL, "the private friction", "the private error",
+                "the private judge note")
+
+
+def publish_fixture(tmp_path: Path, source: bool = True):
+    path = make_suite(tmp_path, SUITE.replace("repeats = 2", "repeats = 1"))
+    if source:
+        (path.parent / "cases" / "sword" / "SOURCE.md").write_text("Made by hand. CC0-1.0.\n", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    row = {"id": "sword-foundry-small-r1", "case": "sword", "arm": "foundry", "agent": "small", "repeat": 1,
+           "delivered": True, "limits_ok": True, "limits": [{"check": "max_tris", "ok": True, "value": 10}],
+           "stats": {"tris": 10, "file": "model.glb", "framed_from": FAKE_HOME + "\\stats.json"},
+           "truth_iou": None, "preservation": None,
+           "usage": {"finished": True, "cost_usd": 1.5, "seconds": None, "turns": 4, "tokens": {"total": 100},
+                     "tool_calls": {"Bash": 2}, "tool_errors": 0, "looks": 1,
+                     "forbidden": ["ran cat " + FAKE_HOME + "\\x"], "transcript": "raw text"},
+           "timing": {"seconds": 600.0, "exit": 0, "timed_out": False, "cmd": "agent " + FAKE_HOME},
+           "friction": "the private friction, mail " + FAKE_EMAIL, "error": "the private error",
+           "judged": {"criteria": {"overall": 7.0}, "passes": 2, "quality": 7.0, "notes": ["the private judge note"]},
+           "transcript_path": FAKE_HOME + "\\log.jsonl"}
+    (out / "results.json").write_text(json.dumps({"suite": "demo", "rows": [row]}), encoding="utf-8")
+    pdir = out / "judge" / "sword" / "pass1"
+    pdir.mkdir(parents=True)
+    Image.new("RGB", (8, 8)).save(pdir / "board.png")
+    (pdir / "stray.glb").write_bytes(b"glTF")
+    (pdir / "payload.json").write_text("{}", encoding="utf-8")
+    (out / "logs").mkdir()
+    (out / "logs" / "sword-foundry-small-r1.jsonl").write_text("{}", encoding="utf-8")
+    return path, out
+
+
+def test_scrub_results_keeps_only_publishable_keys_and_redacts_private_strings(tmp_path):
+    raw = json.loads(publish_fixture(tmp_path)[1].joinpath("results.json").read_text(encoding="utf-8"))
+    raw["rows"][0]["stats"]["note"] = f"under {tmp_path} and from noreply@anthropic.com"
+    got = report.scrub_results(raw, root=tmp_path)
+    assert set(got) == {"suite", "rows"} and got["suite"] == "demo"
+    row = got["rows"][0]
+    assert not {"friction", "error", "transcript_path"} & set(row)
+    assert set(row["judged"]) == {"criteria", "passes", "quality"}
+    assert set(row["timing"]) == {"seconds", "exit", "timed_out"} and "transcript" not in row["usage"]
+    assert row["stats"]["note"] == "under <foundry> and from noreply@anthropic.com"
+    text = json.dumps(got)
+    assert not [bit for bit in PRIVATE_BITS if bit in text] and "someone" not in text
+    assert raw["rows"][0]["friction"]  # the input is left alone
+    assert report.markdown("demo", got["rows"], "baseline") == report.markdown("demo", got["rows"], "baseline")
+
+
+def test_report_publish_writes_scrubbed_results_report_and_boards_only(tmp_path, capsys):
+    path, out = publish_fixture(tmp_path)
+    pub = tmp_path / "published"
+    assert bench_cli.main([str(path), "report", "--out", str(out), "--no-ledger", "--publish", "--publish-dir", str(pub)]) == 0
+    files = sorted(p.relative_to(pub).as_posix() for p in pub.rglob("*") if p.is_file())
+    assert files == ["judge/sword/pass1/board.png", "report.md", "results.json"]
+    results, md = (pub / "results.json").read_text(encoding="utf-8"), (pub / "report.md").read_text(encoding="utf-8")
+    assert json.loads(results)["rows"][0]["timing"]["seconds"] == 600.0
+    assert "| 10.0 |" in md  # minutes come from timing.seconds when usage has none
+    for text in (results, md):
+        assert not [bit for bit in PRIVATE_BITS if bit in text] and "someone" not in text
+    assert not list(pub.rglob("*.glb"))
+    cp = _check_private()
+    for name in ("results.json", "report.md"):
+        assert cp.check_file(f"docs/bench/demo/2026-01-01/{name}", (pub / name).read_bytes(), []) == []
+
+
+def test_report_publish_refuses_a_case_without_source(tmp_path, capsys):
+    path, out = publish_fixture(tmp_path, source=False)
+    pub = tmp_path / "published"
+    assert bench_cli.main([str(path), "report", "--out", str(out), "--no-ledger", "--publish", "--publish-dir", str(pub)]) == 1
+    msg = capsys.readouterr().out
+    assert "SOURCE.md" in msg and "sword" in msg and not pub.exists()

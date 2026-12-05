@@ -1,0 +1,27 @@
+# Profile handed to the foundry arm of the public suite. Paths are relative to this file.
+
+[foundry]
+root = "."
+catalog = "catalog"
+parallel = 2
+
+[views]
+near = { distance = 3.0, fov = 60.0, screen_h = 1080 }
+
+[family.prop]
+tri_budget = 6000
+round_first = 1
+round_next = 1
+
+[family.weapon]
+tri_budget = 6000
+size_min = 0.2
+size_max = 3.2
+extent = 3.0
+round_first = 1
+round_next = 1
+
+[family.armor]
+tri_budget = 6000
+round_first = 1
+round_next = 1
