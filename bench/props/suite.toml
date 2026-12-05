@@ -3,10 +3,10 @@
 # a head start on shape. Use this suite to see whether a change to the foundry made the same
 # job cheaper or faster; use your own references (see ../README.md) to compare quality fairly.
 #
-#   python -m foundry.bench bench/props/suite.toml prepare --out ../bench-out/props
-#   python -m foundry.bench bench/props/suite.toml run     --out ../bench-out/props
-#   python -m foundry.bench bench/props/suite.toml score   --out ../bench-out/props
-#   python -m foundry.bench bench/props/suite.toml report  --out ../bench-out/props
+#   foundry bench bench/props/suite.toml prepare --out ../bench-out/props
+#   foundry bench bench/props/suite.toml run     --out ../bench-out/props
+#   foundry bench bench/props/suite.toml score   --out ../bench-out/props
+#   foundry bench bench/props/suite.toml report  --out ../bench-out/props
 
 [suite]
 name = "props"

@@ -1,4 +1,4 @@
-"""Fast deterministic pure-Python recipe & anim-spec probe for agent-harness [[evals]]."""
+"""Fast deterministic recipe & anim-spec probe for agent-harness [[evals]]."""
 
 from __future__ import annotations
 
@@ -9,6 +9,24 @@ import subprocess
 import sys
 
 
+def resolve_foundry_cmd(root: Path) -> list[str]:
+    env_bin = os.environ.get("FOUNDRY_BIN", "").strip()
+    if env_bin:
+        p = Path(env_bin)
+        if not p.is_absolute():
+            cand = (root / p).resolve()
+            if cand.is_file():
+                return [str(cand)]
+        return [env_bin]
+    names = ("foundry.exe", "foundry") if os.name == "nt" else ("foundry", "foundry.exe")
+    for profile in ("debug", "release"):
+        for name in names:
+            cand = root / "target" / profile / name
+            if cand.is_file():
+                return [str(cand)]
+    return ["foundry"]
+
+
 def main() -> int:
     out_env = os.environ.get("HARNESS_EVAL_OUT")
     if not out_env:
@@ -16,12 +34,13 @@ def main() -> int:
         return 2
 
     root = Path(__file__).resolve().parents[1]
+    cmd_prefix = resolve_foundry_cmd(root)
     recipes = sorted(root.glob("examples/*/*.json"))
     passed = 0
     failed_names: list[str] = []
     for rec in recipes:
         proc = subprocess.run(
-            [sys.executable, "-m", "foundry", "check", str(rec)],
+            [*cmd_prefix, "check", str(rec)],
             cwd=root,
             capture_output=True,
             text=True,
@@ -35,7 +54,7 @@ def main() -> int:
     anim_ok = 0
     if anim_spec.is_file():
         proc = subprocess.run(
-            [sys.executable, "-m", "foundry", "anim", str(anim_spec), "--check"],
+            [*cmd_prefix, "anim", str(anim_spec), "--check"],
             cwd=root,
             capture_output=True,
             text=True,

@@ -20,15 +20,21 @@ paths, recipes, profiles, catalogs, verdicts, people and emails stay in its own 
 ## Building the foundry
 
 - **Game-agnostic.** Nothing here names a game, its paths or its engine. Anything
-  project-specific goes in that project's profile or its own builder module.
-- **Shapes stay plain Python.** Geometry lives in `foundry/geom.py` and `foundry/parts/`;
-  Blender (`foundry/blender_side/`) only exports and renders. A primitive that truly needs
-  Blender (boolean, remesh) is a separate, documented exception.
-- **Tests first** for anything that does maths, checks or changes state: `python -m pytest`
-  runs without Blender. A behaviour change needs a test that fails on the old code.
+  project-specific goes in that project's profile or its own builder module/plugin.
+- **Shapes stay in pure Rust.** Geometry, recipe validation, stats, rules, native GLB export,
+  and PNG sheet compositing live in `crates/foundry-core` and `crates/foundry-app`; Blender
+  (`assets/blender_side/`) only runs when rendering or Cycles-baking/beveling/skinning. A
+  primitive that truly needs Blender (boolean, remesh) is a separate, documented exception.
+- **Tests first** for anything that does maths, checks or changes state: `cargo test --workspace`
+  runs without Blender (`cargo test --workspace -- --ignored` runs Blender E2E). Check
+  formatting and lints with `cargo fmt --all -- --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings`. A behaviour change needs a test
+  that fails on the old code.
 - Every error a person or agent can hit says what was wrong and what is allowed.
-- No new dependency without checking it is maintained. Runtime needs none; the sheet needs
-  Pillow.
+- No new dependency without checking it is maintained. The standalone `foundry` binary has
+  zero Python or Pillow runtime dependencies (sheet compositing is built in); custom parts
+  plug in via `--describe`/`--build` JSON subprocess plugins or `tools/plugin_shim.py` for
+  legacy Python `@part` modules.
 - Commits: `feat(parts): ...`, `fix(sheet): ...`, `docs: ...`; first line under 72
   characters.
 - Clean up only processes and files you started; output goes under `out/` (ignored).
@@ -64,3 +70,12 @@ Log recurring foundry friction, missing parts, or export gaps in `PAPERCUTS.md` 
 if already listed), strictly generic and project-agnostic. Start each foundry upgrade pass by
 triaging the highest-hit `open` items into test-first fixes, then mark them `Status: done`
 with the fixing commit hash.
+
+## Orchestration harness
+
+This repo is managed by `agent-harness` via `harness.toml` at the repo root (`harness doctor`,
+`harness status`, `harness task new "<title>" --review`, `harness run <id>`, `harness board`).
+- In interactive sessions on `main`, check `harness status` first and route non-trivial work
+  through scoped tickets rather than implementing directly on `main`.
+- Inside a `task/<id>` worktree branch spawned by `agent-harness`, implement the assigned ticket
+  directly.

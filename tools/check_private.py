@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # Not text-scanned: vendored third-party code (unmodified), and this check's own patterns and
 # test samples (made-up paths and addresses on purpose; review changes to them by hand).
-SKIP_TEXT = ("foundry/review/static/vendor/", "tools/check_private.py", "tests/test_private.py")
+SKIP_TEXT = ("assets/review_static/vendor/", "tools/check_private.py", "tests/test_private.py")
 HOME_PATH = re.compile(r"(?i)(?:[a-z]:[\\/]+users[\\/]+(?!public\b|default\b|<)[^\\/\s\"'`<>]+|/home/(?!runner\b|<)[^/\s\"'`<>]+|/users/(?!shared\b|<)[^/\s\"'`<>]+)")
 EMAIL = re.compile(r"[\w.+-]+@[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)+")  # domains start with a letter, so pkg@1.2.3 isn't one
 ALLOWED_EMAIL = re.compile(r"(?i)@users\.noreply\.github\.com$|^noreply@anthropic\.com$|@example\.(?:com|org)$")

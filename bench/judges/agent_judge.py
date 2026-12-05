@@ -1,4 +1,4 @@
-"""Reference judge for `python -m foundry.bench ... score`: asks an agent CLI that can read
+"""Reference judge for `foundry bench ... score`: asks an agent CLI that can read
 images to score blind candidates against the reference.
 
     cmd = 'python "{foundry}/bench/judges/agent_judge.py" --agent "my-agent --print --allow-read"'

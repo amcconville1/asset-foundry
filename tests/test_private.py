@@ -57,7 +57,7 @@ def test_project_output_files_are_caught():
 
 
 def test_vendored_code_is_not_text_scanned():
-    assert problems("foundry/review/static/vendor/x.js", "C:/Users/someone/dev") == []
+    assert problems("assets/review_static/vendor/x.js", "C:/Users/someone/dev") == []
 
 
 def test_the_repo_itself_is_clean():

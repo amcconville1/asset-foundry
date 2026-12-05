@@ -6,10 +6,10 @@ open an issue first so we can agree the shape before you build it.
 ## Setup
 
 ```bash
-pip install -e ".[dev]"
+cargo build --release
 git config core.hooksPath tools/hooks   # the private-data check runs on every commit
-python -m pytest        # must pass; needs no Blender
-foundry doctor          # Blender 5.1+ for builds and renders
+cargo test --workspace                  # must pass; needs no Blender
+foundry doctor                          # Blender 5.1+ for renders, baking, and skinning
 ```
 
 ## Keep your projects out of this repo
@@ -39,30 +39,32 @@ check on what you stage, and CI runs it on every push (without anyone's private 
 1. **Game- and engine-agnostic, and private-data free** (see above). Nothing in this repo
    names a particular game, studio, person, engine path or asset. Project-specific settings belong in a profile, and project-specific
    shapes in the project's own builder module.
-2. **Shapes stay plain Python.** Geometry lives in `foundry/geom.py` and `foundry/parts/`.
-   Blender (`foundry/blender_side/`) only exports and renders. If a primitive truly needs
-   Blender (a boolean, a remesh), propose it in an issue first.
+2. **Shapes stay in pure Rust (`crates/foundry-core`).** Geometry lives in
+   `crates/foundry-core/src/geom.rs` and `crates/foundry-core/src/parts/`. Blender
+   (`assets/blender_side/`) only renders and handles Cycles baking, beveling, and skinning.
+   If a primitive truly needs Blender (a boolean, a remesh), propose it in an issue first.
 3. **Deterministic.** The same recipe and seed must give the same `mesh_hash`. Randomness
-   comes only from the `ctx.rng` a builder is given.
+   comes only from the deterministic `SplitMix64` RNG (`foundry_core::rng`) seeded per part.
 4. **Tests first.** Anything that does maths, checks a rule or changes state gets a test;
-   a behaviour change gets a test that fails without it. Tests build their own data and
-   run without Blender.
+   a behaviour change gets a test that fails without it. Unit tests in `cargo test --workspace`
+   build their own data and run without Blender.
 5. **Errors say how to fix.** A message a user or an agent can hit names what was wrong and
    what is allowed (valid keys, parts, anchors, ranges). Nothing unknown is ignored silently.
 6. **Look at what you changed.** If a change affects a mesh or a render, build an example
    and look at its `sheet.png` before opening the PR; say what you checked.
 7. **No downloading assets.** The foundry makes shapes from recipes. It does not fetch
    models, textures or add-ons, and it doesn't call generative-3D services.
-8. **Dependencies.** Runtime uses the standard library only. A new dependency needs a reason
-   in the PR and must be maintained, permissively licensed and installable from PyPI.
+8. **Dependencies.** Keep `crates/` lean (zero async/pyo3/C-toolchain bloat; zero Python or
+   Pillow runtime dependencies). A new crate needs a reason in the PR and must be maintained
+   and permissively licensed.
 9. **Small and readable.** A function over about 50 lines, or a module over about 300, is a
    sign to split. Match the style around you.
 10. **The review server stays local.** It binds to 127.0.0.1, serves only catalog files of
     known types, and refuses paths outside the catalog. Keep it that way.
 
-## Adding a builder
+## Adding a builder or plugin
 
-See README, "Adding a builder". A new builder needs: parameters with defaults, ranges and a
+See README, "Adding a builder or plugin". A new built-in builder or external plugin needs: parameters with defaults, ranges and a
 one-line doc each; named anchors; its parameter axes with real spans; and an entry in the
 test that every builder makes a closed, outward mesh from its defaults.
 

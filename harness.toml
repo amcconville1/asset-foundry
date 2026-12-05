@@ -12,6 +12,7 @@ docs = ["AGENTS.md", "README.md", "PAPERCUTS.md"]
 paths = [
     "harness.toml",
     "AGENTS.md",
+    "CLAUDE.md",
     "tools/eval_recipes_probe.py",
 ]
 
@@ -32,6 +33,14 @@ port = 8766
 enabled = true
 soft_gate_on_regression = true
 
+[ledger]
+enabled = true
+reflect_on_review_rounds = 2
+
+[self_improve]
+mode = "propose"
+max_depth = 1
+
 [tiers.build]
 runner = "claude"
 model = "opus"
@@ -45,9 +54,29 @@ runner = "claude"
 model = "haiku"
 
 [[checks]]
-name = "pytest"
-command = "python -m pytest -q"
-timeout_s = 180
+name = "cargo-fmt"
+command = "cargo fmt --all -- --check"
+timeout_s = 120
+
+[[checks]]
+name = "cargo-test"
+command = "cargo test --workspace"
+timeout_s = 300
+
+[[checks]]
+name = "cargo-clippy"
+command = "cargo clippy --workspace --all-targets -- -D warnings"
+timeout_s = 300
+
+[[checks]]
+name = "privacy"
+command = "python tools/check_private.py"
+timeout_s = 60
+
+[[checks]]
+name = "private-tests"
+command = "python -m pytest tests/test_private.py -q"
+timeout_s = 60
 
 [[evals]]
 name = "recipes-probe"
@@ -59,3 +88,15 @@ min_samples = 1
 [evals.metrics]
 specs_passed = { direction = "higher", tolerance = 0.0 }
 specs_failed = { direction = "lower", tolerance = 0.0 }
+
+[[evals]]
+name = "perf-glb-probe"
+inline = true
+command = "python -B tools/eval_rust_perf_glb.py"
+timeout_s = 120
+min_samples = 1
+
+[evals.metrics]
+glb_valid = { direction = "higher", tolerance = 0.0 }
+glb_invalid = { direction = "lower", tolerance = 0.0 }
+total_export_ms = { direction = "lower", tolerance = 50.0 }
