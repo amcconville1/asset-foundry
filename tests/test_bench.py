@@ -635,7 +635,7 @@ def test_score_run_remeasures_legacy_stats_and_scores_truth(tmp_path, monkeypatc
     fresh = {"tris": 12, "height_m": 1.0, "armatures": 1, "deforming_bones": 1, "skinned_vert_share": 1.0,
              "bone_parented_meshes": 0, "mesh_checks": {}, "sockets": []}
     calls = []
-    monkeypatch.setattr(measure, "measure", lambda b, g, o: calls.append(o) or fresh)
+    monkeypatch.setattr(measure, "measure", lambda b, g, o, frame=None: calls.append(o) or fresh)
     scored = bench_cli.score_run(s, out, run, "blender")
     assert calls and scored["stats"]["tris"] == 12 and scored["truth_iou"] == {"views": {"front": 1.0}, "mean": 1.0}
     (scores / "stats.json").write_text(json.dumps(fresh), encoding="utf-8")
@@ -724,3 +724,280 @@ def test_bench_job_mesh_checks_on_real_glbs(tmp_path):
     assert got["open"]["mesh_checks"]["closed"] is False
     assert got["two"]["mesh_checks"]["single_part"] is False and got["two"]["mesh_objects"] == 2
     assert json.loads((tmp_path / "two" / "stats.json").read_text())["loose_parts"] == 2
+
+
+# --- revise: round 2 from an earlier run ------------------------------------
+
+REVISE = SUITE.replace("repeats = 2", "repeats = 1").replace(
+    "limits = { max_tris = 500 }",
+    'limits = { max_tris = 500 }\nchange = "Make the blade longer."\nkeep = "The guard and grip as they are."')
+
+
+def round_one(tmp_path: Path, deliver: bool = True) -> Path:
+    """A finished round 1: prepared run folders, each with a model, a recipe and its own notes."""
+    s1 = suites.load(make_suite(tmp_path / "r1", SUITE.replace("repeats = 2", "repeats = 1")))
+    out1 = tmp_path / "out1"
+    suites.prepare(s1, out1)
+    for run in suites.matrix(s1):
+        rd = out1 / "runs" / run["id"]
+        if deliver:
+            (rd / "deliver").mkdir()
+            (rd / "deliver" / "model.glb").write_bytes(b"glTF r1 " + run["id"].encode())
+            (rd / "deliver" / "NOTES.md").write_text("## Friction\n- round one\n", encoding="utf-8")
+        (rd / "sword_a.json").write_text('{"recipe": 1}', encoding="utf-8")
+        (rd / "NOTES.md").write_text("round one notes", encoding="utf-8")
+    return out1
+
+
+def revise_suite(tmp_path: Path, out1: Path, text: str = REVISE) -> Path:
+    return make_suite(tmp_path / "r2", text.replace('name = "demo"', f'name = "demo"\nstart_from = "{out1.as_posix()}"'))
+
+
+def test_revise_suite_starts_each_run_from_its_round_one_model(tmp_path):
+    out1 = round_one(tmp_path)
+    s = suites.load(revise_suite(tmp_path, out1))
+    assert s["start_from"] == out1.resolve()
+    assert s["cases"]["sword"]["change"] == "Make the blade longer." and s["cases"]["sword"]["keep_region"] is None
+    out2 = tmp_path / "out2"
+    assert len(suites.prepare(s, out2)) == 2
+    rd = out2 / "runs" / "sword-foundry-small-r1"
+    assert (rd / "previous" / "deliver" / "model.glb").read_bytes() == b"glTF r1 sword-foundry-small-r1"
+    assert (rd / "previous" / "sword_a.json").is_file()
+    assert sorted(p.name for p in (rd / "previous").iterdir()) == ["deliver", "sword_a.json"]
+    assert sorted(p.name for p in (rd / "previous" / "deliver").iterdir()) == ["model.glb"]  # not round 1's notes
+    task = (rd / "TASK.md").read_text(encoding="utf-8")
+    assert "## Revision\n\n- **Change:** Make the blade longer.\n- **Keep:** The guard and grip as they are." in task
+    assert "previous/deliver/model.glb" in task and "round one" not in task
+    assert not (rd / "deliver").exists()
+
+
+def test_revise_prepare_checks_every_run_before_making_any_folder(tmp_path):
+    out1 = round_one(tmp_path)
+    more = suites.load(revise_suite(tmp_path / "a", out1, REVISE.replace("repeats = 1", "repeats = 2")))
+    with pytest.raises(ValueError, match="sword-foundry-small-r2.*available.*sword-foundry-small-r1"):
+        suites.prepare(more, tmp_path / "a" / "out2")
+    assert not (tmp_path / "a" / "out2" / "runs").exists()
+
+    undelivered = round_one(tmp_path / "b", deliver=False)
+    s = suites.load(revise_suite(tmp_path / "b", undelivered))
+    with pytest.raises(FileNotFoundError, match="deliver/model.glb"):
+        suites.prepare(s, tmp_path / "b" / "out2")
+    assert not (tmp_path / "b" / "out2" / "runs").exists()
+
+    with pytest.raises(FileNotFoundError, match="run_index.json"):
+        suites.load(revise_suite(tmp_path / "c", tmp_path / "c"))
+
+
+@pytest.mark.parametrize("region", ["[0.5, 0.1, 0.4, 0.9]", "[0, 0, 1]", "[0, 0, 0, 1.2, 1, 1]", '["a", 0, 1, 1]'])
+def test_keep_region_must_be_an_image_box_or_a_box_in_round_one_bounds(tmp_path, region):
+    text = SUITE.replace("limits = { max_tris = 500 }", f"limits = {{ max_tris = 500 }}\nkeep_region = {region}")
+    with pytest.raises(ValueError, match="keep_region.*x0, y0, x1, y1.*xmin"):
+        suites.load(make_suite(tmp_path, text))
+
+
+def test_keep_region_loads_as_floats(tmp_path):
+    text = SUITE.replace("limits = { max_tris = 500 }", "limits = { max_tris = 500 }\nkeep_region = [0, 0.5, 1, 1]")
+    assert suites.load(make_suite(tmp_path, text))["cases"]["sword"]["keep_region"] == [0.0, 0.5, 1.0, 1.0]
+
+
+def render(path: Path, boxes=(), size=(80, 100)) -> Path:
+    """A transparent render with opaque boxes: [((x0, y0, x1, y1), (r, g, b)), ...]."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    for box, rgb in boxes:
+        im.paste((*rgb, 255), box)
+    im.save(path)
+    return path
+
+
+def test_camera_constants_match_bench_job():
+    import ast
+    tree = ast.parse(measure.JOB.read_text(encoding="utf-8"))
+    got = {t.id: ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+           for t in node.targets if isinstance(t, ast.Name) and t.id.startswith(("FRAME_", "VIEW_ANGLES"))}
+    assert got == {"FRAME_SPAN_PAD": measure.FRAME_SPAN_PAD, "FRAME_ORTHO_PAD": measure.FRAME_ORTHO_PAD,
+                   "FRAME_ASPECT": measure.FRAME_ASPECT, "VIEW_ANGLES": measure.VIEW_ANGLES}
+
+
+def test_box_in_round_one_bounds_projects_to_each_view():
+    import math
+    lo, hi = [-0.5, -0.5, 0.0], [0.5, 0.5, 1.0]
+    # height 1 * 1.12 * 1.25 = 1.4, width 1.12; a 0.5 m cube in the middle
+    want = (0.5 - 0.25 / 1.12, 0.5 - 0.25 / 1.4, 0.5 + 0.25 / 1.12, 0.5 + 0.25 / 1.4)
+    for view in ("front", "side"):
+        got = measure.project_region([0.25, 0.25, 0.25, 0.75, 0.75, 0.75], lo, hi, *measure.VIEW_ANGLES[view])
+        assert all(math.isclose(g, w, abs_tol=0.01) for g, w in zip(got, want)), view
+    # the front half (low y) is on the left in the side view (camera on +X), and not visible apart in front
+    side = measure.project_region([0, 0, 0, 1, 0.5, 1], lo, hi, *measure.VIEW_ANGLES["side"])
+    assert math.isclose(side[0], 0.5 - 0.5 / 1.12, abs_tol=0.01) and math.isclose(side[2], 0.5, abs_tol=0.01)
+    front = measure.project_region([0, 0, 0, 1, 0.5, 1], lo, hi, *measure.VIEW_ANGLES["front"])
+    assert math.isclose(front[0], 0.5 - 0.5 / 1.12, abs_tol=0.01) and math.isclose(front[2], 0.5 + 0.5 / 1.12, abs_tol=0.01)
+
+
+def test_revise_checks_identical_edit_inside_and_edit_outside(tmp_path):
+    grey = ((20, 20, 60, 80), (120, 120, 120))
+    for v in ("front", "threeq", "side", "back"):
+        render(tmp_path / "r1" / f"{v}.png", [grey])
+        render(tmp_path / "same" / f"{v}.png", [grey])
+        render(tmp_path / "outside" / f"{v}.png", [grey, ((0, 85, 80, 100), (255, 0, 0))])   # below the box
+        render(tmp_path / "recolour" / f"{v}.png", [((20, 20, 60, 80), (120, 120, 200))])
+    top = [0.0, 0.0, 1.0, 0.8]  # rows 0..80: the grey block, not the strip at the bottom
+    same = measure.revise_checks(tmp_path / "r1", tmp_path / "same", top)
+    assert set(same["views"]) == {"front", "threeq", "side", "back"}
+    assert same["views"]["front"] == {"rect": [0.0, 0.0, 1.0, 0.8], "mask_iou": 1.0, "rgb_l1": 0.0, "psnr": 99.0}
+    assert (same["mean_mask_iou"], same["mean_rgb_l1"], same["mean_psnr"]) == (1.0, 0.0, 99.0)
+    assert measure.revise_checks(tmp_path / "r1", tmp_path / "outside", top)["mean_rgb_l1"] == 0.0
+    assert measure.revise_checks(tmp_path / "r1", tmp_path / "outside", [0, 0, 1, 1])["mean_mask_iou"] < 1.0
+    recol = measure.revise_checks(tmp_path / "r1", tmp_path / "recolour", top)
+    assert recol["mean_mask_iou"] == 1.0 and recol["mean_rgb_l1"] == round(80 / 3 / 255, 4)
+    assert 0 < recol["mean_psnr"] < 99.0
+
+
+def test_revise_checks_empty_crop_and_box_in_bounds(tmp_path):
+    for v in ("front", "side"):
+        render(tmp_path / "r1" / f"{v}.png", [((30, 30, 50, 70), (90, 90, 90))])
+        render(tmp_path / "r2" / f"{v}.png", [((30, 30, 50, 70), (90, 90, 90))])
+    empty = measure.revise_checks(tmp_path / "r1", tmp_path / "r2", [0.0, 0.0, 0.2, 0.2])
+    assert empty["views"]["front"]["mask_iou"] == 1.0 and empty["views"]["front"]["rgb_l1"] is None
+    assert empty["mean_rgb_l1"] is None and empty["mean_psnr"] is None and empty["mean_mask_iou"] == 1.0
+
+    region = [0.25, 0.25, 0.25, 0.75, 0.75, 0.75]
+    with pytest.raises(ValueError, match="r1_stats.*bbox_min"):
+        measure.revise_checks(tmp_path / "r1", tmp_path / "r2", region)
+    stats = {"bbox_min": [-0.5, -0.5, 0.0], "bbox_max": [0.5, 0.5, 1.0]}
+    got = measure.revise_checks(tmp_path / "r1", tmp_path / "r2", region, stats)
+    assert set(got["views"]) == {"front", "side"}  # views missing on either side are skipped
+    assert got["views"]["side"]["rect"] == [0.2768, 0.3214, 0.7232, 0.6786]
+    assert got["mean_mask_iou"] == 1.0 and got["mean_psnr"] == 99.0
+
+
+def revise_scored(tmp_path: Path, region: str = "[0.0, 0.0, 1.0, 1.0]"):
+    """A round-2 suite with a keep_region, prepared, its first run delivered."""
+    out1 = round_one(tmp_path)
+    text = REVISE.replace('keep = "', f'keep_region = {region}\nkeep = "')
+    s = suites.load(revise_suite(tmp_path, out1, text))
+    out2 = tmp_path / "out2"
+    suites.prepare(s, out2)
+    run = suites.matrix(s)[0]
+    glb = out2 / "runs" / run["id"] / "deliver" / "model.glb"
+    glb.parent.mkdir()
+    glb.write_bytes(b"glTF r2")
+    return s, out1, out2, run
+
+
+def fake_measure(calls: list):
+    def go(blender, glb, out_dir, frame=None):
+        calls.append(frame)
+        for v in measure.REVISE_VIEWS:
+            render(out_dir / f"{v}.png", [((20, 20, 60, 80), (120, 120, 120))])
+        stats = {"tris": 12, "height_m": 1.0, "armatures": 1, "deforming_bones": 1, "skinned_vert_share": 1.0,
+                 "bone_parented_meshes": 0, "mesh_checks": {}, "framed_from": str(frame) if frame else None}
+        (out_dir / "stats.json").write_text(json.dumps(stats), encoding="utf-8")
+        return stats
+    return go
+
+
+def test_score_run_for_a_revision_needs_round_one_frame_and_reuses_it(tmp_path, monkeypatch):
+    import os
+    s, out1, out2, run = revise_scored(tmp_path)
+    calls = []
+    monkeypatch.setattr(measure, "measure", fake_measure(calls))
+    r1_scores = out1 / "scores" / run["id"]
+    row = bench_cli.score_run(s, out2, run, "blender")
+    assert not calls and not row["delivered"] and row["error"] == f"missing round-1 frame/views at {r1_scores}"
+    assert row["r1_id"] == run["id"] and row["r1_cost_usd"] is None
+
+    (out1 / "results.json").write_text(json.dumps({"rows": [{"id": run["id"], "usage": {"cost_usd": 3.0}}]}), encoding="utf-8")
+    frame = r1_scores / "stats.json"
+    r1_scores.mkdir(parents=True)
+    frame.write_text(json.dumps({"bbox_min": [-0.5, -0.5, 0.0], "bbox_max": [0.5, 0.5, 1.0]}), encoding="utf-8")
+    row = bench_cli.score_run(s, out2, run, "blender")  # stats there, views not
+    assert not calls and not row["delivered"] and "missing round-1" in row["error"]
+    for v in measure.REVISE_VIEWS:
+        render(r1_scores / f"{v}.png", [((20, 20, 60, 80), (120, 120, 120))])
+
+    row = bench_cli.score_run(s, out2, run, "blender")
+    assert calls == [frame] and row["delivered"] and row["r1_cost_usd"] == 3.0
+    assert row["preservation"]["mean_mask_iou"] == 1.0 and row["preservation"]["mean_rgb_l1"] == 0.0
+    bench_cli.score_run(s, out2, run, "blender")
+    assert len(calls) == 1  # same frame, nothing newer: the cache holds
+
+    stats_path = out2 / "scores" / run["id"] / "stats.json"
+    stats_path.write_text(json.dumps({**json.loads(stats_path.read_text()), "framed_from": None}), encoding="utf-8")
+    bench_cli.score_run(s, out2, run, "blender")
+    assert len(calls) == 2  # rendered with its own framing: measured again
+
+    later = stats_path.stat().st_mtime + 100
+    os.utime(frame, (later, later))  # round 1 measured again since
+    bench_cli.score_run(s, out2, run, "blender")
+    assert len(calls) == 3
+
+
+def test_judge_case_for_a_revision_shows_round_one_above_round_two(tmp_path):
+    script = tmp_path / "judge.py"
+    script.write_text("import json, sys\np = json.load(sys.stdin)\n"
+                      "print(json.dumps({'scores': {k: {c: 5 for c in p['criteria']} for k in p['candidates']}}))\n",
+                      encoding="utf-8")
+    out1 = round_one(tmp_path)
+    cmd = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+    s = suites.load(revise_suite(tmp_path, out1, REVISE.replace("passes = 2", f"passes = 1\ncmd = '{cmd}'")))
+    out2 = tmp_path / "out2"
+    rid = "sword-foundry-small-r1"
+    rows = [{"id": rid, "case": "sword", "delivered": True, "stats": {"tris": 1}}]
+    views = bench_cli.RIGGED_VIEWS  # the suite's limits ask for skinning
+    for v in views:
+        render(out2 / "scores" / rid / f"{v}.png", [((0, 0, 80, 100), (0, 0, 255))], size=(80, 100))
+    for v in views[:-1]:
+        render(out1 / "scores" / rid / f"{v}.png", [((0, 0, 80, 100), (255, 0, 0))], size=(80, 100))
+    with pytest.raises(RuntimeError, match=f"{rid}.*'{views[-1]}'"):
+        bench_cli.judge_case(s, out2, "sword", rows)
+    render(out1 / "scores" / rid / f"{views[-1]}.png", [((0, 0, 80, 100), (255, 0, 0))], size=(80, 100))
+
+    judged = bench_cli.judge_case(s, out2, "sword", rows)
+    assert judged[rid]["quality"] == 5.0
+    pdir = out2 / "judge" / "sword" / "pass1"
+    payload = json.loads((pdir / "payload.json").read_text())
+    assert payload["rows"] == ["before", "after"] and payload["views"] == views
+    strip = Image.open(pdir / "A.png").convert("RGB")
+    assert strip.size[1] == 30 + 2 * (280 + 10)
+    assert strip.getpixel((20, 30 + 140)) == (255, 0, 0)         # round 1 on top
+    assert strip.getpixel((20, 30 + 290 + 140)) == (0, 0, 255)   # round 2 below
+
+
+def test_report_revision_costs_with_partial_and_zero_round_one(tmp_path):
+    keep = {"mean_mask_iou": 0.95, "mean_rgb_l1": 0.02}
+    rows = [{**row("a", "foundry", 1.0, 100, 60, 7.0), "r1_id": "a", "r1_cost_usd": 4.0, "preservation": keep},
+            {**row("b", "foundry", 1.0, 100, 60, 7.0), "r1_id": "b", "r1_cost_usd": None},
+            {**row("c", "foundry", 1.0, 100, 60, 7.0), "r1_id": "c", "r1_cost_usd": 0.0},
+            {**row("d", "foundry", None, 100, 60, 7.0), "r1_id": "d", "r1_cost_usd": 2.0}]
+    got = {r["id"]: r for r in map(report.flat, rows)}
+    assert (got["a"]["r1_plus_r2_cost"], got["a"]["r2_over_r1_ratio"], got["a"]["mean_mask_iou"], got["a"]["mean_rgb_l1"]) \
+        == (5.0, 0.25, 0.95, 0.02)
+    assert got["b"]["r1_plus_r2_cost"] is None and got["b"]["r2_over_r1_ratio"] is None
+    assert got["c"]["r1_plus_r2_cost"] == 1.0 and got["c"]["r2_over_r1_ratio"] is None
+    assert got["d"]["r1_plus_r2_cost"] is None and got["d"]["r2_over_r1_ratio"] is None
+    text = report.markdown("demo", rows, None)
+    assert "## Revision" in text and "| a | 4.00 | 1.00 | 5.00 | 0.25 | 0.950 | 0.020 |" in text
+    assert "| b | - | 1.00 | - | - | - | - |" in text and "| c | 0.00 | 1.00 | 1.00 | - | - | - |" in text
+    assert "## Revision" not in report.markdown("demo", [row("x", "foundry", 1.0, 100, 60, 7.0)], None)
+
+
+@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+def test_bench_job_frames_on_round_one_bounds(tmp_path):
+    from foundry import blender_run
+    blender = blender_run.find()
+    glb = write_glb(tmp_path / "cube.glb", [(CUBE_V, cube_tris())])
+    plain = measure.measure(blender, glb, tmp_path / "plain")
+    assert plain["framed_from"] is None
+    r1 = tmp_path / "r1_stats.json"
+    r1.write_text(json.dumps({"bbox_min": [-1.5, -1.5, 0.0], "bbox_max": [2.5, 2.5, 4.0]}), encoding="utf-8")
+    framed = measure.measure(blender, glb, tmp_path / "framed", frame=r1)
+    on_disk = json.loads((tmp_path / "framed" / "stats.json").read_text())
+    assert framed["framed_from"] == on_disk["framed_from"] == str(r1)
+    assert framed["bbox_max"] == plain["bbox_max"]  # the model's own bounds are still reported
+
+    def covered(path):
+        return Image.open(path).getchannel("A").point(lambda a: 255 if a > 127 else 0).histogram()[255]
+    # framed on bounds four times as large: the cube covers about a sixteenth as many pixels
+    ratio = covered(tmp_path / "framed" / "front.png") / covered(tmp_path / "plain" / "front.png")
+    assert 0.04 < ratio < 0.09

@@ -1,5 +1,6 @@
 """Neutral judge for one character .glb: same cameras, same lights, same measurements for
-every candidate. Args after `--`: <model.glb> <out_dir> (see `foundry/bench/measure.py`).
+every candidate. Args after `--`: <model.glb> <out_dir> [--frame <round-1 stats.json>]
+(see `foundry/bench/measure.py`).
 
 Writes <out_dir>/{front,threeq,side,back}.png (shaded), clay_threeq.png (form only),
 posed.png (generic pose test) and stats.json. stats.json carries the arm-neutral mesh checks,
@@ -17,7 +18,16 @@ from mathutils import Euler, Matrix, Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 glb, out = Path(argv[0]), Path(argv[1])
+# --frame <round-1 stats.json>: frame the camera on that model's bounds, not this one's,
+# so a revision renders pixel-aligned with the model it revises
+frame_path = Path(argv[argv.index("--frame") + 1]) if "--frame" in argv[2:] else None
 out.mkdir(parents=True, exist_ok=True)
+
+# camera: `foundry.bench.measure` repeats these to project a keep_region (a test keeps them equal)
+FRAME_SPAN_PAD = 1.12   # span = longest side of the bounds * this
+FRAME_ORTHO_PAD = 1.25  # ortho_scale = span * this (the frame's height)
+FRAME_ASPECT = 0.8      # width / height (800 x 1000)
+VIEW_ANGLES = {"front": (0.0, 0.0), "threeq": (35.0, 8.0), "side": (90.0, 0.0), "back": (180.0, 0.0)}
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 try:  # the importer otherwise adds an icosphere as a bone display shape
@@ -200,12 +210,17 @@ stats.update(mesh_checks())
 stats["sockets"] = sockets
 
 # --- render setup -----------------------------------------------------------
-centre = (lo + hi) / 2
-span = max(hi.z - lo.z, hi.x - lo.x, hi.y - lo.y) * 1.12
+frame_lo, frame_hi = lo, hi
+if frame_path is not None:
+    framed = json.loads(frame_path.read_text(encoding="utf-8"))
+    frame_lo, frame_hi = Vector(framed["bbox_min"]), Vector(framed["bbox_max"])
+stats["framed_from"] = str(frame_path) if frame_path is not None else None
+centre = (frame_lo + frame_hi) / 2
+span = max(frame_hi - frame_lo) * FRAME_SPAN_PAD
 scene.render.engine = "BLENDER_EEVEE"
 scene.render.film_transparent = True
-scene.render.resolution_x = 800
 scene.render.resolution_y = 1000
+scene.render.resolution_x = round(scene.render.resolution_y * FRAME_ASPECT)
 scene.view_settings.view_transform = "Standard"
 world = bpy.data.worlds.new("w")
 world.use_nodes = True
@@ -215,7 +230,7 @@ scene.world = world
 
 cam_data = bpy.data.cameras.new("cam")
 cam_data.type = "ORTHO"
-cam_data.ortho_scale = span * 1.25  # portrait frame: height is the long side
+cam_data.ortho_scale = span * FRAME_ORTHO_PAD  # portrait frame: height is the long side
 cam = bpy.data.objects.new("cam", cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
@@ -240,10 +255,8 @@ def shot(name: str, az: float, el: float = 0.0):
     bpy.ops.render.render(write_still=True)
 
 
-shot("front", 0)
-shot("threeq", 35, 8)
-shot("side", 90)
-shot("back", 180)
+for view, (az, el) in VIEW_ANGLES.items():
+    shot(view, az, el)
 
 # Motion strip: if the glTF carries an animation action, sample 6 evenly spaced frames
 # from both neutral 3/4 and side cameras so animation benchmarks judge actual motion.

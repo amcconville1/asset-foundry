@@ -66,15 +66,37 @@ def score_run(s: dict, out: Path, run: dict, blender: str | None) -> dict:
     row["friction"] = usage.friction(run_dir / s["notes"])
     glb = run_dir / s["deliverable"]
     row["delivered"], row["limits"], row["stats"], row["error"] = glb.is_file(), [], None, None
-    if row["delivered"] and blender:
+    keep_region = s["cases"][run["case"]].get("keep_region")
+    start = s.get("start_from")
+    frame = r1_scores = None
+    if start is not None:  # a revision: round 1's cost, and its framing so the two rounds line up
+        row["r1_id"], row["r1_cost_usd"] = run["id"], None
+        r1_results = start / "results.json"
+        if r1_results.is_file():
+            r1_row = next((r for r in _read(r1_results).get("rows", []) if r.get("id") == run["id"]), None)
+            row["r1_cost_usd"] = ((r1_row or {}).get("usage") or {}).get("cost_usd")
+        r1_scores = start / "scores" / run["id"]
+        frame = r1_scores / "stats.json"
+    row["preservation"] = None
+    needed = ([frame] + ([r1_scores / f"{v}.png" for v in measure.REVISE_VIEWS] if keep_region else [])) if frame else []
+    if row["delivered"] and blender and any(not p.is_file() for p in needed):
+        # never fall back to round 2's own framing: the two rounds would not line up
+        row["delivered"], row["error"] = False, f"missing round-1 frame/views at {r1_scores}"
+    elif row["delivered"] and blender:
         try:
-            stats_path = out / "scores" / run["id"] / "stats.json"
+            score_dir = out / "scores" / run["id"]
+            stats_path = score_dir / "stats.json"
             cached = _read(stats_path) if stats_path.is_file() and stats_path.stat().st_mtime >= glb.stat().st_mtime else None
+            if cached is not None and (cached.get("framed_from") != (str(frame) if frame else None)
+                                       or (frame and frame.stat().st_mtime > stats_path.stat().st_mtime)):
+                cached = None  # framed on something else, or round 1 was measured again since
             if cached is not None and "mesh_checks" in cached:
                 row["stats"] = cached  # measured already, by this version of the checks, and the model has not changed
             else:
-                row["stats"] = measure.measure(blender, glb, out / "scores" / run["id"])
+                row["stats"] = measure.measure(blender, glb, score_dir, frame=frame)
             row["limits"] = measure.check_limits(row["stats"], s["cases"][run["case"]]["limits"])
+            if keep_region:
+                row["preservation"] = measure.revise_checks(r1_scores, score_dir, keep_region, _read(frame))
         except RuntimeError as e:
             row["delivered"], row["error"] = False, str(e)
     elif not row["delivered"]:
@@ -91,10 +113,17 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
     cmds = s["judge"]["cmds"]
     if not ids or not cmds:
         return {}
-    is_anim = bool(s["cases"][case]["limits"].get("min_clips"))
+    start = s.get("start_from")
+    is_anim = bool(s["cases"][case]["limits"].get("min_clips")) and start is None
     fallback_views = RIGGED_VIEWS if s["cases"][case]["limits"].get("skinned") else STATIC_VIEWS
     views = (ANIM_VIEWS_3Q + ANIM_VIEWS_SIDE) if is_anim else fallback_views
     criteria = s["cases"][case]["criteria"] or s["judge"]["criteria"]
+    if start is not None:  # a revision is judged as round 1 above round 2, the same views
+        for rid in ids:
+            missing = [v for v in fallback_views if not (start / "scores" / rid / f"{v}.png").is_file()]
+            if missing:
+                raise RuntimeError(f"{rid}: round-1 view(s) {missing} missing in {start / 'scores' / rid}; "
+                                   "score round 1 with renders before judging round 2")
     passes = []
     for k in range(1, s["judge"]["passes"] + 1):
         labels = judge.blind(ids, seed=k)
@@ -102,7 +131,11 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
         strips = {}
         for letter, rid in labels.items():
             sdir = out / "scores" / rid
-            if is_anim and (sdir / "anim_f00.png").is_file():
+            if start is not None:
+                before = [start / "scores" / rid / f"{v}.png" for v in fallback_views]
+                after = [sdir / f"{v}.png" for v in fallback_views]
+                strips[letter] = judge.strip_rows(letter, [before, after], pdir / f"{letter}.png", cell_h=280)
+            elif is_anim and (sdir / "anim_f00.png").is_file():
                 row_3q = [sdir / f"{v}.png" for v in ANIM_VIEWS_3Q if (sdir / f"{v}.png").is_file()]
                 row_sd = [sdir / f"{v}.png" for v in ANIM_VIEWS_SIDE if (sdir / f"{v}.png").is_file()]
                 strips[letter] = judge.strip_rows(letter, [r for r in (row_3q, row_sd) if r], pdir / f"{letter}.png", cell_h=240)
@@ -114,6 +147,8 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
         judge.board([reference, *strips.values()], pdir / "board.png")
         payload = {"case": case, "reference": reference.name, "criteria": criteria, "scale": "0-10",
                    "views": views, "candidates": {k_: v.name for k_, v in strips.items()}}
+        if start is not None:
+            payload["rows"] = ["before", "after"]  # top row round 1, bottom row round 2
         (pdir / "payload.json").write_text(json.dumps(payload, indent=1), encoding="utf-8")
         result_path, labels_path = pdir / "result.json", pdir / "labels.json"
         # a finished pass is kept so a failed one can be redone alone, but only while it judged

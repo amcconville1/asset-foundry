@@ -30,7 +30,18 @@ def flat(row: dict) -> dict:
         "tool_errors": u.get("tool_errors"), "looks": u.get("looks"),
         "quality": (row.get("judged") or {}).get("quality"),
         "truth_iou": (row.get("truth_iou") or {}).get("mean"),
+        **revision(row),
     }
+
+
+def revision(row: dict) -> dict:
+    """A round-2 run's cost against its round-1 run, and how much of what it was told to keep it kept."""
+    r1, r2 = row.get("r1_cost_usd"), (row.get("usage") or {}).get("cost_usd")
+    keep = row.get("preservation") or {}
+    return {"r1_cost_usd": r1,
+            "r1_plus_r2_cost": round(r1 + r2, 4) if r1 is not None and r2 is not None else None,
+            "r2_over_r1_ratio": round(r2 / r1, 2) if r1 is not None and r1 > 0 and r2 is not None else None,
+            "mean_mask_iou": keep.get("mean_mask_iou"), "mean_rgb_l1": keep.get("mean_rgb_l1")}
 
 
 def _median(values: list) -> float | None:
@@ -193,6 +204,15 @@ def markdown(suite_name: str, rows: list[dict], baseline: str | None) -> str:
                      f"{'yes' if r['limits_ok'] else 'no'} | {_cell(r['cost_usd'], 2)} | {_cell(r['tokens_total'], 0)} | "
                      f"{_cell(r['minutes'], 1)} | {_cell(r['turns'], 0)} | {_cell(r['tool_errors'], 0)} | {_cell(r['quality'], 2)} | "
                      f"{_cell(r['truth_iou'], 2)} |")
+    if any(r.get("r1_id") or r.get("r1_cost_usd") is not None or r.get("preservation") for r in rows):
+        lines += ["", "## Revision (round 2 against round 1)", "",
+                  "Cost is round 1's run plus this one; the ratio is round 2's cost over round 1's. Mask IoU (1 = the "
+                  "same silhouette) and RGB L1 (0 = the same colours) are measured inside the case's keep_region.", "",
+                  "| run | R1 cost $ | R2 cost $ | R1+R2 cost $ | R2/R1 | mask IoU | RGB L1 |", "|---|---|---|---|---|---|---|"]
+        for r in map(flat, rows):
+            lines.append(f"| {r['id']} | {_cell(r['r1_cost_usd'], 2)} | {_cell(r['cost_usd'], 2)} | "
+                         f"{_cell(r['r1_plus_r2_cost'], 2)} | {_cell(r['r2_over_r1_ratio'], 2)} | "
+                         f"{_cell(r['mean_mask_iou'], 3)} | {_cell(r['mean_rgb_l1'], 3)} |")
     n = thinnest_cell(rows)
     if n < 3:
         lines += ["", f"**Small sample:** the thinnest (case, agent, arm) cell has {n} delivered run(s). Treat differences as a "

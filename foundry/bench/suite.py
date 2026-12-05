@@ -17,6 +17,15 @@ centred on the model's world bounding box (`centre = (lo + hi) / 2`) with
 `front.png` (azimuth 0), `threeq.png` (35 deg, 8 deg up), `side.png` (90) and `back.png`
 (180), with a transparent background or a white one. Views that are missing, or framed at
 another aspect ratio, are skipped.
+
+A revise suite measures round 2: `[suite] start_from` names the --out folder of an earlier
+run of the same matrix (relative to the suite file). Each run starts with that run's
+delivered model in `previous/<deliverable>` (and its top-level `*.json` recipes in
+`previous/`), and a case says what to `change` and what to `keep`. `keep_region` marks the
+part that must not change, either as an image box `[x0, y0, x1, y1]` (0..1, origin top
+left, used on every view) or as a box in the round-1 model's bounds
+`[xmin, ymin, zmin, xmax, ymax, zmax]` (0..1 of `bbox_min`..`bbox_max`, Z up). Round 2 is
+rendered with round 1's framing so the two line up pixel for pixel.
 """
 
 from __future__ import annotations
@@ -27,10 +36,12 @@ import tomllib
 from pathlib import Path
 
 TOP_KEYS = {"suite", "limits", "agents", "arms", "cases", "judge"}
-SUITE_KEYS = {"name", "task", "repeats", "deliverable", "notes", "ledger", "baseline", "prompt"}
+SUITE_KEYS = {"name", "task", "repeats", "deliverable", "notes", "ledger", "baseline", "prompt",
+              "start_from"}
 AGENT_KEYS = {"cmd", "transcript", "timeout_min", "dir_flag"}
 ARM_KEYS = {"brief", "files", "flags", "dirs", "forbid"}
-CASE_KEYS = {"reference", "limits", "task", "note", "criteria", "truth_dir"}
+CASE_KEYS = {"reference", "limits", "task", "note", "criteria", "truth_dir",
+             "change", "keep", "keep_region"}
 CHECK_LIMITS = ("closed", "outward_normals", "grounded", "no_degenerate", "single_part")
 LIMIT_KEYS = {"max_tris", "min_height", "max_height", "skinned", "min_bones", "min_clips", "no_scale_tracks",
               *CHECK_LIMITS, "sockets"}
@@ -62,6 +73,21 @@ def _limits(where: str, limits: dict) -> dict:
     if socks is not None and (not isinstance(socks, list) or any(not isinstance(n, str) or not n.strip() for n in socks)):
         raise ValueError(f"{where} sockets = {socks!r}: expected a list of non-empty names, e.g. [\"grip\"]")
     return limits
+
+
+def _keep_region(where: str, region) -> list[float]:
+    """[x0, y0, x1, y1] (image, 0..1) or [xmin, ymin, zmin, xmax, ymax, zmax] (round-1 bounds, 0..1)."""
+    ok = isinstance(region, list) and len(region) in (4, 6) and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in region)
+    if ok:
+        vals = [float(v) for v in region]
+        half = len(vals) // 2
+        ok = all(0.0 <= vals[i] < vals[i + half] <= 1.0 for i in range(half))
+    if not ok:
+        raise ValueError(f"{where} keep_region = {region!r}: expected [x0, y0, x1, y1] (image box) or "
+                         "[xmin, ymin, zmin, xmax, ymax, zmax] (box in round-1 bounds), every value 0..1 "
+                         "and each min below its max")
+    return vals
 
 
 def load(path: str | Path) -> dict:
@@ -97,6 +123,9 @@ def load(path: str | Path) -> dict:
     for name, c in data.get("cases", {}).items():
         _keys(f"[cases.{name}]", c, CASE_KEYS)
         _limits(f"[cases.{name}.limits]", c.get("limits", {}))
+        for key in ("change", "keep"):
+            if key in c and not isinstance(c[key], str):
+                raise ValueError(f"[cases.{name}] {key} = {c[key]!r}: expected text")
         truth = (root / c["truth_dir"]) if c.get("truth_dir") else None
         if truth is not None and not truth.is_dir():
             raise FileNotFoundError(f"[cases.{name}] truth_dir: folder not found: {truth}")
@@ -105,7 +134,8 @@ def load(path: str | Path) -> dict:
                        # a case may bring its own task text, a note added to the task, and its own criteria
                        "task": (root / c["task"]) if c.get("task") else None, "note": c.get("note", ""),
                        "criteria": list(c["criteria"]) if c.get("criteria") else None,
-                       "truth_dir": truth}
+                       "truth_dir": truth, "change": c.get("change", ""), "keep": c.get("keep", ""),
+                       "keep_region": _keep_region(f"[cases.{name}]", c["keep_region"]) if "keep_region" in c else None}
     for kind, group in (("agents", agents), ("arms", arms), ("cases", cases)):
         if not group:
             raise ValueError(f"{path}: needs at least one entry under [{kind}.<name>]")
@@ -117,6 +147,10 @@ def load(path: str | Path) -> dict:
                + [c["task"] for c in cases.values() if c["task"]] if not Path(p).is_file()]
     if missing:
         raise FileNotFoundError(f"{path}: file(s) not found: {missing}")
+    start_from = (root / head["start_from"]).resolve() if head.get("start_from") else None
+    if start_from is not None and not (start_from.is_dir() and (start_from / "run_index.json").is_file()):
+        raise FileNotFoundError(f"[suite] start_from: {start_from} is not an earlier bench --out folder "
+                                "(it needs run_index.json); point it at round 1's --out")
     baseline = head.get("baseline", "baseline" if "baseline" in arms else None)
     if baseline is not None and baseline not in arms:
         raise ValueError(f"[suite] baseline = {baseline!r} is not an arm; arms: {sorted(arms)}")
@@ -126,7 +160,7 @@ def load(path: str | Path) -> dict:
         "deliverable": head.get("deliverable", "deliver/model.glb"),
         "notes": head.get("notes", "deliver/NOTES.md"),
         "ledger": (root / head["ledger"]) if head.get("ledger") else None,
-        "prompt": head.get("prompt", DEFAULT_PROMPT),
+        "prompt": head.get("prompt", DEFAULT_PROMPT), "start_from": start_from,
         "agents": agents, "arms": arms, "cases": cases,
         # one judge command, or several taken in turn pass by pass (different judges, same boards)
         "judge": {"cmds": [judge["cmd"]] if isinstance(judge.get("cmd"), str) else list(judge.get("cmd") or []),
@@ -154,6 +188,7 @@ def prepare(suite: dict, out: Path, foundry_root: Path = FOUNDRY_ROOT) -> list[d
         if hit:  # every `cd` into the run folder would look like a forbidden call
             raise ValueError(f"--out {out} contains {hit[0]!r}, which arm {arm!r} forbids in tool calls; "
                              "choose an --out folder outside the foundry whose path does not contain it")
+    previous = _round_one(suite) if suite.get("start_from") else {}
     made = []
     for run in matrix(suite):
         run_dir = out / "runs" / run["id"]
@@ -164,7 +199,15 @@ def prepare(suite: dict, out: Path, foundry_root: Path = FOUNDRY_ROOT) -> list[d
         brief = arm["brief"].read_text(encoding="utf-8").replace("{foundry}", str(foundry_root))
         task = (case["task"] or suite["task"]).read_text(encoding="utf-8").rstrip()
         note = f"\n\n## This case\n\n{case['note'].strip()}" if case["note"].strip() else ""
-        (run_dir / "TASK.md").write_text(task + note + "\n\n" + brief, encoding="utf-8")
+        revision = _revision_text(suite, case) if suite.get("start_from") else ""
+        (run_dir / "TASK.md").write_text(task + note + "\n\n" + brief + revision, encoding="utf-8")
+        if run["id"] in previous:  # round 1's model and recipes only: never its task, notes or arm files
+            glb, recipes = previous[run["id"]]
+            target = run_dir / "previous" / suite["deliverable"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(glb, target)
+            for f in recipes:
+                shutil.copyfile(f, run_dir / "previous" / f.name)
         shutil.copyfile(case["reference"], run_dir / f"reference{case['reference'].suffix}")
         for f in arm["files"]:
             shutil.copyfile(f, run_dir / f.name)
@@ -172,6 +215,38 @@ def prepare(suite: dict, out: Path, foundry_root: Path = FOUNDRY_ROOT) -> list[d
     (out / "run_index.json").write_text(json.dumps({"suite": suite["name"], "runs": matrix(suite)}, indent=1),
                                         encoding="utf-8")
     return made
+
+
+def _round_one(suite: dict) -> dict[str, tuple[Path, list[Path]]]:
+    """{run id: (round-1 model, round-1 recipe files)} for every run, checked before any folder is made."""
+    start = suite["start_from"]
+    index = json.loads((start / "run_index.json").read_text(encoding="utf-8"))
+    known = [r["id"] for r in index.get("runs", [])]
+    ids = [r["id"] for r in matrix(suite)]
+    unknown = [i for i in ids if i not in known]
+    if unknown:
+        raise ValueError(f"start_from {start}: run id(s) {unknown} are not in its run_index.json; available: {known}. "
+                         "Round 2 needs the same cases, arms, agents and repeats as round 1")
+    found, missing = {}, []
+    for rid in ids:
+        r1 = start / "runs" / rid
+        glb = r1 / suite["deliverable"]
+        if not glb.is_file():
+            missing.append(str(glb))
+        found[rid] = (glb, sorted(r1.glob("*.json")) if r1.is_dir() else [])
+    if missing:
+        raise FileNotFoundError(f"start_from {start}: round 1 has no {suite['deliverable']} for {missing}; "
+                                "round 2 can only revise a delivered model")
+    return found
+
+
+def _revision_text(suite: dict, case: dict) -> str:
+    """The round-2 section of TASK.md: what to change, what to keep, where round 1's model is."""
+    lines = [f"- **{label}:** {case[key].strip()}" for key, label in (("change", "Change"), ("keep", "Keep"))
+             if case[key].strip()]
+    return ("\n\n## Revision\n\n" + "".join(line + "\n" for line in lines)
+            + f"\nStart from round 1's model in `previous/{suite['deliverable']}` and deliver the revised "
+            f"model to `{suite['deliverable']}` as before.\n")
 
 
 def command(suite: dict, run: dict, out: Path, foundry_root: Path) -> str:
