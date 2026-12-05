@@ -1,0 +1,61 @@
+# Project adapter for ../agent-harness (keeps all asset-foundry specifics out of the harness).
+
+[project]
+name = "asset-foundry"
+focus_branch = "main"
+worktree_dir = "../asset-foundry-worktrees"
+tasks_dir = "tasks"
+state_dir = "out/harness"
+docs = ["AGENTS.md", "README.md", "PAPERCUTS.md"]
+
+[protected]
+paths = [
+    "harness.toml",
+    "AGENTS.md",
+    "tools/eval_recipes_probe.py",
+]
+
+[loop]
+concurrency = 2
+build_max_attempts = 3
+gpu_checks_enabled = false
+
+[review]
+max_rounds = 3
+require_different = true
+require_ticket_review = false
+
+[board]
+port = 8766
+
+[eval]
+enabled = true
+soft_gate_on_regression = true
+
+[tiers.build]
+runner = "claude"
+model = "opus"
+
+[tiers.review]
+runner = "claude"
+model = "sonnet"
+
+[tiers.fast]
+runner = "claude"
+model = "haiku"
+
+[[checks]]
+name = "pytest"
+command = "python -m pytest -q"
+timeout_s = 180
+
+[[evals]]
+name = "recipes-probe"
+inline = true
+command = "python -B tools/eval_recipes_probe.py"
+timeout_s = 120
+min_samples = 1
+
+[evals.metrics]
+specs_passed = { direction = "higher", tolerance = 0.0 }
+specs_failed = { direction = "lower", tolerance = 0.0 }
