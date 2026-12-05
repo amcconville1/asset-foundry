@@ -5,6 +5,7 @@ the same suite can be compared across versions of the foundry."""
 from __future__ import annotations
 
 import json
+import random
 import statistics
 import subprocess
 import time
@@ -70,10 +71,86 @@ def versus(aggs: list[dict], baseline: str | None) -> list[dict]:
     return out
 
 
+RATIOS = ("cost_usd", "tokens_total", "tokens_output", "minutes", "turns")
+
+
+def _good(rows: list[dict]) -> list[dict]:
+    return [r for r in map(flat, rows) if r["delivered"] and r["clean"]]
+
+
+def spread(rows: list[dict]) -> list[dict]:
+    """(min, max) per metric and (agent, arm) over runs that delivered and stayed clean; None where unknown."""
+    groups: dict[tuple, list[dict]] = {(r["agent"], r["arm"]): [] for r in map(flat, rows)}
+    for r in _good(rows):
+        groups[(r["agent"], r["arm"])].append(r)
+    out = []
+    for (agent, arm), rs in sorted(groups.items()):
+        s = {"agent": agent, "arm": arm}
+        for key, _, _ in METRICS:
+            values = [r[key] for r in rs if r[key] is not None]
+            s[key] = (min(values), max(values)) if values else None
+        out.append(s)
+    return out
+
+
+def thinnest_cell(rows: list[dict]) -> int:
+    """The fewest delivered, clean runs in any (case, agent, arm) cell present in rows; 0 for no rows."""
+    cells: dict[tuple, int] = {}
+    for r in map(flat, rows):
+        key = (r["case"], r["agent"], r["arm"])
+        cells[key] = cells.get(key, 0) + (r["delivered"] and r["clean"])
+    return min(cells.values(), default=0)
+
+
+def _summary(values: list[float], rng: random.Random, resamples: int) -> dict | None:
+    """Median, [min, max] and a case-resampled 95% bootstrap CI of the median (None under 2 cases)."""
+    if not values:
+        return None
+    ci = None
+    if len(values) >= 2:
+        boots = sorted(statistics.median(rng.choices(values, k=len(values))) for _ in range(resamples))
+        ci = [round(boots[int(0.025 * (resamples - 1))], 2), round(boots[int(0.975 * (resamples - 1))], 2)]
+    return {"median": round(statistics.median(values), 2), "range": [round(min(values), 2), round(max(values), 2)], "ci": ci}
+
+
+def paired_versus(rows: list[dict], baseline: str | None, *, seed: int = 0, resamples: int = 2000) -> list[dict]:
+    """Each other arm against the baseline arm, per agent, paired by case: per-case ratios (and the quality
+    difference) of per-case medians, summarised as median, range and a bootstrap CI over cases."""
+    if not baseline:
+        return []
+    cells: dict[tuple, list[dict]] = {}
+    for r in _good(rows):
+        cells.setdefault((r["agent"], r["arm"], r["case"]), []).append(r)
+    med = {k: {key: _median([r[key] for r in rs]) for key in (*RATIOS, "quality")} for k, rs in cells.items()}
+    rng = random.Random(seed)
+    out = []
+    for agent, arm in sorted({(a, b) for a, b, _ in med}):
+        if arm == baseline:
+            continue
+        cases = sorted(c for a, b, c in med if (a, b) == (agent, arm) and (agent, baseline, c) in med)
+        if not cases:
+            continue
+        d = {"agent": agent, "arm": arm, "baseline": baseline, "cases": len(cases)}
+        pairs = [(med[(agent, arm, c)], med[(agent, baseline, c)]) for c in cases]
+        for key in RATIOS:
+            d[key + "_ratio"] = _summary([a[key] / b[key] for a, b in pairs if a[key] and b[key]], rng, resamples)
+        d["quality_diff"] = _summary([a["quality"] - b["quality"] for a, b in pairs
+                                      if a["quality"] is not None and b["quality"] is not None], rng, resamples)
+        out.append(d)
+    return out
+
+
 def _cell(value, digits: int) -> str:
     if value is None:
         return "-"
     return f"{value:,.{digits}f}"
+
+
+def _paired_cell(s: dict | None, fmt: str = "{:.2f}") -> str:
+    if s is None:
+        return "-"
+    ci = "-" if s["ci"] is None else f"{fmt.format(s['ci'][0])}–{fmt.format(s['ci'][1])}"
+    return f"{fmt.format(s['median'])} [{fmt.format(s['range'][0])}–{fmt.format(s['range'][1])}] CI {ci}"
 
 
 def markdown(suite_name: str, rows: list[dict], baseline: str | None) -> str:
@@ -93,14 +170,29 @@ def markdown(suite_name: str, rows: list[dict], baseline: str | None) -> str:
             lines.append(f"| {d['agent']} | {d['arm']} | " + " | ".join(
                 _cell(d[k], 2) for k in ("cost_usd_ratio", "tokens_total_ratio", "tokens_output_ratio", "minutes_ratio", "turns_ratio"))
                 + f" | {'-' if d['quality_diff'] is None else format(d['quality_diff'], '+.2f')} |")
+    lines += ["", "## Spread (min–max per group, same runs as the medians)", "",
+              "| agent | arm | " + " | ".join(label for _, label, _ in METRICS) + " |", "|---|---|" + "---|" * len(METRICS)]
+    for sp in spread(rows):
+        lines.append(f"| {sp['agent']} | {sp['arm']} | " + " | ".join(
+            "-" if sp[key] is None else f"{_cell(sp[key][0], d)}–{_cell(sp[key][1], d)}" for key, _, d in METRICS) + " |")
+    pv = paired_versus(rows, baseline)
+    if pv:
+        lines += ["", f"## Paired by case against `{baseline}`", "",
+                  "Per case, the arm's median run over the baseline's; shown as median [min–max] over cases, "
+                  "then the 95% bootstrap CI resampling cases (- under two cases).", "",
+                  "| agent | arm | cases | cost | tokens | output tok | minutes | turns | quality diff |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for d in pv:
+            lines.append(f"| {d['agent']} | {d['arm']} | {d['cases']} | "
+                         + " | ".join(_paired_cell(d[k + "_ratio"]) for k in RATIOS) + f" | {_paired_cell(d['quality_diff'], '{:+.2f}')} |")
     lines += ["", "## Runs", "", "| run | delivered | limits ok | cost $ | tokens | minutes | turns | tool errors | quality |", "|---|---|---|---|---|---|---|---|---|"]
     for r in map(flat, rows):
         lines.append(f"| {r['id']}{'' if r['clean'] else ' (contaminated)'} | {'yes' if r['delivered'] else 'no'} | "
                      f"{'yes' if r['limits_ok'] else 'no'} | {_cell(r['cost_usd'], 2)} | {_cell(r['tokens_total'], 0)} | "
                      f"{_cell(r['minutes'], 1)} | {_cell(r['turns'], 0)} | {_cell(r['tool_errors'], 0)} | {_cell(r['quality'], 2)} |")
-    n = min((a["delivered"] for a in aggs), default=0)
+    n = thinnest_cell(rows)
     if n < 3:
-        lines += ["", f"**Small sample:** the thinnest group has {n} delivered run(s). Treat differences as a "
+        lines += ["", f"**Small sample:** the thinnest (case, agent, arm) cell has {n} delivered run(s). Treat differences as a "
                       "hint, not a result; three or more cases with repeats are needed to trust a ratio."]
     return "\n".join(lines) + "\n"
 

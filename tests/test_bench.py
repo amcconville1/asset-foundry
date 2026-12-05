@@ -225,8 +225,8 @@ def test_unblind_averages_passes_back_onto_runs():
 
 # --- report -----------------------------------------------------------------
 
-def row(rid, arm, cost, tokens, seconds, quality, delivered=True, forbidden=()):
-    return {"id": rid, "case": "sword", "arm": arm, "agent": "small", "repeat": 1, "delivered": delivered,
+def row(rid, arm, cost, tokens, seconds, quality, delivered=True, forbidden=(), case="sword"):
+    return {"id": rid, "case": case, "arm": arm, "agent": "small", "repeat": 1, "delivered": delivered,
             "limits_ok": delivered, "judged": {"quality": quality} if quality is not None else None,
             "usage": {"cost_usd": cost, "seconds": seconds, "turns": 10, "tool_errors": 1, "looks": 3,
                       "tokens": {"total": tokens, "output": tokens // 10}, "forbidden": list(forbidden)}}
@@ -253,6 +253,64 @@ def test_report_medians_and_arm_against_baseline(tmp_path):
     report.append_ledger(tmp_path / "ledger.jsonl", "demo", rows, "baseline", "def5678")
     lines = (tmp_path / "ledger.jsonl").read_text().splitlines()
     assert len(lines) == 2 and json.loads(lines[0])["foundry_rev"] == "abc1234" and entry["versus"][0]["cost_usd_ratio"] == 0.5
+
+
+def test_report_small_sample_guards_the_thinnest_case_cell_not_the_group_total():
+    rows = [row(f"{c}-{arm}", arm, 2.0, 1000, 600, 7.0, case=c)
+            for c in ("sword", "bottle", "lamp") for arm in ("foundry", "baseline")]
+    assert all(a["delivered"] == 3 for a in report.aggregate(rows))
+    assert report.thinnest_cell(rows) == 1 and report.thinnest_cell([]) == 0
+    assert "Small sample" in report.markdown("demo", rows, "baseline")
+
+    rows += [row("lamp-baseline-x", "baseline", 2.0, 1000, 600, None, delivered=False, case="lamp")]
+    deep = [dict(r, id=f"{r['id']}-{i}", repeat=i) for r in rows for i in (1, 2, 3)]
+    assert report.thinnest_cell(deep) == 3 and "Small sample" not in report.markdown("demo", deep, "baseline")
+    # a cell where nothing delivered is the thinnest of all
+    assert report.thinnest_cell(deep + [row("vase-foundry", "foundry", 1.0, 10, 60, None, delivered=False, case="vase")]) == 0
+
+
+def test_report_spread_is_min_max_over_delivered_clean_runs():
+    rows = [row("f1", "foundry", 2.0, 1000, 600, 7.0), row("f2", "foundry", 4.0, 3000, 1200, 8.0),
+            row("f3", "foundry", 9.0, 9000, 99, None, delivered=False),
+            row("b1", "baseline", 6.0, 4000, 1800, 6.5),
+            row("b2", "baseline", 1.0, 100, 60, 9.9, forbidden=["foundry"])]
+    sp = {(s["agent"], s["arm"]): s for s in report.spread(rows)}
+    f, b = sp[("small", "foundry")], sp[("small", "baseline")]
+    assert f["cost_usd"] == (2.0, 4.0) and f["tokens_total"] == (1000, 3000) and f["minutes"] == (10.0, 20.0)
+    assert f["quality"] == (7.0, 8.0) and f["turns"] == (10, 10)
+    assert b["cost_usd"] == (6.0, 6.0) and b["quality"] == (6.5, 6.5)  # the contaminated run is not counted
+    text = report.markdown("demo", rows, "baseline")
+    assert "## Spread" in text and "2.00–4.00" in text
+
+
+def test_report_paired_ratios_by_case_differ_from_unpaired_medians():
+    # a cheap case where foundry halves the cost and an expensive one where it doubles it
+    rows = [row("a-f", "foundry", 1.0, 100, 60, 7.0, case="cheap"), row("a-b", "baseline", 2.0, 200, 120, 6.0, case="cheap"),
+            row("x-f1", "foundry", 90.0, 9000, 6000, 5.0, case="dear"), row("x-f2", "foundry", 110.0, 11000, 6000, 5.0, case="dear"),
+            row("x-b", "baseline", 50.0, 5000, 3000, 8.0, case="dear"),
+            row("solo", "foundry", 5.0, 500, 300, 9.0, case="unpaired")]
+    unpaired = report.versus(report.aggregate(rows), "baseline")[0]
+    assert unpaired["cost_usd_ratio"] == round(47.5 / 26.0, 2)  # medians of 1, 5, 90, 110 and of 2, 50
+
+    pv = report.paired_versus(rows, "baseline")
+    assert len(pv) == 1
+    p = pv[0]
+    assert (p["agent"], p["arm"], p["baseline"], p["cases"]) == ("small", "foundry", "baseline", 2)
+    cost = p["cost_usd_ratio"]
+    assert cost["median"] == 1.25 and cost["range"] == [0.5, 2.0]  # case "dear" uses its median foundry run (100)
+    assert cost["median"] != unpaired["cost_usd_ratio"]
+    lo, hi = cost["ci"]
+    assert 0.5 <= lo <= cost["median"] <= hi <= 2.0
+    q = p["quality_diff"]
+    assert q["median"] == -1.0 and q["range"] == [-3.0, 1.0]
+    assert report.paired_versus(rows, "baseline", seed=3) == report.paired_versus(rows, "baseline", seed=3)
+    assert report.paired_versus(rows, None) == []
+
+    one = report.paired_versus(rows[:2], "baseline")[0]
+    assert one["cases"] == 1 and one["cost_usd_ratio"] == {"median": 0.5, "range": [0.5, 0.5], "ci": None}
+
+    text = report.markdown("demo", rows, "baseline")
+    assert "## Paired by case" in text and "1.25 [0.50–2.00]" in text
 
 
 # --- the steps together -----------------------------------------------------
