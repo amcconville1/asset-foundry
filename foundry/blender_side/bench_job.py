@@ -2,7 +2,8 @@
 every candidate. Args after `--`: <model.glb> <out_dir> (see `foundry/bench/measure.py`).
 
 Writes <out_dir>/{front,threeq,side,back}.png (shaded), clay_threeq.png (form only),
-posed.png (generic pose test) and stats.json.
+posed.png (generic pose test) and stats.json. stats.json carries the arm-neutral mesh checks,
+defined exactly as `foundry.bench.measure.mesh_stats` defines them.
 """
 
 import json
@@ -10,6 +11,7 @@ import math
 import sys
 from pathlib import Path
 
+import bmesh
 import bpy
 from mathutils import Euler, Matrix, Vector
 
@@ -27,6 +29,9 @@ for ob in list(bpy.data.objects):  # drop importer helpers so they never count a
     if any(c.name == "glTF_not_exported" for c in ob.users_collection):
         bpy.data.objects.remove(ob, do_unlink=True)
 dg = bpy.context.evaluated_depsgraph_get
+# sockets: the empties the file itself carries (read before the bench adds any of its own)
+sockets = sorted(o.name for o in scene.objects if o.type == "EMPTY")
+WELD_TOL, GROUND_TOL, DEGENERATE_AREA = 1e-5, 0.02, 1e-10
 
 
 def world_bbox():
@@ -127,6 +132,72 @@ stats = {
     "materials": len(mats), "emissive_materials": emissive,
     "images": len([i for i in bpy.data.images if i.size[0] > 0]),
 }
+
+# --- mesh checks (same definitions as measure.mesh_stats) -----------------------
+def mesh_checks() -> dict:
+    bm = bmesh.new()
+    deps = dg()
+    for o in meshes:  # every mesh, evaluated and in world space, in one bmesh
+        ev = o.evaluated_get(deps)
+        me = ev.to_mesh()
+        n0 = len(bm.verts)
+        bm.from_mesh(me)
+        bm.verts.ensure_lookup_table()
+        bmesh.ops.transform(bm, matrix=ev.matrix_world, verts=bm.verts[n0:])
+        ev.to_mesh_clear()
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    n_tris = len(bm.faces)
+    degenerate = sum(1 for f in bm.faces if f.calc_area() <= DEGENERATE_AREA)
+    min_z = min((v.co.z for v in bm.verts), default=0.0)
+    has_verts = len(bm.verts) > 0
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=WELD_TOL)
+    collapsed = [f for f in bm.faces if len(set(f.verts)) < 3]
+    if collapsed:
+        bmesh.ops.delete(bm, geom=collapsed, context="FACES_ONLY")
+    faces = list(bm.faces)
+    open_edges = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    nonmanifold = sum(1 for e in bm.edges if len(e.link_faces) > 2)
+    loose_verts = sum(1 for v in bm.verts if not v.link_faces)
+    seen, volumes, parts = set(), [], 0
+    for f0 in faces:  # components: faces joined through shared vertices
+        if f0 in seen:
+            continue
+        parts += 1
+        comp, stack = [], [f0]
+        seen.add(f0)
+        while stack:
+            f = stack.pop()
+            comp.append(f)
+            for v in f.verts:
+                for g in v.link_faces:
+                    if g not in seen:
+                        seen.add(g)
+                        stack.append(g)
+        if all(len(e.link_faces) == 2 for f in comp for e in f.edges):
+            vol = 0.0
+            for f in comp:
+                a = f.verts[0].co
+                for i in range(1, len(f.verts) - 1):
+                    vol += a.dot(f.verts[i].co.cross(f.verts[i + 1].co)) / 6.0
+            volumes.append(vol)
+    n_post = len(faces)
+    bm.free()
+    outward = bool(volumes) and all(v > 0 for v in volumes)
+    grounded = has_verts and abs(min_z) <= GROUND_TOL
+    return {
+        "degenerate_tris": degenerate, "open_edges": open_edges, "nonmanifold_edges": nonmanifold,
+        "loose_verts": loose_verts, "loose_parts": parts, "outward_normals": outward, "grounded": grounded,
+        "mesh_checks": {
+            "closed": n_tris > 0 and n_post > 0 and open_edges == 0 and nonmanifold == 0,
+            "outward_normals": outward, "grounded": grounded,
+            "no_degenerate": n_tris > 0 and degenerate == 0,
+            "single_part": n_post > 0 and parts == 1 and loose_verts == 0,
+        },
+    }
+
+
+stats.update(mesh_checks())
+stats["sockets"] = sockets
 
 # --- render setup -----------------------------------------------------------
 centre = (lo + hi) / 2

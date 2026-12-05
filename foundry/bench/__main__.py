@@ -69,8 +69,9 @@ def score_run(s: dict, out: Path, run: dict, blender: str | None) -> dict:
     if row["delivered"] and blender:
         try:
             stats_path = out / "scores" / run["id"] / "stats.json"
-            if stats_path.is_file() and stats_path.stat().st_mtime >= glb.stat().st_mtime:
-                row["stats"] = _read(stats_path)  # measured already and the model has not changed
+            cached = _read(stats_path) if stats_path.is_file() and stats_path.stat().st_mtime >= glb.stat().st_mtime else None
+            if cached is not None and "mesh_checks" in cached:
+                row["stats"] = cached  # measured already, by this version of the checks, and the model has not changed
             else:
                 row["stats"] = measure.measure(blender, glb, out / "scores" / run["id"])
             row["limits"] = measure.check_limits(row["stats"], s["cases"][run["case"]]["limits"])
@@ -78,6 +79,8 @@ def score_run(s: dict, out: Path, run: dict, blender: str | None) -> dict:
             row["delivered"], row["error"] = False, str(e)
     elif not row["delivered"]:
         row["error"] = f"no {s['deliverable']}"
+    truth = s["cases"][run["case"]].get("truth_dir")
+    row["truth_iou"] = measure.truth_silhouette_iou(out / "scores" / run["id"], truth) if truth else None
     row["limits_ok"] = row["delivered"] and all(c["ok"] for c in row["limits"])
     return row
 

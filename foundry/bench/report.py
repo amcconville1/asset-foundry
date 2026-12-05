@@ -13,7 +13,7 @@ from pathlib import Path
 
 METRICS = [("cost_usd", "cost $", 2), ("tokens_total", "tokens", 0), ("tokens_output", "output tok", 0),
            ("minutes", "minutes", 1), ("turns", "turns", 0), ("tool_errors", "tool errors", 0),
-           ("looks", "looks", 0), ("quality", "quality /10", 2)]
+           ("looks", "looks", 0), ("quality", "quality /10", 2), ("truth_iou", "truth IoU", 2)]
 
 
 def flat(row: dict) -> dict:
@@ -29,6 +29,7 @@ def flat(row: dict) -> dict:
         "minutes": round(seconds / 60, 1) if seconds else None, "turns": u.get("turns"),
         "tool_errors": u.get("tool_errors"), "looks": u.get("looks"),
         "quality": (row.get("judged") or {}).get("quality"),
+        "truth_iou": (row.get("truth_iou") or {}).get("mean"),
     }
 
 
@@ -185,11 +186,13 @@ def markdown(suite_name: str, rows: list[dict], baseline: str | None) -> str:
         for d in pv:
             lines.append(f"| {d['agent']} | {d['arm']} | {d['cases']} | "
                          + " | ".join(_paired_cell(d[k + "_ratio"]) for k in RATIOS) + f" | {_paired_cell(d['quality_diff'], '{:+.2f}')} |")
-    lines += ["", "## Runs", "", "| run | delivered | limits ok | cost $ | tokens | minutes | turns | tool errors | quality |", "|---|---|---|---|---|---|---|---|---|"]
+    lines += ["", "## Runs", "", "| run | delivered | limits ok | cost $ | tokens | minutes | turns | tool errors | quality | truth IoU |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
     for r in map(flat, rows):
         lines.append(f"| {r['id']}{'' if r['clean'] else ' (contaminated)'} | {'yes' if r['delivered'] else 'no'} | "
                      f"{'yes' if r['limits_ok'] else 'no'} | {_cell(r['cost_usd'], 2)} | {_cell(r['tokens_total'], 0)} | "
-                     f"{_cell(r['minutes'], 1)} | {_cell(r['turns'], 0)} | {_cell(r['tool_errors'], 0)} | {_cell(r['quality'], 2)} |")
+                     f"{_cell(r['minutes'], 1)} | {_cell(r['turns'], 0)} | {_cell(r['tool_errors'], 0)} | {_cell(r['quality'], 2)} | "
+                     f"{_cell(r['truth_iou'], 2)} |")
     n = thinnest_cell(rows)
     if n < 3:
         lines += ["", f"**Small sample:** the thinnest (case, agent, arm) cell has {n} delivered run(s). Treat differences as a "

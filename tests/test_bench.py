@@ -471,3 +471,256 @@ def test_forbidden_text_in_an_agents_own_notes_is_not_a_forbidden_call(tmp_path)
         {"type": "tool_use", "name": "Write", "input": {"file_path": "NOTES.md", "content": "I did not use the foundry tool."}},
         {"type": "tool_use", "name": "Bash", "input": {"command": "blender -b"}}]}}) + "\n", encoding="utf-8")
     assert usage.parse("stream-json", log, forbid=["foundry "])["forbidden"] == []
+
+
+# --- neutral mesh checks ----------------------------------------------------
+
+CUBE_V = [(x, y, z) for x in (0.0, 1.0) for y in (0.0, 1.0) for z in (0.0, 1.0)]
+# outward-facing (counter-clockwise seen from outside) quads on the 8 corners above
+CUBE_QUADS = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+
+
+def cube_tris(offset: int = 0, quads=CUBE_QUADS) -> list[tuple[int, int, int]]:
+    out = []
+    for a, b, c, d in quads:
+        out += [(a + offset, b + offset, c + offset), (a + offset, c + offset, d + offset)]
+    return out
+
+
+def split_cube(shift=(0.0, 0.0, 0.0), seam_x: float | None = None):
+    """Each face gets its own corners (a UV-seamed export). With seam_x, the corners at x = 1 are
+    nudged by +/- 2e-6 around seam_x so copies of one corner straddle a weld grid boundary (and
+    the near side moves to x = -1, well clear of the weld distance)."""
+    verts, tris = [], []
+    for face, quad in enumerate(CUBE_QUADS):
+        base = len(verts)
+        for i in quad:
+            x, y, z = CUBE_V[i]
+            if seam_x is not None:
+                x = -1.0 if x == 0 else seam_x + (2e-6 if face % 2 else -2e-6)
+            verts.append((x + shift[0], y + shift[1], z + shift[2]))
+        tris += [(base, base + 1, base + 2), (base, base + 2, base + 3)]
+    return verts, tris
+
+
+def test_mesh_stats_closed_cube_passes_every_check():
+    s = measure.mesh_stats(CUBE_V, cube_tris())
+    assert s["mesh_checks"] == {"closed": True, "outward_normals": True, "grounded": True,
+                                "no_degenerate": True, "single_part": True}
+    assert (s["open_edges"], s["nonmanifold_edges"], s["loose_verts"], s["loose_parts"], s["degenerate_tris"]) == (0, 0, 0, 1, 0)
+
+
+def test_mesh_stats_welds_split_corners_across_a_grid_boundary():
+    verts, tris = split_cube()
+    s = measure.mesh_stats(verts, tris)
+    assert s["mesh_checks"]["closed"] and s["mesh_checks"]["single_part"] and s["mesh_checks"]["outward_normals"]
+    # the far corners sit at x = 1e-5 +/- 2e-6: the copies are 4e-6 apart, either side of a cell edge
+    verts, tris = split_cube(seam_x=1e-5)
+    s = measure.mesh_stats(verts, tris, weld_tol=1e-5)
+    assert s["mesh_checks"]["closed"] is True and s["mesh_checks"]["single_part"] is True
+    assert s["open_edges"] == 0
+
+
+def test_mesh_stats_inverted_open_split_and_degenerate():
+    inverted = [(a, c, b) for a, b, c in cube_tris()]
+    s = measure.mesh_stats(CUBE_V, inverted)
+    assert s["mesh_checks"]["closed"] and s["mesh_checks"]["outward_normals"] is False
+
+    s = measure.mesh_stats(CUBE_V, cube_tris()[:-2])
+    assert s["mesh_checks"]["closed"] is False and s["open_edges"] == 4 and s["mesh_checks"]["outward_normals"] is False
+
+    two = [v for v in CUBE_V] + [(x + 3, y, z) for x, y, z in CUBE_V]
+    s = measure.mesh_stats(two, cube_tris() + cube_tris(8))
+    assert s["loose_parts"] == 2 and s["mesh_checks"]["single_part"] is False and s["mesh_checks"]["closed"]
+
+    # an inner cavity shell facing inward makes outward_normals false
+    inner = [(0.25 + 0.5 * x, 0.25 + 0.5 * y, 0.25 + 0.5 * z) for x, y, z in CUBE_V]
+    s = measure.mesh_stats(CUBE_V + inner, cube_tris() + [(a, c, b) for a, b, c in cube_tris(8)])
+    assert s["mesh_checks"]["outward_normals"] is False
+
+    s = measure.mesh_stats(CUBE_V + [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)],
+                           cube_tris() + [(8, 9, 10)])
+    assert s["degenerate_tris"] == 1 and s["mesh_checks"]["no_degenerate"] is False
+
+    lifted = [(x, y, z + 0.5) for x, y, z in CUBE_V]
+    assert measure.mesh_stats(lifted, cube_tris())["mesh_checks"]["grounded"] is False
+    s = measure.mesh_stats(CUBE_V + [(5.0, 5.0, 5.0)], cube_tris())
+    assert s["loose_verts"] == 1 and s["mesh_checks"]["single_part"] is False
+    empty = measure.mesh_stats([], [])
+    assert not any(empty["mesh_checks"].values())
+
+
+def test_limits_for_mesh_checks_and_sockets():
+    checks = {"closed": True, "outward_normals": False, "grounded": True, "no_degenerate": True, "single_part": True}
+    stats = {"mesh_checks": checks, "sockets": ["grip", "tip"], "tris": 12}
+    got = {c["check"]: c for c in measure.check_limits(stats, {"closed": True, "outward_normals": True, "grounded": False,
+                                                               "sockets": ["grip"]})}
+    assert got["closed"]["ok"] and not got["outward_normals"]["ok"] and "grounded" not in got
+    assert got["sockets"]["ok"] and got["sockets"]["value"] == ["grip", "tip"] and got["sockets"]["limit"] == ["grip"]
+    got = {c["check"]: c for c in measure.check_limits(stats, {"sockets": ["Grip", "tip"], "single_part": None})}
+    assert not got["sockets"]["ok"] and "single_part" not in got  # names are case-sensitive
+    legacy = measure.check_limits({"tris": 12}, {"closed": True, "sockets": ["grip"], "no_degenerate": True})
+    assert [(c["check"], c["ok"], c["value"]) for c in legacy] == [
+        ("closed", False, None), ("no_degenerate", False, None), ("sockets", False, None)]
+
+
+def test_suite_validates_mesh_check_limits_and_truth_dir(tmp_path):
+    with pytest.raises(ValueError, match="sockets"):
+        suites.load(make_suite(tmp_path / "a", SUITE.replace("skinned = true", 'skinned = true\nsockets = "hilt"')))
+    with pytest.raises(ValueError, match="closed"):
+        suites.load(make_suite(tmp_path / "b", SUITE.replace("skinned = true", 'skinned = true\nclosed = "yes"')))
+    with pytest.raises(ValueError, match="sockets"):
+        suites.load(make_suite(tmp_path / "c", SUITE.replace("skinned = true", 'skinned = true\nsockets = ["hilt", ""]')))
+    with pytest.raises(FileNotFoundError, match="truth"):
+        suites.load(make_suite(tmp_path / "d", SUITE.replace("limits = { max_tris = 500 }",
+                                                             'limits = { max_tris = 500 }\ntruth_dir = "cases/sword/truth"')))
+    path = make_suite(tmp_path / "e", SUITE.replace("limits = { max_tris = 500 }",
+                                                    'limits = { max_tris = 500, closed = true, sockets = ["grip"] }\n'
+                                                    'truth_dir = "cases/sword/truth"'))
+    (path.parent / "cases" / "sword" / "truth").mkdir()
+    s = suites.load(path)
+    assert s["cases"]["sword"]["truth_dir"] == path.parent / "cases" / "sword" / "truth"
+    assert s["cases"]["sword"]["limits"]["sockets"] == ["grip"] and s["cases"]["sword"]["limits"]["closed"] is True
+    assert suites.load(make_suite(tmp_path / "f"))["cases"]["sword"]["truth_dir"] is None
+
+
+# --- truth silhouettes ------------------------------------------------------
+
+def sil(path: Path, size=(40, 50), box=(10, 10, 30, 40), alpha=True) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if alpha:
+        im = Image.new("RGBA", size, (0, 0, 0, 0))
+        im.paste((120, 120, 120, 255), box)
+    else:
+        im = Image.new("RGB", size, (255, 255, 255))
+        im.paste((40, 40, 40), box)
+    im.save(path)
+    return path
+
+
+def test_truth_silhouette_iou_is_position_sensitive_and_skips_what_it_cannot_compare(tmp_path):
+    pytest.importorskip("PIL")
+    renders, truth = tmp_path / "r", tmp_path / "t"
+    sil(renders / "front.png")
+    sil(truth / "front.png", size=(80, 100), box=(20, 20, 60, 80), alpha=False)  # same shape, 2x, no alpha
+    sil(renders / "side.png")
+    sil(truth / "side.png", box=(0, 0, 20, 30))                                   # same shape, shifted
+    sil(renders / "back.png")
+    sil(truth / "back.png", size=(50, 50))                                        # other aspect: skipped
+    sil(renders / "threeq.png")                                                   # no truth view: skipped
+    got = measure.truth_silhouette_iou(renders, truth)
+    assert set(got["views"]) == {"front", "side"}
+    assert got["views"]["front"] == 1.0 and got["views"]["side"] < 1.0
+    assert got["mean"] == round((1.0 + got["views"]["side"]) / 2, 4)
+    sil(tmp_path / "t2" / "back.png", box=(0, 0, 5, 5))
+    assert measure.truth_silhouette_iou(renders, tmp_path / "t2") == {"views": {"back": 0.0}, "mean": 0.0}
+    assert measure.truth_silhouette_iou(renders, tmp_path / "empty") == {"views": {}, "mean": None}
+
+
+def test_score_run_remeasures_legacy_stats_and_scores_truth(tmp_path, monkeypatch):
+    path = make_suite(tmp_path, SUITE.replace("repeats = 2", "repeats = 1").replace(
+        "limits = { max_tris = 500 }", 'limits = { max_tris = 500 }\ntruth_dir = "cases/sword/truth"'))
+    sil(path.parent / "cases" / "sword" / "truth" / "front.png")
+    s = suites.load(path)
+    out = tmp_path / "out"
+    suites.prepare(s, out)
+    run = {"id": "sword-foundry-small-r1", "case": "sword", "arm": "foundry", "agent": "small", "repeat": 1}
+    glb = out / "runs" / run["id"] / "deliver" / "model.glb"
+    glb.parent.mkdir()
+    glb.write_bytes(b"glTF")
+    scores = out / "scores" / run["id"]
+    scores.mkdir(parents=True)
+    (scores / "stats.json").write_text(json.dumps({"tris": 10}), encoding="utf-8")  # measured before mesh checks
+    sil(scores / "front.png")
+    fresh = {"tris": 12, "height_m": 1.0, "armatures": 1, "deforming_bones": 1, "skinned_vert_share": 1.0,
+             "bone_parented_meshes": 0, "mesh_checks": {}, "sockets": []}
+    calls = []
+    monkeypatch.setattr(measure, "measure", lambda b, g, o: calls.append(o) or fresh)
+    scored = bench_cli.score_run(s, out, run, "blender")
+    assert calls and scored["stats"]["tris"] == 12 and scored["truth_iou"] == {"views": {"front": 1.0}, "mean": 1.0}
+    (scores / "stats.json").write_text(json.dumps(fresh), encoding="utf-8")
+    calls.clear()
+    bench_cli.score_run(s, out, run, "blender")
+    assert not calls  # current cache is kept
+
+    plain = suites.load(make_suite(tmp_path / "p", SUITE.replace("repeats = 2", "repeats = 1")))
+    assert bench_cli.score_run(plain, out, run, None)["truth_iou"] is None
+
+    rows = [{**row("f1", "foundry", 2.0, 1000, 600, 7.0), "truth_iou": {"views": {}, "mean": 0.8125}},
+            row("b1", "baseline", 6.0, 4000, 1800, 6.5)]
+    assert report.flat(rows[0])["truth_iou"] == 0.8125 and report.flat(rows[1])["truth_iou"] is None
+    text = report.markdown("demo", rows, "baseline")
+    assert "truth IoU" in text and "0.81" in text
+
+
+# --- Blender: the same checks on real imported .glb files --------------------
+
+def write_glb(path: Path, parts, empties=()) -> Path:
+    """A minimal glTF binary: one mesh node per (verts, tris) part, plus named empty nodes."""
+    import struct
+    blob, views, accessors, meshes = b"", [], [], []
+    for verts, tris in parts:
+        pos = b"".join(struct.pack("<3f", *v) for v in verts)
+        idx = b"".join(struct.pack("<3I", *t) for t in tris)
+        for data, target in ((pos, 34962), (idx, 34963)):
+            views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data), "target": target})
+            blob += data
+        accessors += [{"bufferView": len(views) - 2, "componentType": 5126, "count": len(verts), "type": "VEC3",
+                       "min": [min(v[i] for v in verts) for i in range(3)],
+                       "max": [max(v[i] for v in verts) for i in range(3)]},
+                      {"bufferView": len(views) - 1, "componentType": 5125, "count": 3 * len(tris), "type": "SCALAR"}]
+        meshes.append({"primitives": [{"attributes": {"POSITION": len(accessors) - 2}, "indices": len(accessors) - 1}]})
+    nodes = [{"mesh": i, "name": f"part{i}"} for i in range(len(meshes))] + [{"name": n, "translation": [0, 1, 0]} for n in empties]
+    gltf = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes,
+            "meshes": meshes, "buffers": [{"byteLength": len(blob)}], "bufferViews": views, "accessors": accessors}
+    js = json.dumps(gltf).encode()
+    js += b" " * (-len(js) % 4)
+    blob += b"\0" * (-len(blob) % 4)
+    body = struct.pack("<I4s", len(js), b"JSON") + js + struct.pack("<I4s", len(blob), b"BIN\0") + blob
+    path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body)
+    return path
+
+
+def _has_blender() -> bool:
+    from foundry import blender_run
+    try:
+        blender_run.find()
+        return True
+    except blender_run.BlenderMissing:
+        return False
+
+
+def test_bench_job_compiles():
+    import py_compile
+    py_compile.compile(str(measure.JOB), doraise=True)
+
+
+@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+def test_bench_job_mesh_checks_on_real_glbs(tmp_path):
+    from foundry import blender_run
+    blender = blender_run.find()
+    two_v = list(CUBE_V) + [(x + 3, y, z) for x, y, z in CUBE_V]
+    cases = {  # name: (parts as separate mesh nodes, empties, the same mesh as one soup)
+        "seamed": ([split_cube()], ("grip", "tip")),
+        "inverted": ([(CUBE_V, [(a, c, b) for a, b, c in cube_tris()])], ()),
+        "open": ([(CUBE_V, cube_tris()[:-2])], ()),
+        "two": ([(CUBE_V, cube_tris()), (two_v[8:], cube_tris())], ()),
+    }
+    got = {}
+    for name, (parts, empties) in cases.items():
+        glb = write_glb(tmp_path / f"{name}.glb", parts, empties)
+        got[name] = measure.measure(blender, glb, tmp_path / name)
+        verts, tris = [], []
+        for pv, pt in parts:
+            tris += [(a + len(verts), b + len(verts), c + len(verts)) for a, b, c in pt]
+            verts += list(pv)
+        pure = measure.mesh_stats(verts, tris)
+        assert got[name]["mesh_checks"] == pure["mesh_checks"], name
+        for key in ("open_edges", "nonmanifold_edges", "loose_verts", "loose_parts", "degenerate_tris"):
+            assert got[name][key] == pure[key], (name, key)
+    assert got["seamed"]["mesh_checks"]["closed"] and got["seamed"]["mesh_checks"]["single_part"]
+    assert got["seamed"]["sockets"] == ["grip", "tip"]
+    assert got["inverted"]["mesh_checks"]["outward_normals"] is False
+    assert got["open"]["mesh_checks"]["closed"] is False
+    assert got["two"]["mesh_checks"]["single_part"] is False and got["two"]["mesh_objects"] == 2
+    assert json.loads((tmp_path / "two" / "stats.json").read_text())["loose_parts"] == 2
