@@ -15,5 +15,4 @@ toml.workspace = true
 image.workspace = true
 tiny_http.workspace = true
 time.workspace = true
-open.workspace = true
 regex.workspace = true

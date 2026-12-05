@@ -27,7 +27,7 @@ require_different = true
 require_ticket_review = false
 
 [board]
-port = 8766
+port = 8767
 
 [eval]
 enabled = true

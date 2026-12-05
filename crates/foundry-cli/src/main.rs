@@ -1574,30 +1574,7 @@ fn fmt_scalar(v: &Value) -> String {
     }
 }
 
-fn absolutize_path(p: &Path) -> PathBuf {
-    let raw = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(p)
-    };
-    let mut out = PathBuf::new();
-    for comp in raw.components() {
-        match comp {
-            Component::Prefix(pr) => out.push(pr.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            Component::Normal(c) => out.push(c),
-        }
-    }
-    out
-}
+use foundry_app::util::absolutize_path;
 
 fn resolve_existing_path(p: &Path) -> PathBuf {
     let abs = absolutize_path(p);

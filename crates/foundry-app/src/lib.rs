@@ -15,6 +15,7 @@ pub mod rig_run;
 pub mod rounds;
 pub mod sheet;
 pub mod style;
+pub mod util;
 
 pub fn core_version() -> &'static str {
     foundry_core::crate_version()

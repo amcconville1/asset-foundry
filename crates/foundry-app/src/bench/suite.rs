@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -848,32 +848,7 @@ pub fn command(
     Ok(cmd)
 }
 
-pub(crate) fn absolutize_path(p: &Path) -> PathBuf {
-    if p.is_absolute() {
-        normalize_path(p)
-    } else {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        normalize_path(&cwd.join(p))
-    }
-}
-
-pub(crate) fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            Component::Normal(c) => out.push(c),
-        }
-    }
-    out
-}
+pub(crate) use crate::util::absolutize_path;
 
 #[cfg(test)]
 pub(crate) mod tests {

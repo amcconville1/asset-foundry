@@ -6,6 +6,12 @@ pub struct SplitMix64 {
     state: u64,
 }
 
+/// Deterministic per-part seed matching Python `seed * 1_000_003 + zlib.crc32(part_id.encode())`.
+pub fn part_seed(seed: i64, part_id: &str) -> i64 {
+    seed.wrapping_mul(1_000_003)
+        .wrapping_add(crc32fast::hash(part_id.as_bytes()) as i64)
+}
+
 impl SplitMix64 {
     /// Construct from a raw 64-bit seed.
     pub const fn new(seed: u64) -> Self {
@@ -14,11 +20,7 @@ impl SplitMix64 {
 
     /// Seed from recipe `seed` and `part_id` using `seed * 1_000_003 + crc32(part_id)`.
     pub fn for_part(seed: i64, part_id: &str) -> Self {
-        let base = u64::try_from(seed).unwrap_or(seed as u64);
-        let s = base
-            .wrapping_mul(1_000_003)
-            .wrapping_add(crc32fast::hash(part_id.as_bytes()) as u64);
-        Self::new(s)
+        Self::new(part_seed(seed, part_id) as u64)
     }
 
     /// Advance and return the next 64-bit unsigned integer.

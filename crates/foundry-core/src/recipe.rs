@@ -207,6 +207,12 @@ pub fn check(recipe: &Value, registry: &PartRegistry) -> Vec<String> {
         }
     }
 
+    if let Some(seed_val) = obj.get("seed")
+        && let Err(msg) = parse_seed(Some(seed_val))
+    {
+        errors.push(msg);
+    }
+
     let mut seen = BTreeSet::new();
     let mut anchors_by_id: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
@@ -655,19 +661,7 @@ pub fn assemble(recipe: &Value, registry: &PartRegistry) -> Result<Assembly, Rec
     let family = obj["family"]
         .as_str()
         .ok_or_else(|| RecipeError::Validation("'family' must be a string".to_string()))?;
-    let seed = match obj.get("seed") {
-        None | Some(Value::Null) => 0i64,
-        Some(v) => v
-            .as_i64()
-            .or_else(|| {
-                v.as_f64()
-                    .filter(|f| f.is_finite() && f.fract() == 0.0)
-                    .map(|f| f as i64)
-            })
-            .ok_or_else(|| {
-                RecipeError::Validation(format!("'seed' must be an integer, got {v}"))
-            })?,
-    };
+    let seed = parse_seed(obj.get("seed")).map_err(RecipeError::Validation)?;
 
     let mut asm = Assembly::new(name, family, Mesh::new());
     let mut placed: BTreeMap<String, PlacedPart> = BTreeMap::new();
@@ -717,7 +711,7 @@ pub fn assemble(recipe: &Value, registry: &PartRegistry) -> Result<Assembly, Rec
             .map(parse_vec3)
             .unwrap_or([0.0, 0.0, 0.0]);
 
-        let base_frame = place(entry, &placed);
+        let base_frame = place(entry, &placed, &id)?;
         let mut combined = Mesh::new();
         let mirror = entry
             .get("mirror")
@@ -744,10 +738,7 @@ pub fn assemble(recipe: &Value, registry: &PartRegistry) -> Result<Assembly, Rec
                 if step_turn != 0.0 {
                     let anchor_frame = match entry.get("at").and_then(Value::as_str) {
                         None | Some("world") => IDENTITY,
-                        Some(at_ref) => {
-                            let (pid, anchor) = at_ref.split_once('.').expect("checked");
-                            placed[pid].anchors[anchor]
-                        }
+                        Some(at_ref) => resolve_anchor(&placed, at_ref, &format!("part '{id}'"))?,
                     };
                     let turned_anchor = anchor_frame.turned(step_turn * kf);
                     f = place_from(turned_anchor, entry);
@@ -788,18 +779,62 @@ pub fn assemble(recipe: &Value, registry: &PartRegistry) -> Result<Assembly, Rec
     if let Some(sockets) = obj.get("sockets").and_then(Value::as_object) {
         for (name, ref_val) in sockets {
             let ref_str = ref_val.as_str().expect("checked");
-            let (pid, anchor) = ref_str.split_once('.').expect("checked");
-            asm.sockets
-                .insert(name.clone(), placed[pid].anchors[anchor]);
+            let frame = resolve_anchor(&placed, ref_str, &format!("socket '{name}'"))?;
+            asm.sockets.insert(name.clone(), frame);
         }
     }
 
     if let Some(origin_name) = obj.get("origin").and_then(Value::as_str) {
-        let origin = asm.sockets[origin_name].origin;
+        let origin = asm
+            .sockets
+            .get(origin_name)
+            .ok_or_else(|| {
+                RecipeError::Build(format!("origin socket '{origin_name}' was not built"))
+            })?
+            .origin;
         move_origin(&mut asm, origin);
     }
 
     Ok(asm)
+}
+
+fn parse_seed(val: Option<&Value>) -> Result<i64, String> {
+    match val {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => v
+            .as_i64()
+            .or_else(|| {
+                v.as_f64()
+                    .filter(|f| f.is_finite() && f.fract() == 0.0)
+                    .map(|f| f as i64)
+            })
+            .ok_or_else(|| format!("'seed' must be an integer, got {v}")),
+    }
+}
+
+fn resolve_anchor(
+    placed: &BTreeMap<String, PlacedPart>,
+    at_ref: &str,
+    context: &str,
+) -> Result<Frame, RecipeError> {
+    let (pid, anchor) = at_ref.split_once('.').ok_or_else(|| {
+        RecipeError::Build(format!(
+            "{context}: invalid anchor reference '{at_ref}' (expected '<part_id>.<anchor>')"
+        ))
+    })?;
+    let parent = placed.get(pid).ok_or_else(|| {
+        RecipeError::Build(format!(
+            "{context}: referenced part '{pid}' has not been built"
+        ))
+    })?;
+    parent.anchors.get(anchor).copied().ok_or_else(|| {
+        let available: Vec<&str> = parent.anchors.keys().map(String::as_str).collect();
+        RecipeError::Build(format!(
+            "{context}: part '{pid}' ({}) did not produce declared anchor '{anchor}'; built anchors: {}",
+            parent.part,
+            fmt_str_list(&available)
+        ))
+    })
 }
 
 fn parse_vec3(v: &Value) -> Vec3 {
@@ -826,15 +861,16 @@ fn place_from(mut frame: Frame, entry: &Map<String, Value>) -> Frame {
     frame
 }
 
-fn place(entry: &Map<String, Value>, placed: &BTreeMap<String, PlacedPart>) -> Frame {
+fn place(
+    entry: &Map<String, Value>,
+    placed: &BTreeMap<String, PlacedPart>,
+    id: &str,
+) -> Result<Frame, RecipeError> {
     let frame = match entry.get("at").and_then(Value::as_str) {
         None | Some("world") => IDENTITY,
-        Some(at_ref) => {
-            let (pid, anchor) = at_ref.split_once('.').expect("checked");
-            placed[pid].anchors[anchor]
-        }
+        Some(at_ref) => resolve_anchor(placed, at_ref, &format!("part '{id}'"))?,
     };
-    place_from(frame, entry)
+    Ok(place_from(frame, entry))
 }
 
 fn move_origin(asm: &mut Assembly, origin: Vec3) {

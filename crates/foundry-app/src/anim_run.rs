@@ -219,16 +219,30 @@ where
             .unwrap_or(false)
     });
     if anim_glb_path.is_file() && !keep_all {
-        let glb_bytes = fs::read(&anim_glb_path).map_err(|source| AnimRunError::Io {
-            path: anim_glb_path.clone(),
-            source,
-        })?;
-        let (stripped, removed) = strip_glb_animation_channels(&glb_bytes, false, None)?;
-        if removed > 0 {
-            fs::write(&anim_glb_path, stripped).map_err(|source| AnimRunError::Io {
-                path: anim_glb_path.clone(),
-                source,
-            })?;
+        match fs::read(&anim_glb_path) {
+            Ok(glb_bytes) => match strip_glb_animation_channels(&glb_bytes, false, None) {
+                Ok((stripped, removed)) if removed > 0 => {
+                    if let Err(e) = fs::write(&anim_glb_path, stripped) {
+                        eprintln!(
+                            "[foundry] warning: failed to write pruned {}: {e}",
+                            anim_glb_path.display()
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!(
+                        "[foundry] warning: skipping channel pruning for {} ({e}); keeping unpruned file",
+                        anim_glb_path.display()
+                    );
+                }
+            },
+            Err(e) => {
+                eprintln!(
+                    "[foundry] warning: could not read {} for channel pruning ({e}); keeping unpruned file",
+                    anim_glb_path.display()
+                );
+            }
         }
     }
 
@@ -478,12 +492,10 @@ fn extract_string_list(val: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+use crate::util::tail_chars;
+
 fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> Result<(), AnimRunError> {
-    let txt = serde_json::to_string_pretty(value).map_err(|source| AnimRunError::Json {
-        path: Some(path.to_path_buf()),
-        source,
-    })?;
-    fs::write(path, txt).map_err(|source| AnimRunError::Io {
+    crate::util::write_json_pretty(path, value).map_err(|source| AnimRunError::Io {
         path: path.to_path_buf(),
         source,
     })
@@ -495,18 +507,6 @@ fn round2(v: f64) -> f64 {
     }
     let parsed: f64 = format!("{v:.2}").parse().unwrap_or(0.0);
     if parsed == 0.0 { 0.0 } else { parsed }
-}
-
-fn tail_chars(s: &str, max_chars: usize) -> &str {
-    let total = s.chars().count();
-    if total <= max_chars {
-        return s;
-    }
-    let skip = total - max_chars;
-    match s.char_indices().nth(skip) {
-        Some((idx, _)) => &s[idx..],
-        None => s,
-    }
 }
 
 fn resolve_abs(p: &Path) -> PathBuf {
@@ -1030,6 +1030,69 @@ mod tests {
         let compat = check_anim_files(&rig_glb, &out_dir.join("animations.glb"), None).unwrap();
         assert!(compat.ok);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bake_anim_keeps_unprunable_glb_with_warning_instead_of_failing() {
+        let dir = temp_dir("anim_trailing_glb");
+        let rig_glb = dir.join("rig.glb");
+        fs::write(
+            &rig_glb,
+            make_glb_bytes(&json!({
+                "asset": {"version": "2.0"},
+                "nodes": [{"name": "root"}, {"name": "pelvis"}],
+                "skins": [{"joints": [0, 1]}]
+            })),
+        )
+        .unwrap();
+        let out_dir = dir.join("out");
+        let spec = json!({
+            "name": "padded_anim",
+            "rig": rig_glb.to_string_lossy(),
+            "clips": [{"name": "Idle", "kind": "additive", "frames": 8}]
+        });
+
+        // Emit a GLB with trailing bytes so parse_glb_json_chunk returns Err
+        let mut padded_glb = make_glb_bytes(&json!({
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "pelvis"}],
+            "animations": [{"name": "Idle", "channels": [], "samplers": []}]
+        }));
+        padded_glb.extend_from_slice(&[0u8; 8]);
+        let expected_glb = padded_glb.clone();
+
+        let opts = AnimBakeOptions {
+            render: false,
+            ..Default::default()
+        };
+        let rep = bake_anim_with_runner(&spec, &out_dir, None, None, &opts, |_, job_path, _| {
+            let job: Value = serde_json::from_str(&fs::read_to_string(job_path).unwrap()).unwrap();
+            let odir = PathBuf::from(job["out_dir"].as_str().unwrap());
+            fs::write(odir.join("animations.glb"), &padded_glb).unwrap();
+            fs::write(
+                odir.join("result.json"),
+                serde_json::to_string(&json!({
+                    "ok": true,
+                    "clips": [{"name": "Idle", "kind": "additive", "frames": 8, "loop": true}],
+                    "files": ["animations.glb"]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            Ok(BlenderOutput {
+                status: 0,
+                stdout: String::new(),
+                timed_out: false,
+            })
+        })
+        .unwrap();
+
+        assert!(rep.ok);
+        assert_eq!(
+            fs::read(out_dir.join("animations.glb")).unwrap(),
+            expected_glb
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

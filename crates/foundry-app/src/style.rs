@@ -512,10 +512,8 @@ fn collect_todos(val: &Value, prefix: &str, hits: &mut Vec<String>) {
                 collect_todos(v, &format!("{prefix}[{i}]"), hits);
             }
         }
-        Value::String(s) => {
-            if s.to_ascii_uppercase().contains("TODO") {
-                hits.push(prefix.to_string());
-            }
+        Value::String(s) if s.to_ascii_uppercase().contains("TODO") => {
+            hits.push(prefix.to_string());
         }
         _ => {}
     }
@@ -1769,14 +1767,7 @@ fn fmt_g(v: f64) -> String {
     }
 }
 
-fn tail_chars(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        s.chars().skip(count - max_chars).collect()
-    }
-}
+use crate::util::{absolutize_path, normalize_path, tail_chars};
 
 fn path_to_posix(p: &Path) -> String {
     p.components()
@@ -1786,33 +1777,6 @@ fn path_to_posix(p: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn absolutize_path(p: &Path) -> PathBuf {
-    if p.is_absolute() {
-        normalize_path(p)
-    } else {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        normalize_path(&cwd.join(p))
-    }
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(pr) => out.push(pr.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            Component::Normal(c) => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

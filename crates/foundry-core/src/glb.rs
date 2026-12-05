@@ -1119,10 +1119,8 @@ pub fn write_glb(asm: &Assembly, opts: &WriteGlbOpts) -> Result<Vec<u8>, GlbErro
 // Minimal pure-Rust PNG decoder + encoder for roughness_map -> metallicRoughnessTexture
 // ---------------------------------------------------------------------------
 
-const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const MAX_PNG_DIM: u32 = 16_384;
 const MAX_PNG_RAW_BYTES: usize = 64 * 1024 * 1024;
-const MAX_ZLIB_PREALLOC: usize = 1024 * 1024;
 
 fn repack_roughness_png(png_bytes: &[u8]) -> Result<Vec<u8>, String> {
     let (w, h, gray) = decode_png_grayscale(png_bytes)?;
@@ -1136,555 +1134,98 @@ fn repack_roughness_png(png_bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn decode_png_grayscale(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    if data.len() < 8 || data[..8] != PNG_SIG {
-        return Err("not a PNG file".to_string());
-    }
-    let mut pos = 8usize;
-    let mut width = 0u32;
-    let mut height = 0u32;
-    let mut bit_depth = 0u8;
-    let mut color_type = 0u8;
-    let mut ihdr_seen = false;
-    let mut palette: Vec<[u8; 3]> = Vec::new();
-    let mut idat = Vec::new();
-
-    while pos + 12 <= data.len() {
-        let len =
-            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
-        let ctype = &data[pos + 4..pos + 8];
-        let payload_start = pos + 8;
-        let payload_end = payload_start
-            .checked_add(len)
-            .ok_or_else(|| "PNG chunk overflow".to_string())?;
-        if payload_end + 4 > data.len() {
-            return Err("truncated PNG chunk".to_string());
-        }
-        let payload = &data[payload_start..payload_end];
-        pos = payload_end + 4;
-
-        match ctype {
-            b"IHDR" => {
-                if payload.len() != 13 {
-                    return Err("invalid IHDR length".to_string());
-                }
-                width = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-                height = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
-                bit_depth = payload[8];
-                color_type = payload[9];
-                let compression = payload[10];
-                let filter = payload[11];
-                let interlace = payload[12];
-                if width == 0 || height == 0 {
-                    return Err("zero-sized PNG".to_string());
-                }
-                if width > MAX_PNG_DIM || height > MAX_PNG_DIM {
-                    return Err(format!(
-                        "PNG dimensions {width}x{height} exceed maximum {MAX_PNG_DIM}"
-                    ));
-                }
-                if compression != 0 || filter != 0 {
-                    return Err("unsupported PNG compression/filter method".to_string());
-                }
-                if interlace != 0 {
-                    return Err("interlaced PNGs are not supported".to_string());
-                }
-                if bit_depth != 8 && bit_depth != 16 {
-                    return Err(format!("unsupported PNG bit depth {bit_depth}"));
-                }
-                ihdr_seen = true;
-            }
-            b"PLTE" => {
-                if !payload.len().is_multiple_of(3) {
-                    return Err("invalid PLTE chunk".to_string());
-                }
-                palette = payload
-                    .chunks_exact(3)
-                    .map(|c| [c[0], c[1], c[2]])
-                    .collect();
-            }
-            b"IDAT" => idat.extend_from_slice(payload),
-            b"IEND" => break,
-            _ => {}
-        }
-    }
-
-    if !ihdr_seen || idat.is_empty() {
-        return Err("missing IHDR or IDAT chunk".to_string());
-    }
-
-    let channels = match color_type {
-        0 => 1usize,
-        2 => 3usize,
-        3 => 1usize,
-        4 => 2usize,
-        6 => 4usize,
-        other => return Err(format!("unsupported PNG color type {other}")),
+    let limits = png::Limits {
+        bytes: MAX_PNG_RAW_BYTES,
     };
-    if color_type == 3 && bit_depth != 8 {
-        return Err("indexed PNG must have 8-bit depth".to_string());
+    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(data), limits);
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| format!("PNG decode failed: {e}"))?;
+    let info = reader.info();
+    let width = info.width;
+    let height = info.height;
+    if width == 0 || height == 0 {
+        return Err("zero-sized PNG".to_string());
     }
-    let bytes_per_sample = if bit_depth == 16 { 2 } else { 1 };
-    let bpp = channels * bytes_per_sample;
-    let row_bytes = (width as usize)
-        .checked_mul(bpp)
-        .ok_or_else(|| "PNG row size overflow".to_string())?;
-    let stride = row_bytes
-        .checked_add(1)
-        .ok_or_else(|| "PNG stride overflow".to_string())?;
-    let expected_raw = (height as usize)
-        .checked_mul(stride)
+    if width > MAX_PNG_DIM || height > MAX_PNG_DIM {
+        return Err(format!(
+            "PNG dimensions {width}x{height} exceed maximum {MAX_PNG_DIM}"
+        ));
+    }
+    let buf_size = reader
+        .output_buffer_size()
         .ok_or_else(|| "PNG buffer size overflow".to_string())?;
-    if expected_raw > MAX_PNG_RAW_BYTES {
+    if buf_size > MAX_PNG_RAW_BYTES {
         return Err(format!(
-            "PNG decoded size {expected_raw} exceeds maximum {MAX_PNG_RAW_BYTES} bytes"
+            "PNG decoded size {buf_size} exceeds maximum {MAX_PNG_RAW_BYTES} bytes"
         ));
     }
-    let raw = inflate_zlib(&idat, expected_raw)?;
-    if raw.len() < expected_raw {
-        return Err(format!(
-            "decompressed PNG too short ({} < {expected_raw})",
-            raw.len()
-        ));
-    }
-
+    let mut buf = vec![0u8; buf_size];
+    let out_info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("PNG decode failed: {e}"))?;
+    let pixels = &buf[..out_info.buffer_size()];
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| "PNG pixel count overflow".to_string())?;
-    let mut prev_row = vec![0u8; row_bytes];
-    let mut cur_row = vec![0u8; row_bytes];
     let mut gray = Vec::with_capacity(pixel_count);
 
-    for y in 0..(height as usize) {
-        let src = &raw[y * (1 + row_bytes)..(y + 1) * (1 + row_bytes)];
-        let ftype = src[0];
-        let filt = &src[1..];
-        for i in 0..row_bytes {
-            let x = filt[i];
-            let a = if i >= bpp { cur_row[i - bpp] } else { 0 };
-            let b = prev_row[i];
-            let c = if i >= bpp { prev_row[i - bpp] } else { 0 };
-            cur_row[i] = match ftype {
-                0 => x,
-                1 => x.wrapping_add(a),
-                2 => x.wrapping_add(b),
-                3 => x.wrapping_add(((a as u16 + b as u16) >> 1) as u8),
-                4 => x.wrapping_add(paeth(a, b, c)),
-                other => return Err(format!("unknown PNG scanline filter {other}")),
-            };
+    match out_info.color_type {
+        png::ColorType::Grayscale => gray.extend_from_slice(&pixels[..pixel_count]),
+        png::ColorType::GrayscaleAlpha => {
+            for px in pixels.as_chunks::<2>().0.iter().take(pixel_count) {
+                gray.push(px[0]);
+            }
         }
-
-        for x in 0..(width as usize) {
-            let p = &cur_row[x * bpp..(x + 1) * bpp];
-            let g = match color_type {
-                0 | 4 => p[0],
-                2 | 6 => {
-                    let (r, g, b) = (p[0], p[bytes_per_sample], p[2 * bytes_per_sample]);
-                    if r == g && g == b {
-                        r
-                    } else {
-                        ((0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64)).round())
-                            .clamp(0.0, 255.0) as u8
-                    }
-                }
-                3 => {
-                    let idx = p[0] as usize;
-                    let [r, g, b] = *palette
-                        .get(idx)
-                        .ok_or_else(|| "PNG palette index out of range".to_string())?;
-                    if r == g && g == b {
-                        r
-                    } else {
-                        ((0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64)).round())
-                            .clamp(0.0, 255.0) as u8
-                    }
-                }
-                _ => unreachable!(),
-            };
-            gray.push(g);
+        png::ColorType::Rgb => {
+            for px in pixels.as_chunks::<3>().0.iter().take(pixel_count) {
+                gray.push(rgb_to_luma(px[0], px[1], px[2]));
+            }
         }
-        prev_row.copy_from_slice(&cur_row);
+        png::ColorType::Rgba => {
+            for px in pixels.as_chunks::<4>().0.iter().take(pixel_count) {
+                gray.push(rgb_to_luma(px[0], px[1], px[2]));
+            }
+        }
+        other => return Err(format!("unsupported decoded PNG color type {other:?}")),
     }
 
     Ok((width, height, gray))
 }
 
 #[inline]
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let a = a as i32;
-    let b = b as i32;
-    let c = c as i32;
-    let p = a + b - c;
-    let pa = (p - a).abs();
-    let pb = (p - b).abs();
-    let pc = (p - c).abs();
-    if pa <= pb && pa <= pc {
-        a as u8
-    } else if pb <= pc {
-        b as u8
+fn rgb_to_luma(r: u8, g: u8, b: u8) -> u8 {
+    if r == g && g == b {
+        r
     } else {
-        c as u8
+        (0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64))
+            .round()
+            .clamp(0.0, 255.0) as u8
     }
 }
 
 fn encode_png_rgb(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>, String> {
-    let row_bytes = (width as usize) * 3;
-    if rgb.len() != (height as usize) * row_bytes {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| "RGB buffer size overflow".to_string())?;
+    if rgb.len() != expected {
         return Err("RGB buffer length mismatch".to_string());
     }
-    let mut raw = Vec::with_capacity((height as usize) * (1 + row_bytes));
-    for y in 0..(height as usize) {
-        raw.push(0); // Filter None
-        raw.extend_from_slice(&rgb[y * row_bytes..(y + 1) * row_bytes]);
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG encode header failed: {e}"))?;
+        writer
+            .write_image_data(rgb)
+            .map_err(|e| format!("PNG encode data failed: {e}"))?;
     }
-
-    let zlib = wrap_zlib_stored(&raw);
-    let mut out = Vec::with_capacity(8 + 25 + 12 + zlib.len() + 12);
-    out.extend_from_slice(&PNG_SIG);
-
-    let mut ihdr = [0u8; 13];
-    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
-    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-    ihdr[8] = 8; // bit depth
-    ihdr[9] = 2; // RGB
-    write_png_chunk(&mut out, b"IHDR", &ihdr);
-    write_png_chunk(&mut out, b"IDAT", &zlib);
-    write_png_chunk(&mut out, b"IEND", &[]);
     Ok(out)
-}
-
-fn write_png_chunk(out: &mut Vec<u8>, ctype: &[u8; 4], payload: &[u8]) {
-    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(ctype);
-    out.extend_from_slice(payload);
-    let crc = crc32fast::hash(&out[start..]);
-    out.extend_from_slice(&crc.to_be_bytes());
-}
-
-fn wrap_zlib_stored(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw.len() + (raw.len() / 65535 + 1) * 5 + 6);
-    out.push(0x78);
-    out.push(0x01);
-
-    let mut offset = 0usize;
-    if raw.is_empty() {
-        out.push(0x01);
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0xFFFFu16.to_le_bytes());
-    } else {
-        while offset < raw.len() {
-            let chunk_len = (raw.len() - offset).min(65535);
-            let is_final = offset + chunk_len == raw.len();
-            out.push(if is_final { 0x01 } else { 0x00 });
-            let len16 = chunk_len as u16;
-            out.extend_from_slice(&len16.to_le_bytes());
-            out.extend_from_slice(&(!len16).to_le_bytes());
-            out.extend_from_slice(&raw[offset..offset + chunk_len]);
-            offset += chunk_len;
-        }
-    }
-
-    let adler = adler32(raw);
-    out.extend_from_slice(&adler.to_be_bytes());
-    out
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    const MOD: u32 = 65521;
-    let mut s1 = 1u32;
-    let mut s2 = 0u32;
-    for &b in data {
-        s1 = (s1 + b as u32) % MOD;
-        s2 = (s2 + s1) % MOD;
-    }
-    (s2 << 16) | s1
-}
-
-struct BitReader<'a> {
-    data: &'a [u8],
-    byte_pos: usize,
-    bit_buf: u32,
-    bit_count: u8,
-}
-
-impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            byte_pos: 0,
-            bit_buf: 0,
-            bit_count: 0,
-        }
-    }
-
-    fn ensure(&mut self, n: u8) -> Result<(), String> {
-        while self.bit_count < n {
-            if self.byte_pos >= self.data.len() {
-                return Err("unexpected end of deflate stream".to_string());
-            }
-            self.bit_buf |= (self.data[self.byte_pos] as u32) << self.bit_count;
-            self.byte_pos += 1;
-            self.bit_count += 8;
-        }
-        Ok(())
-    }
-
-    fn read_bits(&mut self, n: u8) -> Result<u32, String> {
-        if n == 0 {
-            return Ok(0);
-        }
-        self.ensure(n)?;
-        let val = self.bit_buf & ((1u32 << n) - 1);
-        self.bit_buf >>= n;
-        self.bit_count -= n;
-        Ok(val)
-    }
-
-    fn align_byte(&mut self) {
-        let drop = self.bit_count % 8;
-        self.bit_buf >>= drop;
-        self.bit_count -= drop;
-    }
-
-    fn read_u16_aligned(&mut self) -> Result<u16, String> {
-        let lo = self.read_bits(8)?;
-        let hi = self.read_bits(8)?;
-        Ok((lo | (hi << 8)) as u16)
-    }
-
-    fn read_bytes_aligned(&mut self, n: usize, out: &mut Vec<u8>) -> Result<(), String> {
-        for _ in 0..n {
-            out.push(self.read_bits(8)? as u8);
-        }
-        Ok(())
-    }
-}
-
-struct HuffTree {
-    counts: [u16; 16],
-    symbols: Vec<u16>,
-}
-
-impl HuffTree {
-    fn from_lengths(lengths: &[u8]) -> Result<Self, String> {
-        let mut counts = [0u16; 16];
-        for &l in lengths {
-            if l as usize >= 16 {
-                return Err("Huffman code length > 15".to_string());
-            }
-            if l > 0 {
-                counts[l as usize] += 1;
-            }
-        }
-        let mut offsets = [0u16; 16];
-        let mut total = 0u16;
-        for bits in 1..=15 {
-            offsets[bits] = total;
-            total += counts[bits];
-        }
-        let mut symbols = vec![0u16; total as usize];
-        for (sym, &len) in lengths.iter().enumerate() {
-            if len > 0 {
-                let idx = offsets[len as usize] as usize;
-                offsets[len as usize] += 1;
-                symbols[idx] = sym as u16;
-            }
-        }
-        Ok(Self { counts, symbols })
-    }
-
-    fn decode(&self, br: &mut BitReader<'_>) -> Result<u16, String> {
-        let mut code = 0i32;
-        let mut first = 0i32;
-        let mut index = 0i32;
-        for len in 1..=15 {
-            code |= br.read_bits(1)? as i32;
-            let count = self.counts[len] as i32;
-            if code - count < first {
-                let idx = usize::try_from(index + (code - first))
-                    .map_err(|_| "corrupt Huffman table".to_string())?;
-                return self
-                    .symbols
-                    .get(idx)
-                    .copied()
-                    .ok_or_else(|| "corrupt Huffman table".to_string());
-            }
-            index += count;
-            first += count;
-            first <<= 1;
-            code <<= 1;
-        }
-        Err("invalid Huffman code in deflate stream".to_string())
-    }
-}
-
-fn inflate_zlib(data: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
-    if data.len() < 6 {
-        return Err("zlib stream too short".to_string());
-    }
-    let cmf = data[0];
-    let flg = data[1];
-    if (cmf & 0x0F) != 8 {
-        return Err(format!(
-            "unsupported zlib compression method {}",
-            cmf & 0x0F
-        ));
-    }
-    if !((cmf as u16) * 256 + (flg as u16)).is_multiple_of(31) {
-        return Err("invalid zlib header checksum".to_string());
-    }
-    let mut start = 2usize;
-    if (flg & 0x20) != 0 {
-        start += 4;
-    }
-    if start > data.len() {
-        return Err("truncated zlib header".to_string());
-    }
-
-    let max_out = max_out.min(MAX_PNG_RAW_BYTES);
-    let mut br = BitReader::new(&data[start..]);
-    let mut out = Vec::with_capacity(max_out.min(MAX_ZLIB_PREALLOC));
-
-    loop {
-        let bfinal = br.read_bits(1)?;
-        let btype = br.read_bits(2)?;
-        match btype {
-            0 => {
-                br.align_byte();
-                let len = br.read_u16_aligned()?;
-                let nlen = br.read_u16_aligned()?;
-                if len != !nlen {
-                    return Err("invalid stored deflate block length".to_string());
-                }
-                if (len as usize) > max_out.saturating_sub(out.len()) {
-                    return Err("deflate stored block exceeds maximum output size".to_string());
-                }
-                br.read_bytes_aligned(len as usize, &mut out)?;
-            }
-            1 => {
-                let mut lit_len = [0u8; 288];
-                lit_len[..144].fill(8);
-                lit_len[144..256].fill(9);
-                lit_len[256..280].fill(7);
-                lit_len[280..288].fill(8);
-                let lit_tree = HuffTree::from_lengths(&lit_len)?;
-                let dist_tree = HuffTree::from_lengths(&[5u8; 32])?;
-                decode_huff_block(&mut br, &lit_tree, &dist_tree, max_out, &mut out)?;
-            }
-            2 => {
-                let hlit = br.read_bits(5)? as usize + 257;
-                let hdist = br.read_bits(5)? as usize + 1;
-                let hclen = br.read_bits(4)? as usize + 4;
-                const CL_ORDER: [usize; 19] = [
-                    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-                ];
-                let mut cl_lens = [0u8; 19];
-                for i in 0..hclen {
-                    cl_lens[CL_ORDER[i]] = br.read_bits(3)? as u8;
-                }
-                let cl_tree = HuffTree::from_lengths(&cl_lens)?;
-                let mut lengths = Vec::with_capacity(hlit + hdist);
-                while lengths.len() < hlit + hdist {
-                    let sym = cl_tree.decode(&mut br)?;
-                    match sym {
-                        0..=15 => lengths.push(sym as u8),
-                        16 => {
-                            let prev = *lengths
-                                .last()
-                                .ok_or_else(|| "invalid repeat in deflate header".to_string())?;
-                            let rep = br.read_bits(2)? as usize + 3;
-                            if lengths.len() + rep > hlit + hdist {
-                                return Err("deflate code length table overrun".to_string());
-                            }
-                            lengths.resize(lengths.len() + rep, prev);
-                        }
-                        17 => {
-                            let rep = br.read_bits(3)? as usize + 3;
-                            if lengths.len() + rep > hlit + hdist {
-                                return Err("deflate code length table overrun".to_string());
-                            }
-                            lengths.resize(lengths.len() + rep, 0);
-                        }
-                        18 => {
-                            let rep = br.read_bits(7)? as usize + 11;
-                            if lengths.len() + rep > hlit + hdist {
-                                return Err("deflate code length table overrun".to_string());
-                            }
-                            lengths.resize(lengths.len() + rep, 0);
-                        }
-                        _ => return Err("invalid code length symbol".to_string()),
-                    }
-                }
-                let lit_tree = HuffTree::from_lengths(&lengths[..hlit])?;
-                let dist_tree = HuffTree::from_lengths(&lengths[hlit..])?;
-                decode_huff_block(&mut br, &lit_tree, &dist_tree, max_out, &mut out)?;
-            }
-            _ => return Err("reserved deflate block type".to_string()),
-        }
-        if bfinal == 1 {
-            break;
-        }
-    }
-
-    Ok(out)
-}
-
-fn decode_huff_block(
-    br: &mut BitReader<'_>,
-    lit_tree: &HuffTree,
-    dist_tree: &HuffTree,
-    max_out: usize,
-    out: &mut Vec<u8>,
-) -> Result<(), String> {
-    const LEN_BASE: [usize; 29] = [
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
-        131, 163, 195, 227, 258,
-    ];
-    const LEN_EXTRA: [u8; 29] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-    ];
-    const DIST_BASE: [usize; 30] = [
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    ];
-    const DIST_EXTRA: [u8; 30] = [
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
-        13, 13,
-    ];
-
-    loop {
-        let sym = lit_tree.decode(br)? as usize;
-        if sym < 256 {
-            if out.len() >= max_out {
-                return Err("deflate output exceeds maximum size".to_string());
-            }
-            out.push(sym as u8);
-        } else if sym == 256 {
-            break;
-        } else {
-            let lidx = sym - 257;
-            if lidx >= LEN_BASE.len() {
-                return Err("invalid deflate length symbol".to_string());
-            }
-            let len = LEN_BASE[lidx] + br.read_bits(LEN_EXTRA[lidx])? as usize;
-            let dsym = dist_tree.decode(br)? as usize;
-            if dsym >= DIST_BASE.len() {
-                return Err("invalid deflate distance symbol".to_string());
-            }
-            let dist = DIST_BASE[dsym] + br.read_bits(DIST_EXTRA[dsym])? as usize;
-            if dist == 0 || dist > out.len() {
-                return Err("deflate back-reference out of range".to_string());
-            }
-            if len > max_out.saturating_sub(out.len()) {
-                return Err("deflate output exceeds maximum size".to_string());
-            }
-            for _ in 0..len {
-                let b = out[out.len() - dist];
-                out.push(b);
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1693,54 +1234,53 @@ mod tests {
 
     #[test]
     fn roundtrip_png_gray_repack_produces_valid_rgb_png() {
-        // Build a 2x2 grayscale PNG (type 0) using zlib stored block
-        let mut raw = Vec::new();
-        raw.extend_from_slice(&[0, 10, 80]);
-        raw.extend_from_slice(&[0, 160, 250]);
-        let zlib = wrap_zlib_stored(&raw);
         let mut src = Vec::new();
-        src.extend_from_slice(&PNG_SIG);
-        let mut ihdr = [0u8; 13];
-        ihdr[0..4].copy_from_slice(&2u32.to_be_bytes());
-        ihdr[4..8].copy_from_slice(&2u32.to_be_bytes());
-        ihdr[8] = 8;
-        ihdr[9] = 0; // grayscale
-        write_png_chunk(&mut src, b"IHDR", &ihdr);
-        write_png_chunk(&mut src, b"IDAT", &zlib);
-        write_png_chunk(&mut src, b"IEND", &[]);
+        {
+            let mut encoder = png::Encoder::new(&mut src, 2, 2);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[10, 80, 160, 250]).unwrap();
+        }
 
         let repacked = repack_roughness_png(&src).unwrap();
-        let (w, h, gray) = decode_png_grayscale(&repacked).unwrap();
-        assert_eq!((w, h), (2, 2));
-        assert_eq!(gray.len(), 4);
-    }
-
-    #[test]
-    fn inflate_zlib_enforces_output_budget() {
-        let raw = vec![0x42u8; 256];
-        let zlib = wrap_zlib_stored(&raw);
-        let err = inflate_zlib(&zlib, 64).unwrap_err();
-        assert!(err.contains("exceeds maximum output size"));
+        let decoder = png::Decoder::new(std::io::Cursor::new(&repacked));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height), (2, 2));
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        assert_eq!(
+            &buf[..info.buffer_size()],
+            &[0, 10, 255, 0, 80, 255, 0, 160, 255, 0, 250, 255]
+        );
     }
 
     #[test]
     fn decode_png_rejects_oversized_dimensions_without_oom() {
-        let mut png = Vec::from(PNG_SIG);
+        let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
         let mut ihdr = [0u8; 13];
         ihdr[0..4].copy_from_slice(&(MAX_PNG_DIM + 1).to_be_bytes());
         ihdr[4..8].copy_from_slice(&1u32.to_be_bytes());
         ihdr[8] = 8;
         ihdr[9] = 0;
-        write_png_chunk(&mut png, b"IHDR", &ihdr);
-        write_png_chunk(
+        let write_chunk = |out: &mut Vec<u8>, ctype: &[u8; 4], payload: &[u8]| {
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend_from_slice(ctype);
+            out.extend_from_slice(payload);
+            out.extend_from_slice(&crc32fast::hash(&out[start..]).to_be_bytes());
+        };
+        write_chunk(&mut png, b"IHDR", &ihdr);
+        write_chunk(
             &mut png,
             b"IDAT",
             &[
                 0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01,
             ],
         );
-        write_png_chunk(&mut png, b"IEND", &[]);
+        write_chunk(&mut png, b"IEND", &[]);
         let err = decode_png_grayscale(&png).unwrap_err();
-        assert!(err.contains("exceed maximum"));
+        assert!(err.contains("exceed maximum") || err.contains("limits"));
     }
 }

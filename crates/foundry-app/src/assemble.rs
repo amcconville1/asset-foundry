@@ -504,11 +504,11 @@ where
         )));
     }
 
-    let out_abs = resolve_abs(out_dir);
-    fs::create_dir_all(&out_abs).map_err(|source| AssembleError::Io {
-        path: out_abs.clone(),
+    fs::create_dir_all(out_dir).map_err(|source| AssembleError::Io {
+        path: out_dir.to_path_buf(),
         source,
     })?;
+    let out_abs = resolve_abs(out_dir);
 
     // Build any `.json` recipe attachments in parallel using bounded `std::thread::scope`
     // (`export_only = true` automatically hits the native GLB fast-path when unbaked).
@@ -920,12 +920,10 @@ fn extract_string_list(val: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+use crate::util::tail_chars;
+
 fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> Result<(), AssembleError> {
-    let txt = serde_json::to_string_pretty(value).map_err(|source| AssembleError::Json {
-        path: Some(path.to_path_buf()),
-        source,
-    })?;
-    fs::write(path, txt).map_err(|source| AssembleError::Io {
+    crate::util::write_json_pretty(path, value).map_err(|source| AssembleError::Io {
         path: path.to_path_buf(),
         source,
     })
@@ -937,18 +935,6 @@ fn round2(v: f64) -> f64 {
     }
     let parsed: f64 = format!("{v:.2}").parse().unwrap_or(0.0);
     if parsed == 0.0 { 0.0 } else { parsed }
-}
-
-fn tail_chars(s: &str, max_chars: usize) -> &str {
-    let total = s.chars().count();
-    if total <= max_chars {
-        return s;
-    }
-    let skip = total - max_chars;
-    match s.char_indices().nth(skip) {
-        Some((idx, _)) => &s[idx..],
-        None => s,
-    }
 }
 
 fn resolve_ref(raw: &str, base_dir: Option<&Path>) -> String {

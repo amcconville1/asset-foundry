@@ -168,8 +168,7 @@ impl Mesh {
             if i > 0 {
                 buf.push(',');
             }
-            let encoded = serde_json::to_string(r).expect("String serialization cannot fail");
-            buf.push_str(&encoded);
+            push_py_json_str(&mut buf, r);
         }
         buf.push_str("]}");
 
@@ -180,6 +179,36 @@ impl Mesh {
         }
         hex
     }
+}
+
+/// Encode a JSON string identically to Python `json.dumps(s, ensure_ascii=True)`.
+fn push_py_json_str(buf: &mut String, s: &str) {
+    buf.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => buf.push_str("\\\""),
+            '\\' => buf.push_str("\\\\"),
+            '\u{0008}' => buf.push_str("\\b"),
+            '\u{000C}' => buf.push_str("\\f"),
+            '\n' => buf.push_str("\\n"),
+            '\r' => buf.push_str("\\r"),
+            '\t' => buf.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(buf, "\\u{:04x}", c as u32);
+            }
+            c if c.is_ascii() => buf.push(c),
+            c if (c as u32) <= 0xFFFF => {
+                let _ = write!(buf, "\\u{:04x}", c as u32);
+            }
+            c => {
+                let mut pair = [0u16; 2];
+                for unit in c.encode_utf16(&mut pair) {
+                    let _ = write!(buf, "\\u{:04x}", *unit);
+                }
+            }
+        }
+    }
+    buf.push('"');
 }
 
 /// Round to 5 decimal places using IEEE-754 exact half-to-even semantics, normalizing `-0.0` to `0.0`.
@@ -492,5 +521,26 @@ mod tests {
         assert_eq!(m1.colors.as_ref().unwrap()[3], [1.0, 1.0, 1.0, 1.0]);
         assert_eq!(m1.uvs.as_ref().unwrap().len(), 6);
         assert_eq!(m1.uvs.as_ref().unwrap()[3], None);
+    }
+
+    #[test]
+    fn mesh_hash_matches_python_ensure_ascii_for_non_ascii_regions() {
+        let m_accent = Mesh {
+            verts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            faces: vec![[0, 1, 2]],
+            regions: vec!["m\u{00e9}tal".into()],
+            colors: None,
+            uvs: None,
+        };
+        assert_eq!(m_accent.hash(), "275d6448c3fd155e");
+
+        let m_non_bmp = Mesh {
+            verts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            faces: vec![[0, 1, 2]],
+            regions: vec!["\u{1f5e1}".into()],
+            colors: None,
+            uvs: None,
+        };
+        assert_eq!(m_non_bmp.hash(), "12d04fcab653c4e2");
     }
 }

@@ -257,7 +257,9 @@ pub(crate) fn extract_cached_bundle(
         Err(err)
             if matches!(
                 err.kind(),
-                io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+                io::ErrorKind::AlreadyExists
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::DirectoryNotEmpty
             ) =>
         {
             // Another process may have won the race and already created `target`.
@@ -412,7 +414,15 @@ pub(crate) fn kill_process_tree(pid: u32) {
             .stderr(Stdio::null())
             .status();
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = pid;
     }
@@ -432,6 +442,12 @@ pub(crate) fn run_process_with_timeout(
     })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let mut child = cmd.spawn()?;
     if let Some(bytes) = stdin_bytes

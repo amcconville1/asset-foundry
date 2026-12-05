@@ -369,6 +369,39 @@ pub fn replace_recipe(
     Ok(())
 }
 
+/// Render a Python `str.format`-style hook template supporting `{collection}`, `{round}`,
+/// `{catalog}`, and escaped literal braces `{{` / `}}`.
+pub fn format_hook_template(template: &str, collection: &str, round: u32, catalog: &str) -> String {
+    let round_str = round.to_string();
+    let mut out = String::with_capacity(template.len() + 32);
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &template[i..];
+        if rest.starts_with("{{") {
+            out.push('{');
+            i += 2;
+        } else if rest.starts_with("}}") {
+            out.push('}');
+            i += 2;
+        } else if rest.starts_with("{collection}") {
+            out.push_str(collection);
+            i += "{collection}".len();
+        } else if rest.starts_with("{round}") {
+            out.push_str(&round_str);
+            i += "{round}".len();
+        } else if rest.starts_with("{catalog}") {
+            out.push_str(catalog);
+            i += "{catalog}".len();
+        } else {
+            let ch = rest.chars().next().expect("non-empty slice");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
 /// Run the profile's hook for `event` (e.g. `hooks.ready = "python notify.py {collection} {round}"`).
 pub fn notify(profile: &Profile, event: &str, name: &str, n: u32) -> Option<String> {
     let template = profile.hooks.get(event)?;
@@ -376,10 +409,7 @@ pub fn notify(profile: &Profile, event: &str, name: &str, n: u32) -> Option<Stri
         return None;
     }
     let catalog_str = profile.catalog.to_string_lossy();
-    let cmd_str = template
-        .replace("{collection}", name)
-        .replace("{round}", &n.to_string())
-        .replace("{catalog}", &catalog_str);
+    let cmd_str = format_hook_template(template, name, n, &catalog_str);
 
     let mut cmd = shell_command(&cmd_str, &profile.root);
     let out = match run_process_with_timeout(&mut cmd, None, DEFAULT_HOOK_TIMEOUT) {
@@ -1227,17 +1257,7 @@ fn fmt_num(v: f64) -> String {
     }
 }
 
-fn tail_chars(s: &str, max_chars: usize) -> &str {
-    let total = s.chars().count();
-    if total <= max_chars {
-        return s;
-    }
-    let skip = total - max_chars;
-    match s.char_indices().nth(skip) {
-        Some((idx, _)) => &s[idx..],
-        None => s,
-    }
-}
+use crate::util::tail_chars;
 
 fn shell_command(cmd_str: &str, cwd: &Path) -> Command {
     #[cfg(windows)]
@@ -1724,5 +1744,23 @@ mod tests {
         assert!(txt2.contains("\"greatsword\""));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_hook_template_handles_doubled_brace_escapes() {
+        let out = format_hook_template(
+            r#"curl -d '{{"text":"{collection} r{round} ready","cat":"{catalog}"}}' $URL"#,
+            "swords",
+            2,
+            "out/cat",
+        );
+        assert_eq!(
+            out,
+            r#"curl -d '{"text":"swords r2 ready","cat":"out/cat"}' $URL"#
+        );
+        assert_eq!(
+            format_hook_template("literal {{collection}} and {{round}}", "swords", 1, "c"),
+            "literal {collection} and {round}"
+        );
     }
 }

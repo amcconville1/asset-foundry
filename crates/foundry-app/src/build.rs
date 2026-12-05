@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -656,7 +656,7 @@ where
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| tail_chars(&proc_out.stdout, 2000));
+            .unwrap_or_else(|| tail_chars(&proc_out.stdout, 2000).to_string());
         let full_msg = format!("blender: {err_msg}");
         let errs = report
             .entry("errors".to_string())
@@ -687,21 +687,10 @@ fn finish_report(
     Ok(val)
 }
 
-fn tail_chars(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        s.chars().skip(count - max_chars).collect()
-    }
-}
+use crate::util::{absolutize_path, tail_chars};
 
 fn write_pretty_json(path: &Path, val: &Value) -> Result<(), BuildError> {
-    let txt = serde_json::to_string_pretty(val).map_err(|e| BuildError::Json {
-        path: path.to_path_buf(),
-        message: e.to_string(),
-    })?;
-    fs::write(path, txt.as_bytes()).map_err(|source| BuildError::Io {
+    crate::util::write_json_pretty(path, val).map_err(|source| BuildError::Io {
         path: path.to_path_buf(),
         source,
     })
@@ -716,31 +705,6 @@ fn write_compact_json(path: &Path, val: &Value) -> Result<(), BuildError> {
         path: path.to_path_buf(),
         source,
     })
-}
-
-fn absolutize_path(p: &Path) -> PathBuf {
-    let raw = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(p)
-    };
-    let mut out = PathBuf::new();
-    for comp in raw.components() {
-        match comp {
-            Component::Prefix(pr) => out.push(pr.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            Component::Normal(c) => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

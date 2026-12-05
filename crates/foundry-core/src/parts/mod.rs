@@ -184,6 +184,11 @@ impl PartContext {
             seed,
         }
     }
+
+    /// Deterministic per-part seed (`seed * 1_000_003 + crc32(part_id)`).
+    pub fn part_seed(&self) -> i64 {
+        crate::rng::part_seed(self.seed, &self.part_id)
+    }
 }
 
 /// Trait implemented by built-in part builders and external plugin adapters.

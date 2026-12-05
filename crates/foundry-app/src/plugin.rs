@@ -164,8 +164,9 @@ impl PartBuilder for SubprocessPartBuilder {
 
         let req = json!({
             "part": self.part_name,
+            "part_id": ctx.part_id,
             "params": params,
-            "seed": ctx.seed,
+            "seed": ctx.part_seed(),
             "region": ctx.region,
         });
         let payload = serde_json::to_vec(&req)
@@ -564,5 +565,64 @@ else:
             split_command_line("python \"my dir/plugin.py\" --flag"),
             vec!["python", "my dir/plugin.py", "--flag"]
         );
+    }
+
+    #[test]
+    fn plugin_receives_distinct_per_part_seed_for_different_ids() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let tmp =
+            std::env::temp_dir().join(format!("foundry_plugin_seed_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let script = tmp.join("seed_echo_plugin.py");
+        std::fs::write(
+            &script,
+            r#"
+import json, random, sys
+if "--describe" in sys.argv:
+    print(json.dumps([{"part": "seeded_tri", "family": "prop", "region": "stone", "params": [], "anchors": {}, "frame": []}]))
+else:
+    req = json.load(sys.stdin)
+    rng = random.Random(int(req["seed"]))
+    z = round(rng.uniform(0.5, 2.5), 5)
+    print(json.dumps({
+        "verts": [[0,0,0],[1,0,0],[0,1,0],[0,0,z]],
+        "faces": [[0,2,1],[0,1,3],[1,2,3],[2,0,3]],
+        "regions": [req["region"]] * 4,
+        "anchors": {},
+        "spans": {}
+    }))
+"#,
+        )
+        .unwrap();
+
+        let mut reg = PartRegistry::new();
+        let cmd = vec![
+            python.to_string_lossy().into_owned(),
+            script.to_string_lossy().into_owned(),
+        ];
+        register_command_plugin(&mut reg, &cmd, DEFAULT_PLUGIN_TIMEOUT).unwrap();
+
+        let rec = json!({
+            "family": "prop",
+            "name": "two_rocks",
+            "seed": 7,
+            "parts": [
+                {"id": "rock_a", "part": "seeded_tri"},
+                {"id": "rock_b", "part": "seeded_tri", "at": "world"}
+            ]
+        });
+        let asm = foundry_core::recipe::assemble(&rec, &reg).unwrap();
+        let za = asm.mesh.verts[3][2];
+        let zb = asm.mesh.verts[7][2];
+        assert_ne!(
+            za, zb,
+            "two plugin instances with distinct ids must receive distinct mixed seeds"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

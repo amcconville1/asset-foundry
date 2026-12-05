@@ -674,3 +674,94 @@ fn marks_resolve_pin_drag_area_and_frame_matching_python() {
     assert!(marks::resolve(&json!({"kind": "frame", "clip": "  ", "frame": 1}), None).is_err());
     assert!(marks::resolve(&json!({"kind": "frame", "clip": "Walk"}), None).is_err());
 }
+
+#[test]
+fn check_and_assemble_agree_on_invalid_seed() {
+    let reg = PartRegistry::with_builtins();
+    for bad_seed in [json!("3"), json!(1.5), json!(true)] {
+        let rec = json!({
+            "family": "prop",
+            "name": "bad_seed_test",
+            "seed": bad_seed,
+            "parts": [{"id": "b", "part": "block"}]
+        });
+        let errs = recipe::check(&rec, &reg);
+        assert!(
+            errs.iter().any(|e| e.contains("'seed' must be an integer")),
+            "check() must reject {bad_seed}: {errs:?}"
+        );
+        assert!(recipe::assemble(&rec, &reg).is_err());
+    }
+}
+
+#[test]
+fn missing_plugin_anchor_returns_build_error_instead_of_panicking() {
+    use foundry_core::geom::Mesh;
+    use foundry_core::parts::{
+        Built, FnPartBuilder, PartContext, PartDescriptor, PartError, PartSpec,
+    };
+    use std::sync::Arc;
+
+    fn flaky_build(
+        _params: &BTreeMap<String, Value>,
+        _ctx: &mut PartContext,
+    ) -> Result<Built, PartError> {
+        Ok(Built {
+            mesh: Mesh {
+                verts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                faces: vec![[0, 1, 2]],
+                regions: vec!["base".into()],
+                colors: None,
+                uvs: None,
+            },
+            anchors: BTreeMap::new(),
+            spans: BTreeMap::new(),
+        })
+    }
+
+    let mut reg = PartRegistry::with_builtins();
+    let desc = PartDescriptor {
+        name: "flaky_plugin".into(),
+        family: "prop".into(),
+        doc: "declares tip anchor but omits it in build".into(),
+        region: "base".into(),
+        params: vec![],
+        anchors: BTreeMap::from([("tip".into(), "declared tip".into())]),
+        frame: vec![],
+    };
+    let builder = Arc::new(FnPartBuilder(flaky_build));
+    reg.register(PartSpec::from_descriptor(desc, builder))
+        .unwrap();
+
+    // Child referencing missing anchor
+    let rec_child = json!({
+        "family": "prop",
+        "name": "missing_anchor_child",
+        "parts": [
+            {"id": "p", "part": "flaky_plugin"},
+            {"id": "c", "part": "block", "at": "p.tip"}
+        ]
+    });
+    assert!(recipe::check(&rec_child, &reg).is_empty());
+    let err = recipe::assemble(&rec_child, &reg).unwrap_err();
+    assert!(matches!(err, recipe::RecipeError::Build(_)));
+    assert!(
+        err.to_string()
+            .contains("did not produce declared anchor 'tip'")
+    );
+
+    // Socket referencing missing anchor
+    let rec_sock = json!({
+        "family": "prop",
+        "name": "missing_anchor_socket",
+        "parts": [{"id": "p", "part": "flaky_plugin"}],
+        "sockets": {"s": "p.tip"}
+    });
+    assert!(recipe::check(&rec_sock, &reg).is_empty());
+    let err = recipe::assemble(&rec_sock, &reg).unwrap_err();
+    assert!(matches!(err, recipe::RecipeError::Build(_)));
+    assert!(
+        err.to_string()
+            .contains("did not produce declared anchor 'tip'")
+    );
+}

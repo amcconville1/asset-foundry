@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use foundry_core::marks;
@@ -784,30 +784,7 @@ impl Catalog {
     }
 }
 
-fn absolutize_path(p: &Path) -> PathBuf {
-    let raw = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(p)
-    };
-    let mut out = PathBuf::new();
-    for comp in raw.components() {
-        match comp {
-            Component::Prefix(pr) => out.push(pr.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            Component::Normal(c) => out.push(c),
-        }
-    }
-    out
-}
+use crate::util::absolutize_path;
 
 #[cfg(test)]
 mod tests {

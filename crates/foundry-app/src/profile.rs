@@ -1,7 +1,7 @@
 //! Project profile loader (`profile.toml`), matching `foundry/profile.py`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use foundry_core::rules::FamilyRules;
 use serde::{Deserialize, Serialize};
@@ -994,14 +994,7 @@ fn validate_family_cfg(where_str: &str, cfg: &FamilyConfig) -> Result<(), Profil
     Ok(())
 }
 
-fn absolutize_path(p: &Path) -> PathBuf {
-    if p.is_absolute() {
-        normalize_path(p)
-    } else {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        normalize_path(&cwd.join(p))
-    }
-}
+use crate::util::{absolutize_path, normalize_path};
 
 fn resolve_against(base: &Path, raw: &str) -> PathBuf {
     let p = Path::new(raw);
@@ -1010,24 +1003,6 @@ fn resolve_against(base: &Path, raw: &str) -> PathBuf {
     } else {
         normalize_path(&base.join(p))
     }
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            Component::Normal(c) => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

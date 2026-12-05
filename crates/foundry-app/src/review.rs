@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,8 @@ use crate::rounds;
 
 pub const DEFAULT_PORT: u16 = 8766;
 pub const SERVED_EXTENSIONS: &[&str] = &[".png", ".glb", ".json", ".jpg", ".webp"];
+const REVIEW_WORKERS: usize = 8;
+const MAX_POST_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 const STATIC_ASSETS: &[(&str, &[u8], &str)] = &[
     (
@@ -153,46 +156,48 @@ impl ReviewServer {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// Run the request loop synchronously until `shutdown()` is called.
+    /// Run a multi-threaded request worker pool synchronously until `shutdown()` is called.
     pub fn serve_forever(&self) {
-        while !self.shutdown.load(Ordering::Acquire) {
-            match self.server.recv() {
-                Ok(req) => {
-                    if self.shutdown.load(Ordering::Acquire) {
-                        break;
-                    }
-                    handle_request(req, &self.state);
-                }
-                Err(_) => break,
-            }
-        }
+        run_worker_pool(&self.server, &self.state, &self.shutdown);
     }
 
-    /// Spawn a background worker thread serving requests until `shutdown()` is called.
+    /// Spawn a background worker pool serving requests concurrently until `shutdown()` is called.
     pub fn start_background(&self) -> JoinHandle<()> {
         let server = Arc::clone(&self.server);
         let state = Arc::clone(&self.state);
         let shutdown = Arc::clone(&self.shutdown);
         std::thread::spawn(move || {
-            while !shutdown.load(Ordering::Acquire) {
-                match server.recv() {
-                    Ok(req) => {
-                        if shutdown.load(Ordering::Acquire) {
-                            break;
-                        }
-                        handle_request(req, &state);
-                    }
-                    Err(_) => break,
-                }
-            }
+            run_worker_pool(&server, &state, &shutdown);
         })
     }
 
-    /// Signal the server loop to exit and unblock `recv()`.
+    /// Signal the server loop to exit and wake all worker threads blocked in `recv()`.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
-        self.server.unblock();
+        for _ in 0..REVIEW_WORKERS {
+            self.server.unblock();
+        }
     }
+}
+
+fn run_worker_pool(server: &Arc<Server>, state: &Arc<ReviewState>, shutdown: &Arc<AtomicBool>) {
+    std::thread::scope(|scope| {
+        for _ in 0..REVIEW_WORKERS {
+            scope.spawn(|| {
+                while !shutdown.load(Ordering::Acquire) {
+                    match server.recv() {
+                        Ok(req) => {
+                            if shutdown.load(Ordering::Acquire) {
+                                break;
+                            }
+                            handle_request(req, state);
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+    });
 }
 
 impl Drop for ReviewServer {
@@ -260,7 +265,16 @@ fn dispatch_post(
     state: &ReviewState,
 ) -> Result<Value, (StatusCode, String)> {
     let mut raw_body = Vec::new();
-    let _ = req.as_reader().read_to_end(&mut raw_body);
+    req.as_reader()
+        .take((MAX_POST_BODY_BYTES as u64) + 1)
+        .read_to_end(&mut raw_body)
+        .map_err(|e| (StatusCode(400), format!("failed to read request body: {e}")))?;
+    if raw_body.len() > MAX_POST_BODY_BYTES {
+        return Err((
+            StatusCode(413),
+            format!("request body exceeds {MAX_POST_BODY_BYTES} byte limit"),
+        ));
+    }
     let body: Value = if raw_body.is_empty() {
         json!({})
     } else {
@@ -268,7 +282,7 @@ fn dispatch_post(
             .map_err(|e| (StatusCode(400), format!("invalid JSON: {e}")))?
     };
 
-    let _guard = state
+    let guard = state
         .write_lock
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -323,6 +337,7 @@ fn dispatch_post(
                 .cat
                 .mark_reviewed(collection, round)
                 .map_err(|e| (StatusCode(400), e.to_string()))?;
+            drop(guard);
             let hook = rounds::notify(&state.profile, "reviewed", collection, round);
             if let Some(obj) = out.as_object_mut() {
                 obj.insert("hook".to_string(), json!(hook));
@@ -363,7 +378,7 @@ fn serve_static(req: Request, rel: &str) {
         .iter()
         .find(|(name, _, _)| *name == normalized)
     {
-        respond_bytes(req, StatusCode(200), bytes, content_type, "no-cache");
+        respond_static_bytes(req, StatusCode(200), bytes, content_type, "no-cache");
     } else {
         let fname = normalized.rsplit('/').next().unwrap_or(&normalized);
         respond_error(req, StatusCode(404), &format!("missing {fname}"));
@@ -416,10 +431,17 @@ fn serve_guarded_file(req: Request, root: &Path, rel: &str) {
             .unwrap_or("file");
         return respond_error(req, StatusCode(404), &format!("missing {name}"));
     }
-    match fs::read(&target) {
-        Ok(bytes) => {
+    match fs::File::open(&target) {
+        Ok(file) => {
             let ct = mime_type(&target);
-            respond_bytes(req, StatusCode(200), &bytes, ct, "no-cache");
+            let mut resp = Response::from_file(file).with_status_code(StatusCode(200));
+            if let Ok(h) = Header::from_bytes("Content-Type", ct) {
+                resp = resp.with_header(h);
+            }
+            if let Ok(h) = Header::from_bytes("Cache-Control", "no-cache") {
+                resp = resp.with_header(h);
+            }
+            let _ = req.respond(resp);
         }
         Err(e) => respond_error(req, StatusCode(404), &e.to_string()),
     }
@@ -447,7 +469,12 @@ pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
                     return Err("outside the served folder".to_string());
                 }
             }
-            Component::Normal(seg) => rel_parts.push(seg.to_os_string()),
+            Component::Normal(seg) => {
+                if seg.to_string_lossy().contains(':') {
+                    return Err("outside the served folder".to_string());
+                }
+                rel_parts.push(seg.to_os_string());
+            }
         }
     }
 
@@ -650,7 +677,7 @@ fn direct_info(direct_dir: Option<&Path>) -> Value {
 
 fn respond_json(req: Request, data: &Value) {
     let raw = serde_json::to_vec(data).unwrap_or_else(|_| b"{}".to_vec());
-    respond_bytes(req, StatusCode(200), &raw, "application/json", "no-store");
+    respond_owned_bytes(req, StatusCode(200), raw, "application/json", "no-store");
 }
 
 fn respond_error(req: Request, status: StatusCode, message: &str) {
@@ -662,20 +689,38 @@ fn respond_error(req: Request, status: StatusCode, message: &str) {
     let _ = req.respond(resp);
 }
 
-fn respond_bytes(
+fn respond_owned_bytes(
     req: Request,
     status: StatusCode,
-    bytes: &[u8],
+    bytes: Vec<u8>,
     content_type: &str,
     cache_control: &str,
 ) {
-    let mut resp = Response::from_data(bytes.to_vec()).with_status_code(status);
+    let mut resp = Response::from_data(bytes).with_status_code(status);
     if let Ok(h) = Header::from_bytes("Content-Type", content_type) {
         resp = resp.with_header(h);
     }
     if let Ok(h) = Header::from_bytes("Cache-Control", cache_control) {
         resp = resp.with_header(h);
     }
+    let _ = req.respond(resp);
+}
+
+fn respond_static_bytes(
+    req: Request,
+    status: StatusCode,
+    bytes: &'static [u8],
+    content_type: &str,
+    cache_control: &str,
+) {
+    let mut headers = Vec::with_capacity(2);
+    if let Ok(h) = Header::from_bytes("Content-Type", content_type) {
+        headers.push(h);
+    }
+    if let Ok(h) = Header::from_bytes("Cache-Control", cache_control) {
+        headers.push(h);
+    }
+    let resp = Response::new(status, headers, Cursor::new(bytes), Some(bytes.len()), None);
     let _ = req.respond(resp);
 }
 
@@ -1071,6 +1116,88 @@ mod tests {
         let data: Value = serde_json::from_slice(&resp.body).unwrap();
         assert_eq!(data, json!({"active": false}));
         assert_eq!(get(&addr, "/direct/anything.png").status, 404);
+
+        srv.shutdown();
+        handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inside_rejects_colon_ntfs_ads_segments() {
+        let dir = temp_dir("ads");
+        let err = inside(&dir, "col/round-1/r1-A/report.json:x.png").unwrap_err();
+        assert!(err.contains("outside"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn review_server_rejects_oversized_post_body_with_413() {
+        let dir = temp_dir("oversize");
+        let (cat, prof) = setup_catalog_and_round(&dir);
+        let srv = serve(cat, prof, 0, "ana", None).unwrap();
+        let addr = srv.addr();
+        let handle = srv.start_background();
+
+        let big_body = vec![b'a'; MAX_POST_BODY_BYTES + 64];
+        let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+        let hdr = format!(
+            "POST /api/verdict HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            big_body.len()
+        );
+        use std::io::Write;
+        stream.write_all(hdr.as_bytes()).unwrap();
+        let _ = stream.write_all(&big_body);
+        let mut resp = Vec::new();
+        let _ = stream.read_to_end(&mut resp);
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(
+            resp_str.starts_with("HTTP/1.1 413"),
+            "expected 413 Payload Too Large, got: {}",
+            resp_str.lines().next().unwrap_or("")
+        );
+
+        srv.shutdown();
+        handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn review_server_serves_get_concurrently_during_slow_reviewed_hook() {
+        let Some(py) = find_python() else {
+            return;
+        };
+        let dir = temp_dir("concurrent");
+        let (cat, mut prof) = setup_catalog_and_round(&dir);
+        prof.hooks.insert(
+            "reviewed".to_string(),
+            format!(
+                "\"{}\" -c \"import time; time.sleep(0.6); print('done')\"",
+                py.display()
+            ),
+        );
+        let srv = serve(cat, prof, 0, "ana", None).unwrap();
+        let addr = srv.addr();
+        let handle = srv.start_background();
+
+        let addr_post = addr.clone();
+        let post_thread = std::thread::spawn(move || {
+            post_json(
+                &addr_post,
+                "/api/reviewed",
+                &json!({"collection": "swords", "round": 1}),
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let t0 = std::time::Instant::now();
+        let cfg_resp = get(&addr, "/api/config");
+        let elapsed = t0.elapsed();
+        assert_eq!(cfg_resp.status, 200);
+        assert!(
+            elapsed < std::time::Duration::from_millis(450),
+            "GET /api/config was blocked by slow reviewed hook ({elapsed:?})"
+        );
+        let rev_resp = post_thread.join().unwrap();
+        assert_eq!(rev_resp.status, 200);
 
         srv.shutdown();
         handle.join().unwrap();

@@ -573,9 +573,11 @@ fn materials_colors_uvs_textures_and_roughness_repacking() {
     let mr_len = mr_bv["byteLength"].as_u64().unwrap() as usize;
     let mr_png = &parsed.bin[mr_off..mr_off + mr_len];
     assert_eq!(&mr_png[..8], b"\x89PNG\r\n\x1a\n");
-    // Uncompressed IDAT stored block contains scanlines [0, 0, r, 255, ...]
-    assert!(mr_png.windows(3).any(|w| w == [0, 50, 255]));
-    assert!(mr_png.windows(3).any(|w| w == [0, 200, 255]));
+    let mr_rgb = decode_rgb_png(mr_png);
+    assert_eq!(
+        mr_rgb,
+        vec![0, 50, 255, 0, 100, 255, 0, 150, 255, 0, 200, 255]
+    );
 
     // Check material 1 ("foliage"): compressed roughness_map forces roughnessFactor=1.0, alpha < 1 -> BLEND, strength <= 1 scaled
     let m1 = &parsed.doc["materials"][1];
@@ -594,9 +596,11 @@ fn materials_colors_uvs_textures_and_roughness_repacking() {
     let mr1_len = mr1_bv["byteLength"].as_u64().unwrap() as usize;
     let mr1_png = &parsed.bin[mr1_off..mr1_off + mr1_len];
     assert_eq!(&mr1_png[..8], b"\x89PNG\r\n\x1a\n");
+    let mr1_rgb = decode_rgb_png(mr1_png);
     // Pixel (0,0) = 0, (1,0) = 10, (5,3) = (35+39+(5^3)*3)%256 = 92
-    assert!(mr1_png.windows(6).any(|w| w == [0, 0, 255, 0, 10, 255]));
-    assert!(mr1_png.windows(3).any(|w| w == [0, 92, 255]));
+    assert_eq!(&mr1_rgb[0..6], &[0, 0, 255, 0, 10, 255]);
+    let idx_5_3 = (3 * 32 + 5) * 3;
+    assert_eq!(&mr1_rgb[idx_5_3..idx_5_3 + 3], &[0, 92, 255]);
     assert_eq!(m1["alphaMode"], "BLEND");
     assert_eq!(m1["emissiveFactor"], json!([0.2, 0.2, 0.0]));
     assert!(m1.get("extensions").is_none());
@@ -902,6 +906,15 @@ fn pack_glb(doc: &Value, bin: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&bb);
     }
     out
+}
+
+fn decode_rgb_png(bytes: &[u8]) -> Vec<u8> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().expect("valid PNG header");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("PNG buffer size")];
+    let info = reader.next_frame(&mut buf).expect("valid PNG frame");
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    buf[..info.buffer_size()].to_vec()
 }
 
 fn make_test_gray_png(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
