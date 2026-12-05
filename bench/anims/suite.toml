@@ -3,10 +3,10 @@
 # QA pass rate, and speed across foundry versions; swap in external reference sheets/videos
 # in your own project for blind cross-arm quality comparisons.
 #
-#   python -m foundry.bench bench/anims/suite.toml prepare --out ../bench-out/anims
-#   python -m foundry.bench bench/anims/suite.toml run     --out ../bench-out/anims --agents gemini
-#   python -m foundry.bench bench/anims/suite.toml score   --out ../bench-out/anims
-#   python -m foundry.bench bench/anims/suite.toml report  --out ../bench-out/anims
+#   foundry bench bench/anims/suite.toml prepare --out ../bench-out/anims
+#   foundry bench bench/anims/suite.toml run     --out ../bench-out/anims --agents gemini
+#   foundry bench bench/anims/suite.toml score   --out ../bench-out/anims
+#   foundry bench bench/anims/suite.toml report  --out ../bench-out/anims
 
 [suite]
 name = "anims"

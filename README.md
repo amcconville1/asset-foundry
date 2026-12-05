@@ -20,9 +20,10 @@ hand.
 - **Recipes, not modelling.** An asset is a JSON list of parts (`blade`, `guard`, `grip`,
   `lathe`, `block`, `loft`, `tube_spline`, `displaced_blob`, ...) placed on each other's
   anchors or arrayed with `repeat`. Same recipe and seed, same mesh.
-- **Shapes in plain Python.** Geometry, optional per-vertex colors (`COLOR_0`), and explicit
-  UVs are built without Blender, so they are deterministic and unit-testable. Blender runs
-  headless only to export glTF and render.
+- **Shapes in pure Rust.** Geometry, optional per-vertex colors (`COLOR_0`), explicit UVs,
+  GLB 2.0 fast-path export (`--export-only`), and PNG sheet compositing are built without
+  Blender or Python/Pillow, so they are fast, deterministic, and unit-testable. Blender runs
+  headless (`assets/blender_side/`) when rendering or Cycles-baking/beveling/skinning.
 - **Checks before anyone looks.** Tri budget, closed mesh (with automatic per-region
   open-card exemption for `double_sided` / alpha-masked regions), outward normals, sockets,
   grounding, and size range, per asset family.
@@ -41,14 +42,15 @@ hand.
 
 ## Install
 
-Needs Python 3.11+ and [Blender](https://www.blender.org/) 5.1+ (for export and renders;
-recipes, checks and tests run without it).
+Needs [Rust](https://www.rust-lang.org/) 1.88+ and [Blender](https://www.blender.org/) 5.1+
+(for renders, Cycles baking, beveling, and rig/anim jobs; recipes, checks, `--export-only`
+GLB export, and unit tests run without it).
 
 ```bash
 git clone <this repo> && cd asset-foundry
-pip install -e ".[dev]"
+cargo build --release     # builds target/release/foundry (add to PATH or cargo install --path crates/foundry-cli)
 foundry doctor            # finds Blender, lists parts and families
-python -m pytest          # the tests, no Blender needed
+cargo test --workspace    # unit tests, no Blender needed
 ```
 
 Blender is found from the profile's `[foundry] blender`, then `$BLENDER`, then `PATH`, then
@@ -131,7 +133,7 @@ More in `examples/`: a sword, a bottle and a pillar.
 
 ## Humanoid Rigs, Concept-to-3D & Animations
 
-All character workflows target one shared 29-bone humanoid skeleton (`foundry.rig.BONE_NAMES`) with standard weapon/equipment sockets (`socket_hand_r`, `socket_hand_l`, `socket_forearm_l`, `socket_back`, `socket_hip_l`, `socket_hip_r`):
+All character workflows target one shared 29-bone humanoid skeleton (`foundry_core::rig::BONE_NAMES`) with standard weapon/equipment sockets (`socket_hand_r`, `socket_hand_l`, `socket_forearm_l`, `socket_back`, `socket_hip_l`, `socket_hip_r`):
 
 ```bash
 # 1. Procedural sculpted humanoid rig from JSON proportions + silhouette features (grounded at z=0, optional hide_regions)
@@ -152,7 +154,7 @@ foundry anim examples/anim_basic.json --out out/anims --rig out/assembled/model.
 foundry review --dir out/anims --no-open
 ```
 
-Optional local GPU image-to-3D (`Hunyuan3D-2mini-turbo` via `diffusers`) lives behind the `[gen3d]` extra so the core foundry stays zero-dependency; point `--gpu-python` (or `$FOUNDRY_GPU_PYTHON`) at a separate CUDA Python venv to keep your main environment lightweight.
+Optional local GPU image-to-3D (`Hunyuan3D-2mini-turbo` via `diffusers`) can run in a separate CUDA Python venv passed via `--gpu-python` (or `$FOUNDRY_GPU_PYTHON`), keeping the standalone `foundry` binary zero-dependency.
 
 ## Builders
 
@@ -167,18 +169,26 @@ Optional local GPU image-to-3D (`Hunyuan3D-2mini-turbo` via `diffusers`) lives b
 
 `foundry parts` prints each one's parameters, defaults, anchors and axes from the code.
 
-### Adding a builder
+### Adding a builder or plugin
 
-A builder is a function decorated with `@part(...)` in `foundry/parts/<family>.py`, or in
-your own module listed in the profile's `parts`. It builds in its own frame (attach point at
-the origin, +z pointing away from its parent) from `geom.sweep` stations, and returns the
-mesh, its anchors and the real spans of its parameter axes (which is how marks become part
-terms). Add it to the test that checks every builder makes a closed, outward mesh.
+- **External JSON plugin protocol (`--describe` / `--build`):** Wire any executable or script
+  in `profile.toml` under `[foundry] plugins = ["my_plugin"]`. `foundry` calls `<cmd> --describe`
+  to load `PartSpec` descriptors and pipes `{"part", "params", "seed", "region"}` to
+  `<cmd> --build` on stdin, reading mesh JSON (`verts`, `faces`, `regions`, optional
+  `colors`/`uvs`, `anchors`, `spans`) from stdout.
+- **Legacy Python `@part` modules (`tools/plugin_shim.py`):** Existing `@part` modules wired
+  via `[foundry] parts` and `parts_path` continue to work via the embedded `tools/plugin_shim.py`
+  stdio adapter (no host `foundry` Python package install needed).
+- **Built-in builders:** Live in `crates/foundry-core/src/parts/`. A builder constructs its
+  mesh in its own frame (attach point at the origin, `+z` pointing away from its parent) and
+  returns the mesh, its anchors, and the real spans of its parameter axes (which is how marks
+  become part terms). Add it to the core tests that check every builder makes a closed,
+  outward mesh.
 
 ## Profile
 
 A TOML file; `examples/profile.toml` documents every key. `[foundry]` (root, blender,
-catalog, parallel, reference, parts, parts_path), `[style]` (bible, rules), `[views]`
+catalog, parallel, reference, plugins, parts, parts_path), `[style]` (bible, rules), `[views]`
 (silhouette distances), `[family.<name>]` (tri_budget, sockets, size_min/max, allow_open,
 extent, reference_offset, round_first, round_next, region_tints, guidance, export_dir) and
 `[hooks]` (commands run when a round is ready or reviewed).
@@ -198,16 +208,17 @@ repo (a pre-commit check helps: `git config core.hooksPath tools/hooks`).
 
 ## Benchmarks
 
-`python -m foundry.bench` runs blind A/B evaluations comparing `asset-foundry` against a raw
+`foundry bench` runs blind A/B evaluations comparing `asset-foundry` against a raw
 Blender baseline across reference images (measuring wall time, tokens, cost, geometry/rig
 deform checks, and reshuffled blind multi-judge quality). See [bench/README.md](bench/README.md).
 
 ## Status
 
 Active and used for weapons, props, architecture, vehicles, organic assets, and rigged
-characters (168 unit tests, zero Blender dependency for core logic). Not built yet: an MCP
-server for agents (the CLI covers the same ground today) and parent marks redrawn on child
-variants. See `CONTRIBUTING.md`.
+characters (pure-Rust core & CLI with zero Blender/Python runtime dependency for recipe
+checks, `--export-only` GLB export, and sheet compositing). Not built yet: an MCP server
+for agents (the CLI covers the same ground today) and parent marks redrawn on child variants.
+See `CONTRIBUTING.md`.
 
 ## Licence
 

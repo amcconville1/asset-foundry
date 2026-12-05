@@ -140,7 +140,7 @@ project names, paths, lore, or emails).
 - **Workaround used:** Custom EEVEE turnaround and pose renders.
 
 ### PC-16 — Rig and anim spec formats exist only in the source
-- **Status:** open | **Hits:** 2 | **Area:** docs | **Added:** 2026-12-01
+- **Status:** done (9ddd49b) | **Hits:** 2 | **Area:** docs | **Added:** 2026-12-01
 - **Symptom:** `foundry rig -h` and `foundry anim -h` show flags but not the JSON keys, and
   `examples/` has no rig or anim spec. Agents read `rig/humanoid.py`, `blender_side/rig_job.py`,
   `anim/spec.py` and `blender_side/anim_job.py` to find them (16 to 18 tool calls per run, carried

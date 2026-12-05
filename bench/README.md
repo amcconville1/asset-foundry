@@ -14,16 +14,16 @@ with the foundry, and with Blender and Python only. Every run is then measured i
 | Where did the tool hurt? | failed tool calls, and the `Friction` section each agent writes |
 
 The agent's own renders are never judged. Every model is re-rendered by
-`foundry/blender_side/bench_job.py` from the same cameras under the same lights, and
+`assets/blender_side/bench_job.py` from the same cameras under the same lights, and
 judges see candidates under shuffled letters.
 
 ## Run it
 
 ```bash
-python -m foundry.bench bench/props/suite.toml prepare --out ../bench-out/props   # run folders
-python -m foundry.bench bench/props/suite.toml run     --out ../bench-out/props   # the agents (minutes to hours)
-python -m foundry.bench bench/props/suite.toml score   --out ../bench-out/props   # measure, then judge
-python -m foundry.bench bench/props/suite.toml report  --out ../bench-out/props   # table + one ledger line
+foundry bench bench/props/suite.toml prepare --out ../bench-out/props   # run folders
+foundry bench bench/props/suite.toml run     --out ../bench-out/props   # the agents (minutes to hours)
+foundry bench bench/props/suite.toml score   --out ../bench-out/props   # measure, then judge
+foundry bench bench/props/suite.toml report  --out ../bench-out/props   # table + one ledger line
 ```
 
 Keep `--out` outside this repo: the baseline arm is told not to touch the foundry, and a
@@ -75,5 +75,4 @@ reference judge that asks an agent CLI able to read images. List several command
 
 - Silhouette overlap against a known mesh, for cases built from a recipe (an objective
   score with no judge).
-- A `foundry bench` subcommand; today it is `python -m foundry.bench`.
 - Money for `json-stats` transcripts (tokens only), and readers for other formats.
