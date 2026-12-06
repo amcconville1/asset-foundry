@@ -70,3 +70,6 @@ min_samples = 1
 [evals.metrics]
 specs_passed = { direction = "higher", tolerance = 0.0 }
 specs_failed = { direction = "lower", tolerance = 0.0 }
+geometry_valid_rate = { direction = "higher", tolerance = 0.0 }
+guide_tokens = { direction = "lower", tolerance = 250.0 }
+guide_lines = { direction = "lower", tolerance = 15.0 }
