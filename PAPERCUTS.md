@@ -83,48 +83,54 @@ project names, paths, lore, or emails).
 - **Resolution:** Disabled `mod.use_even_offset = False` in `job.py::wire_copy()`.
 
 ### PC-08 — `offset` is applied after `turn`, in the turned frame (README says the anchor's frame)
-- **Status:** open | **Hits:** 2 | **Area:** recipe | **Added:** 2026-12-01
+- **Status:** done (d05716d) | **Hits:** 2 | **Area:** recipe | **Added:** 2026-12-01 | **Closed:** 2026-12-02
 - **Symptom:** `"turn": 180, "offset": [0, 0.07, z]` lands at y = -0.07. `recipe._place` turns the
   frame, then offsets in it. Nothing fails and every rule passes; parts land mirrored or meet at
   the centre, found only by looking at a render.
 - **Workaround used:** A recipe generator that pre-rotates offsets for turned parts.
+- **Resolution:** `recipe._place_from` applies `offset` in the anchor's frame before `rotate` and `turn`.
 
 ### PC-09 — Placement only turns about z: no tilt, no aim, no placing on a bone
-- **Status:** open | **Hits:** 2 | **Area:** recipe | **Added:** 2026-12-01
+- **Status:** done (d05716d) | **Hits:** 2 | **Area:** recipe | **Added:** 2026-12-01 | **Closed:** 2026-12-02
 - **Symptom:** A part cannot be tilted, so nothing fits an A-pose arm or follows a curved surface,
   and the first part of a recipe cannot be placed at all. Several anchors (`base` of `shell_lame`
   and `blade`) face down, so children go the wrong way.
 - **Workaround used:** A hidden pivot part whose anchors give an arbitrary frame; arm pieces built
   in their own frame and placed with custom Blender code.
+- **Resolution:** Added `rotate: [rx, ry, rz]` intrinsic XYZ degrees and `at: "world"` on any part including root.
 
 ### PC-10 — No way to assemble one character file from a rig and several skinned builds
-- **Status:** open | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-12-01
+- **Status:** done (d05716d, 5c22fcc) | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-12-01 | **Closed:** 2026-12-02
 - **Symptom:** One build takes one `--skin-mode`, so rigid pieces and blended pieces need separate
   builds; `attach_to_rig` drops the rig's body mesh and each `model.glb` carries its own copy of
   the armature. `mirror` cannot be combined with `--skin-mode bone` per side. `foundry anim`'s
   armour list binds pieces to one rig, but only for its preview.
 - **Workaround used:** A custom Blender script to retarget, join, parent the prop to the hand bone
   and export.
+- **Resolution:** Added `foundry assemble` (parallel recipe builds, `mirror_bone`, `exclude_bones`, `bone_map`, unified skinned `model.glb`).
 
 ### PC-11 — Plain export materials stop at a flat tint (no emission, fixed metallic by region name)
-- **Status:** open | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-12-01
+- **Status:** done (d05716d) | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-12-01 | **Closed:** 2026-12-02
 - **Symptom:** `region_tints` gives base colour only; metallic and roughness are fixed for regions
   literally named `metal` or `trim`; there is no emission anywhere. `region_materials` applies only
   with `--bake`. Export shading is all flat or all smooth, with no sharp-by-angle.
 - **Workaround used:** Set metallic, roughness and emission per region name in a custom script.
+- **Resolution:** `region_materials` (metallic, roughness, emission, maps) works on both plain export and `--bake`; added `smooth_angle` sharp-by-angle `EDGE_SPLIT`.
 
 ### PC-12 — Recipes face +y, the rig faces -y
-- **Status:** open | **Hits:** 2 | **Area:** sheet | **Added:** 2026-12-01
+- **Status:** done (d05716d) | **Hits:** 2 | **Area:** sheet | **Added:** 2026-12-01 | **Closed:** 2026-12-02
 - **Symptom:** A piece authored to fit `foundry rig` output shows its back in the sheet's `front`
   panel and its front in `back`.
 - **Workaround used:** Ignored the panel labels.
+- **Resolution:** Added `[family.<name>] front = "-y"` profile option respected by `sheet.py` and renders.
 
 ### PC-13 — `--no-render` skips Blender entirely: no `model.glb`, `--rig` silently ignored
-- **Status:** open | **Hits:** 2 | **Area:** cli | **Added:** 2026-12-01
+- **Status:** done (d05716d, c1b2ee9) | **Hits:** 2 | **Area:** cli | **Added:** 2026-12-01 | **Closed:** 2026-12-06
 - **Symptom:** `foundry build --no-render` prints PASS with a new hash but writes no model and
   applies no skinning, so the next step uses a stale file. There is no "export, skip the renders"
   mode, so each iteration pays for renders nobody reads.
 - **Workaround used:** Rebuilt without the flag.
+- **Resolution:** Added `--export-only` (now pure-Python GLB 2.0 fast-path when no bake/bevel/skinning is needed) and warning when `--no-render` skips skinning.
 
 ### PC-14 — The glTF importer's bone-shape "Icosphere" mesh is picked up as the model
 - **Status:** open | **Hits:** 2 | **Area:** blender_side | **Added:** 2026-12-01
@@ -134,10 +140,11 @@ project names, paths, lore, or emails).
 - **Workaround used:** `import_scene.gltf(..., disable_bone_shape=True)`.
 
 ### PC-15 — Sheets and pose strips are too small to check a character
-- **Status:** open | **Hits:** 2 | **Area:** sheet | **Added:** 2026-12-01
+- **Status:** done (d05716d, 5c22fcc) | **Hits:** 2 | **Area:** sheet | **Added:** 2026-12-01 | **Closed:** 2026-12-02
 - **Symptom:** Build sheets are about 300 px a panel for a 2.8 m extent and do not draw the rig body
   under skinned pieces; the rig turnaround is 512 px; anim strips are 320 px workbench renders.
 - **Workaround used:** Custom EEVEE turnaround and pose renders.
+- **Resolution:** Added `sheet_cell`, `render_size`, `show_rig_body`, and full-res 2x2 `--mockup`.
 
 ### PC-16 — Rig and anim spec formats exist only in the source
 - **Status:** done (9ddd49b) | **Hits:** 2 | **Area:** docs | **Added:** 2026-12-01
@@ -155,10 +162,11 @@ project names, paths, lore, or emails).
 - **Workaround used:** Six custom builders through the profile's `parts` hook (about 230 lines).
 
 ### PC-18 — Rig body dips below the ground and pokes through skinned armour
-- **Status:** open | **Hits:** 1 | **Area:** rig | **Added:** 2026-12-01
+- **Status:** done (d05716d, 5c22fcc) | **Hits:** 1 | **Area:** rig | **Added:** 2026-12-01 | **Closed:** 2026-12-02
 - **Symptom:** `foundry rig` output has toe vertices at z = -0.03, and the body shows through
   transfer-skinned pieces at the chest. No option to cull covered faces or to name bones.
 - **Workaround used:** Clamped the toes, shrank the body proportions, renamed bones in a script.
+- **Resolution:** Rig feet auto-clamp to `z >= 0.0`; added `hide_regions` and `bone_map`.
 
 ### PC-19 — Blender glTF exporter re-emits constant `scale` and non-pelvis `translation` channels on `foundry anim`
 - **Status:** done | **Hits:** 3 | **Area:** anim | **Added:** 2026-12-03 | **Closed:** 2026-12-03
@@ -201,3 +209,18 @@ project names, paths, lore, or emails).
 - **Symptom:** Agents guessed `-Y` forward or passed `two_handed_grip: 1.0` (treating it as a weight instead of metres) and had to read source to find `ease` values and `peak@` meaning.
 - **Workaround used:** Read `foundry/anim/spec.py` and `foundry/blender_side/anim_job.py`.
 - **Resolution:** Documented all conventions and remaining `cycle` keys concisely in `foundry/guide.py` §6.
+
+### PC-26 — Missing built-in `ring`/torus, 12-edge `block` chamfer, and hollow/flat-aligned `lathe` options
+- **Status:** open | **Hits:** 1 | **Area:** parts | **Added:** 2026-12-06
+- **Symptom:** Built-in primitives lack a `ring`/torus builder, `block` chamfers only its 4 vertical edges rather than all 12 box edges, and `lathe` has no built-in hollow-wall thickness or flat-side alignment option for polygonal profiles.
+- **Workaround used:** Wrote custom plain-Python `@part` builders or approximated rings and chamfered blocks from multiple stacked parts.
+
+### PC-27 — `--mockup` three-quarter framing clips wide/tall assets and `foundry compare` stretches single renders onto multi-panel references
+- **Status:** open | **Hits:** 1 | **Area:** sheet | **Added:** 2026-12-06
+- **Symptom:** The `--mockup` three-quarter camera sizes its frame from `1.15 * max(size)` rather than projected bounding-box extents, clipping wide or tall assets at the corners; `foundry compare` resizes a single render to match the reference's full aspect ratio, stretching it when the reference image is a multi-panel sheet.
+- **Workaround used:** Adjusted camera framing in custom render scripts or cropped references to single panels before running `foundry compare`.
+
+### PC-28 — Missing `foundry diff` (revision verification) and multi-asset set/round presentation sheet command
+- **Status:** open | **Hits:** 1 | **Area:** cli | **Added:** 2026-12-06
+- **Symptom:** When revising an asset against an earlier build or presenting a matching set/round of variants, there is no built-in `foundry diff` command to compare before/after renders and stats, nor a standalone multi-asset presentation sheet command outside `foundry round new`.
+- **Workaround used:** Composed side-by-side comparison strips and multi-asset contact sheets with ad-hoc Pillow scripts.

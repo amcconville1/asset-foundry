@@ -3,9 +3,11 @@
 Build **a round of variants** of the asset with **asset-foundry**, a recipe-based 3D asset
 tool: several different takes on the same brief, as a reviewer would want to choose from.
 
-- It lives at `{foundry}` and its CLI `foundry` is installed and on PATH (`foundry doctor`,
-  `foundry parts`, `foundry build`). Start with its `README.md` and the "Making assets with
-  it" section of its `AGENTS.md`.
+- It lives at `{foundry}` and its CLI `foundry` is installed and on PATH. Start by running
+  `foundry guide` for the compact reference on recipes, parts, profiles, and build commands
+  (run `foundry parts <name>` only if you need a specific builder's parameters). There is
+  no need to read the repo's docs or source files (`README.md`, `AGENTS.md`, `PAPERCUTS.md`,
+  or `foundry/*.py`).
 - A profile for this job is `profile.toml` in this folder (`foundry --profile profile.toml ...`).
   You may edit this copy.
 - Each variant must differ in outline, proportion or choice of parts, not only in size or

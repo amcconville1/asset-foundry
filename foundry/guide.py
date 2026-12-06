@@ -1,4 +1,4 @@
-"""Compact agent reference printed by `foundry guide` (under 140 lines).
+"""Compact agent reference printed by `foundry guide` (under 130 lines).
 
 Gives an agent everything it needs to author recipes, custom parts, profiles, rigs and
 animations in one read instead of inspecting source files.
@@ -21,16 +21,23 @@ GUIDE_TEXT = """\
 - `foundry check recipe.json`                       # validate JSON keys, ranges, anchors (no Blender)
 - `foundry build recipe.json --out dir [--mockup]`    # full build: model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
 - `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay visual diff against reference
-- `foundry build recipe.json --out dir --export-only` # fast GLB export + skinning, skips renders & parts.glb
+- `foundry build recipe.json --out dir --export-only` # native GLB 2.0 export without Blender (falls back for bake/bevel/skinning)
 - `foundry build recipe.json --out dir --no-render` # pure-Python stats/rules only (no Blender, no GLB!)
 - `foundry rig spec.json --out dir`                 # build 29-bone humanoid rig.glb + turnaround.png
 - `foundry assemble manifest.json --out dir`        # build recipes (parallel) + join rig + attachments -> model.glb
 - `foundry anim spec.json --out dir [--rig r.glb] [--still-frame N]`  # bake clips + optional EEVEE pose.png
 - `foundry concept-rig img.png --out dir`           # image/mesh -> decimate -> UV -> auto-rig
+- `foundry bench <suite.toml> <step> --out dir`     # blind A/B benchmark (prepare|run|score|report)
 
 ## 3. Recipe Placement & Anchors
 - Top keys: `family`, `name`, `seed`, `parts`, `sockets`, `origin`, `brief`, `note`, `lineage`.
 - Placement keys per part: `id`, `part`, `at`, `offset`, `turn`, `rotate`, `repeat`, `mirror`, `region`, `note`.
+- Flat params: `part` names a builder; every other non-placement key is that builder's parameter.
+- Minimal recipe skeleton:
+  {"family": "prop", "name": "crate", "parts": [
+    {"id": "body", "part": "block", "size": [0.6, 0.6, 0.5], "region": "base"},
+    {"id": "cap", "part": "lathe", "at": "body.top", "profile": [[0.2, 0], [0.15, 0.08], [0, 0.1]]}
+  ], "sockets": {"base": "body.base"}}
 - `repeat`: `{"count": N, "offset": [dx,dy,dz], "turn": deg, "rotate": [rx,ry,rz]}` for linear/radial arrays.
 - `at`: `"world"` (identity origin, allowed on ANY part including root) or `"<earlier_part_id>.<anchor>"`.
 - Order: `offset: [dx, dy, dz]` is applied in the anchor's frame FIRST, then `rotate: [rx, ry, rz]`
@@ -39,6 +46,7 @@ GUIDE_TEXT = """\
   points `-Z` (children hang downward). Use `at: "world"` or `top` / `mid` for upright placement.
 
 ## 4. Custom Plain-Python `@part` Builders
+- Built-in builders: run `foundry parts <name>` for exact parameter defaults, min/max ranges, anchors, and axes.
 Wire local builders in `profile.toml`:
   [foundry]
   parts_path = "."          # relative to profile root
@@ -62,7 +70,7 @@ Inside `my_parts.py`:
 - Multi-region faces: set per-face region strings in `mesh.regions` (same length as `mesh.faces`).
 
 ## 5. Materials, Shading & Views (`profile.toml` -> `[family.<name>]`)
-- `tint_space = "linear"` (default) or `"srgb"` (auto-converted to linear for tints & materials).
+- `tint_space = "srgb"` recommended for sRGB RGB triples (auto-converted to linear; default `"linear"` renders noticeably paler on sRGB values).
 - `region_tints = { metal = [0.7, 0.72, 0.76], ... }` (unlisted regions warn and fall back to grey).
 - `region_materials.<reg>` works on BOTH plain export (`bake = false`) and `--bake`:
     `base`, `edge`, `tint` (multiplies `texture`), `metallic`, `roughness`, `rough_min`, `rough_max`,
