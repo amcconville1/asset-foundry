@@ -32,17 +32,28 @@ port = 8766
 enabled = true
 soft_gate_on_regression = true
 
+[runners.agy]
+kind = "shell"
+command = "python"
+args = [
+    "-c",
+    "import pathlib, shutil, subprocess, sys; p = pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'); mode = ['--mode', 'plan'] if sys.argv[3] == 'true' else ['--dangerously-skip-permissions']; sys.exit(subprocess.run([shutil.which('agy') or 'agy', '--model', sys.argv[1], *mode], input=p, text=True, encoding='utf-8', errors='replace').returncode)",
+    "{model}",
+    "{prompt_file}",
+    "{readonly}",
+]
+
 [tiers.build]
-runner = "claude"
-model = "opus"
+runner = "agy"
+model = "gemini-4-neon-high"
 
 [tiers.review]
-runner = "claude"
-model = "sonnet"
+runner = "agy"
+model = "claude-sonnet-5-5-high"
 
 [tiers.fast]
-runner = "claude"
-model = "haiku"
+runner = "agy"
+model = "gemini-4-neon-low"
 
 [[checks]]
 name = "pytest"
