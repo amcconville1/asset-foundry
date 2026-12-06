@@ -37,7 +37,7 @@ kind = "shell"
 command = "python"
 args = [
     "-c",
-    "import pathlib, shutil, subprocess, sys; p = pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'); mode = ['--mode', 'plan'] if sys.argv[3] == 'true' else ['--dangerously-skip-permissions']; sys.exit(subprocess.run([shutil.which('agy') or 'agy', '--model', sys.argv[1], *mode], input=p, text=True, encoding='utf-8', errors='replace').returncode)",
+    "import pathlib, shutil, subprocess, sys; p = pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'); mode = ['--mode', 'plan', '--dangerously-skip-permissions'] if sys.argv[3] == 'true' else ['--dangerously-skip-permissions']; sys.exit(subprocess.run([shutil.which('agy') or 'agy', '--model', sys.argv[1], *mode], input=p, text=True, encoding='utf-8', errors='replace').returncode)",
     "{model}",
     "{prompt_file}",
     "{readonly}",
