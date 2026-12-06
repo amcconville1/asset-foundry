@@ -1780,3 +1780,246 @@ def test_cli_bench_subcommand_ignores_missing_profile_and_matches_prog(tmp_path,
     assert bench_cli.main([str(path), "run", "--out", str(out2)]) == 0
     mod_run_out = capsys.readouterr().out
     assert f"next: python -m foundry.bench {path} score --out {out2.resolve()}" in mod_run_out
+
+
+# --- mode-aware judge payloads and prompts -----------------------------------
+
+def _load_agent_judge():
+    import importlib.util
+    path = REPO / "bench" / "judges" / "agent_judge.py"
+    spec = importlib.util.spec_from_file_location("agent_judge", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_agent_judge_single_and_anim_prompts_are_byte_identical():
+    aj = _load_agent_judge()
+    single_payload = {
+        "case": "sword",
+        "reference": "reference.png",
+        "criteria": ["silhouette", "proportions", "parts_present", "materials", "mesh_quality", "overall"],
+        "scale": "0-10",
+        "views": ["front", "threeq", "side", "back", "clay_threeq"],
+        "candidates": {"A": "A.png", "B": "B.png"},
+        "labels_sha": "0123456789abcdef",
+    }
+    expected_single = (
+        "You are judging 3D models that were each built to match one reference image.\n"
+        "Open the reference `reference.png` and every candidate strip: `A.png` (A), `B.png` (B). They are in the "
+        "current folder. Each strip shows one candidate from the same fixed cameras and lights, in this "
+        "order: front, threeq, side, back, clay_threeq (clay is the form with no colour; posed is a bend test).\n\n"
+        "Score every candidate from 0 to 10 on each criterion:\n"
+        "- silhouette: the outline from each angle reads as the reference's outline\n"
+        "- proportions: relative sizes of the main masses match the reference\n"
+        "- parts_present: every distinct part or feature in the reference exists on the model\n"
+        "- materials: colours, metal against cloth, and glowing areas match the reference\n"
+        "- mesh_quality: the clay view is clean: no holes, spikes, floating or intersecting pieces\n"
+        "- overall: how close this is to what a reviewer would accept as this design in 3D\n\n"
+        "Anchors: 0 = unrelated or broken; 3 = the right kind of thing, few specifics; 5 = recognisably this "
+        "design with clear misses; 8 = a close match with small notes; 10 = this design, nothing to add. "
+        "Judge the asset/motion, not the background. Use the whole scale and score candidates against the reference, "
+        "not against each other. You do not know who made which; do not guess.\n\n"
+        "Reply with only this JSON and nothing else:\n"
+        '{"scores": {"A": {"<criterion>": 0}}, "notes": {"A": "one sentence: the biggest miss"}, '
+        '"ranking": ["best letter", "...", "worst letter"]}'
+    )
+    assert aj.prompt(single_payload) == expected_single
+
+    anim_payload = {
+        "case": "slash",
+        "reference": "reference.png",
+        "criteria": ["pose_silhouette", "timing_and_arc", "overall"],
+        "scale": "0-10",
+        "views": [f"anim_f{i:02d}" for i in range(6)] + [f"anim_side_f{i:02d}" for i in range(6)],
+        "candidates": {"A": "A.png"},
+        "labels_sha": "fedcba9876543210",
+    }
+    expected_anim = (
+        "You are judging 3D humanoid animation clips that were each built to match one reference motion strip.\n"
+        "Open the reference `reference.png` and every candidate strip: `A.png` (A). They are in the "
+        "current folder. Each candidate image shows 6 evenly spaced frames across the delivered animation "
+        "(top row: 3/4 view, bottom row: side view) rendered from the same fixed cameras and lights.\n\n"
+        "Score every candidate from 0 to 10 on each criterion:\n"
+        "- pose_silhouette: key poses across the 6 frames match the reference poses and silhouette\n"
+        "- timing_and_arc: progression, pacing, and limb/weapon sweep across frames 0..5 match the reference\n"
+        "- overall: how close this is to what a reviewer would accept as this design in 3D\n\n"
+        "Anchors: 0 = unrelated or broken; 3 = the right kind of thing, few specifics; 5 = recognisably this "
+        "design with clear misses; 8 = a close match with small notes; 10 = this design, nothing to add. "
+        "Judge the asset/motion, not the background. Use the whole scale and score candidates against the reference, "
+        "not against each other. You do not know who made which; do not guess.\n\n"
+        "Reply with only this JSON and nothing else:\n"
+        '{"scores": {"A": {"<criterion>": 0}}, "notes": {"A": "one sentence: the biggest miss"}, '
+        '"ranking": ["best letter", "...", "worst letter"]}'
+    )
+    assert aj.prompt(anim_payload) == expected_anim
+
+
+def test_agent_judge_revise_prompt_explicit_and_legacy():
+    aj = _load_agent_judge()
+    views = ["front", "threeq", "side", "back", "clay_threeq"]
+    base = {
+        "case": "sword",
+        "reference": "reference.png",
+        "criteria": ["silhouette", "proportions", "parts_present", "materials", "mesh_quality", "overall", "edge_crispness"],
+        "scale": "0-10",
+        "views": views,
+        "candidates": {"A": "A.png", "B": "B.png"},
+        "rows": ["before", "after"],
+        "change": "Make the blade 30% longer and add a fuller.",
+        "keep": "Keep the guard, grip, and pommel unchanged.",
+        "note": "Heavy two-handed claymore.",
+    }
+    for payload in ({**base, "mode": "revise"}, base):  # explicit mode and legacy rows-only
+        text = aj.prompt(payload)
+        assert "reference.png" in text
+        assert "top row" in text.lower() and "before" in text
+        assert "bottom row" in text.lower() and "after" in text
+        assert "front, threeq, side, back, clay_threeq" in text
+        assert "clay is the form with no colour; posed is a bend test" in text
+        assert "Make the blade 30% longer and add a fuller." in text
+        assert "Keep the guard, grip, and pommel unchanged." in text
+        assert "Heavy two-handed claymore." in text
+        assert "reads as the reference's outline" not in text
+        assert aj.MODE_MEANINGS["revise"]["silhouette"] in text
+        assert aj.MODE_MEANINGS["revise"]["overall"] in text
+        assert f"- mesh_quality: {aj.MEANING['mesh_quality']}" in text
+        assert "- edge_crispness: edge_crispness" in text
+        assert '{"scores": {"A": {"<criterion>": 0}}' in text
+
+    minimal = {k: v for k, v in base.items() if k not in ("change", "keep", "note")}
+    minimal["mode"] = "revise"
+    min_text = aj.prompt(minimal)
+    assert "Requested change:" not in min_text and "Must keep unchanged:" not in min_text and "Case note:" not in min_text
+
+
+def test_agent_judge_set_and_variants_prompts():
+    aj = _load_agent_judge()
+    views = ["front", "threeq", "side", "back", "clay_threeq"]
+    common = {
+        "case": "props",
+        "reference": "reference.png",
+        "criteria": ["silhouette", "proportions", "parts_present", "materials", "mesh_quality", "overall", "custom_check"],
+        "scale": "0-10",
+        "views": views,
+        "candidates": {"A": "A.png", "B": "B.png"},
+        "rows": "one row per delivered model",
+        "item_count": 4,
+    }
+
+    set_text = aj.prompt({**common, "mode": "set", "note": "Deliver a lantern, crate, barrel, and bench."})
+    assert "reference.png" in set_text and "4 rows" in set_text
+    assert "front, threeq, side, back, clay_threeq" in set_text
+    assert "Deliver a lantern, crate, barrel, and bench." in set_text
+    assert "reads as the reference's outline" not in set_text
+    assert aj.MODE_MEANINGS["set"]["silhouette"] in set_text
+    assert aj.MODE_MEANINGS["set"]["overall"] in set_text
+    assert f"- mesh_quality: {aj.MEANING['mesh_quality']}" in set_text
+    assert "- custom_check: custom_check" in set_text
+    assert "all rows together" in set_text.lower()
+    assert '{"scores": {"A": {"<criterion>": 0}}' in set_text
+
+    set_no_note = aj.prompt({**common, "mode": "set", "note": "   "})
+    assert "Set brief:" not in set_no_note
+    assert "Set brief:" not in aj.prompt({**common, "mode": "set"})
+
+    var_text = aj.prompt({**common, "mode": "variants", "note": "Four distinct silhouettes for a tavern lantern."})
+    assert "reference.png" in var_text and "4 rows" in var_text
+    assert "front, threeq, side, back, clay_threeq" in var_text
+    assert "Four distinct silhouettes for a tavern lantern." in var_text
+    assert "reads as the reference's outline" not in var_text
+    assert aj.MODE_MEANINGS["variants"]["silhouette"] in var_text
+    assert aj.MODE_MEANINGS["variants"]["overall"] in var_text
+    assert f"- mesh_quality: {aj.MEANING['mesh_quality']}" in var_text
+    assert "- custom_check: custom_check" in var_text
+    assert "distinct silhouettes" in var_text.lower()
+    assert '{"scores": {"A": {"<criterion>": 0}}' in var_text
+
+    var_no_note = aj.prompt({**common, "mode": "variants", "note": ""})
+    assert "Variant brief:" not in var_no_note
+    assert "Variant brief:" not in aj.prompt({**common, "mode": "variants"})
+
+
+def test_judge_case_payload_fields_by_mode_and_invalidates_on_payload_change(tmp_path):
+    # 1. Revise suite emits mode="revise", change, keep, note (skipping blank fields) and invalidates on payload change
+    out1 = round_one(tmp_path / "rev")
+    cmd = scorer(tmp_path / "rev", "revj", 7)
+    rev_text = REVISE.replace("passes = 2", f"passes = 1\ncmd = '{cmd}'").replace(
+        'keep = "The guard and grip as they are."',
+        'keep = "The guard and grip as they are."\nnote = "Keep dark iron steel."',
+    )
+    s_rev = suites.load(revise_suite(tmp_path / "rev", out1, rev_text))
+    out2 = tmp_path / "rev" / "out2"
+    rid = "sword-foundry-small-r1"
+    rev_rows = [{"id": rid, "case": "sword", "delivered": True, "stats": {"tris": 1}}]
+    for v in bench_cli.RIGGED_VIEWS:
+        render(out1 / "scores" / rid / f"{v}.png", [((0, 0, 80, 100), (255, 0, 0))])
+        render(out2 / "scores" / rid / f"{v}.png", [((0, 0, 80, 100), (0, 0, 255))])
+    bench_cli.judge_case(s_rev, out2, "sword", rev_rows)
+    pdir = out2 / "judge" / "sword" / "pass1"
+    rev_payload = json.loads((pdir / "payload.json").read_text(encoding="utf-8"))
+    assert rev_payload["mode"] == "revise"
+    assert rev_payload["rows"] == ["before", "after"]
+    assert rev_payload["change"] == "Make the blade longer."
+    assert rev_payload["keep"] == "The guard and grip as they are."
+    assert rev_payload["note"] == "Keep dark iron steel."
+    assert calls(tmp_path / "rev", "revj") == 1
+
+    # Re-running with identical labels and payload keeps the cached verdict
+    bench_cli.judge_case(s_rev, out2, "sword", rev_rows)
+    assert calls(tmp_path / "rev", "revj") == 1
+
+    # Changing payload content while labels.json stays identical invalidates stale result*.json
+    old_labels = json.loads((pdir / "labels.json").read_text(encoding="utf-8"))
+    s_rev["cases"]["sword"]["note"] = "   "  # blank note should disappear from payload
+    s_rev["cases"]["sword"]["change"] = "Make the blade much wider."
+    bench_cli.judge_case(s_rev, out2, "sword", rev_rows)
+    assert json.loads((pdir / "labels.json").read_text(encoding="utf-8")) == old_labels
+    assert calls(tmp_path / "rev", "revj") == 2
+    rev_payload2 = json.loads((pdir / "payload.json").read_text(encoding="utf-8"))
+    assert rev_payload2["change"] == "Make the blade much wider."
+    assert "note" not in rev_payload2
+
+    # 2. Set / variants suite emits mode, max item_count across candidates, and note when non-empty
+    for mode in ("set", "variants"):
+        sub = tmp_path / mode
+        sub.mkdir()
+        mcmd = scorer(sub, "mj", 6)
+        path = multi_suite(sub, mode, 'deliverables = ["deliver/*.glb"]\nmin_count = 2',
+                           'note = "Match the worn iron style."')
+        path.write_text(path.read_text(encoding="utf-8").replace("passes = 2", f"passes = 1\ncmd = '{mcmd}'"),
+                        encoding="utf-8")
+        ms = suites.load(path)
+        mout = sub / "out"
+        mrows = []
+        for rname, count in (("r1", 2), ("r2", 4)):
+            items = []
+            for i in range(count):
+                sdir = f"item_{i:02d}"
+                for v in bench_cli.RIGGED_VIEWS:
+                    render(mout / "scores" / rname / sdir / f"{v}.png", [((0, 0, 40, 50), (100, 100, 100))])
+                items.append({"path": f"deliver/m{i}.glb", "score_dir": sdir})
+            mrows.append({"id": rname, "case": "sword", "delivered": True, "stats": {"items": count}, "items": items})
+        bench_cli.judge_case(ms, mout, "sword", mrows)
+        mpayload = json.loads((mout / "judge" / "sword" / "pass1" / "payload.json").read_text(encoding="utf-8"))
+        assert mpayload["mode"] == mode
+        assert mpayload["rows"] == "one row per delivered model"
+        assert mpayload["item_count"] == 4
+        assert mpayload["note"] == "Match the worn iron style."
+        ms["cases"]["sword"]["note"] = "  "
+        bench_cli.judge_case(ms, mout, "sword", mrows)
+        mpayload2 = json.loads((mout / "judge" / "sword" / "pass1" / "payload.json").read_text(encoding="utf-8"))
+        assert "note" not in mpayload2 and calls(sub, "mj") == 2
+
+    # 3. Single suite omits mode, rows, note, change, keep, item_count (backward-compatible payload)
+    single_dir = tmp_path / "single"
+    single_dir.mkdir()
+    scmd = scorer(single_dir, "sj", 8)
+    s_text = SUITE.replace("passes = 2", f"passes = 1\ncmd = '{scmd}'").replace(
+        "limits = { max_tris = 500 }", 'limits = { max_tris = 500 }\nnote = "A single sword note."')
+    s_single = suites.load(make_suite(single_dir, s_text))
+    sout = single_dir / "out"
+    bench_cli.judge_case(s_single, sout, "sword", judge_rows(sout, ["r1"]))
+    spayload = json.loads((sout / "judge" / "sword" / "pass1" / "payload.json").read_text(encoding="utf-8"))
+    assert set(spayload) == {"case", "reference", "criteria", "scale", "views", "candidates", "labels_sha"}

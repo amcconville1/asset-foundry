@@ -237,19 +237,29 @@ def judge_case(s: dict, out: Path, case: str, rows: list[dict]) -> dict[str, dic
         labels_sha = hashlib.sha256(json.dumps(labels, sort_keys=True).encode("utf-8")).hexdigest()[:16]
         payload = {"case": case, "reference": reference.name, "criteria": criteria, "scale": "0-10",
                    "views": views, "candidates": {k_: v.name for k_, v in strips.items()}, "labels_sha": labels_sha}
+        case_cfg = s["cases"][case]
         if start is not None:
+            payload["mode"] = "revise"
             payload["rows"] = ["before", "after"]  # top row round 1, bottom row round 2
+            for key in ("change", "keep", "note"):
+                if text := (case_cfg.get(key) or "").strip():
+                    payload[key] = text
         elif any(row_items.values()):
             payload["mode"] = s.get("mode")
             payload["rows"] = "one row per delivered model"
-        (pdir / "payload.json").write_text(json.dumps(payload, indent=1), encoding="utf-8")
+            payload["item_count"] = max(len(v) for v in row_items.values() if v)
+            if text := (case_cfg.get("note") or "").strip():
+                payload["note"] = text
+        payload_path = pdir / "payload.json"
         labels_path = pdir / "labels.json"
         # a finished verdict is kept so a failed one can be redone alone, but only while it judged
-        # these same candidates under these same letters (a later run changes the board)
+        # these same candidates under these same letters and the same payload
         same_labels = labels_path.is_file() and _read(labels_path) == labels
-        if not same_labels:  # verdicts on another board must never pass for this one's
+        same_payload = payload_path.is_file() and _read(payload_path) == payload
+        if not (same_labels and same_payload):  # verdicts on another board or rubric must never pass for this one's
             for old in pdir.glob("result*.json"):
                 old.unlink()
+        payload_path.write_text(json.dumps(payload, indent=1), encoding="utf-8")
         labels_path.write_text(json.dumps(labels, indent=1), encoding="utf-8")
         if not named:
             result_path = pdir / "result.json"
