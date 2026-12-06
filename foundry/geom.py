@@ -122,6 +122,26 @@ def sweep(stations: list[Station], region: str) -> Mesh:
     return mesh
 
 
+def sweep_closed(stations: list[Station], region: str) -> Mesh:
+    """Skins a closed periodic loop of stations into one watertight mesh (no end caps)."""
+    if len(stations) < 3:
+        raise ValueError("a closed sweep needs at least three stations")
+    count = len(stations[0].section)
+    if count < 3 or any(len(s.section) != count for s in stations):
+        raise ValueError("every section needs the same number of points, at least 3")
+    mesh = Mesh()
+    rings: list[list[int]] = []
+    for st in stations:
+        if is_apex(st.section):
+            rings.append([mesh.add_vert(st.frame.origin)] * count)
+        else:
+            rings.append([mesh.add_vert(st.frame.point((x, y, 0.0))) for x, y in st.section])
+    n = len(rings)
+    for i in range(n):
+        _skin(mesh, rings[i], rings[(i + 1) % n], region)
+    return mesh
+
+
 def _skin(mesh: Mesh, a: list[int], b: list[int], region: str) -> None:
     n = len(a)
     for i in range(n):
@@ -156,6 +176,24 @@ def circle(radius: float, sides: int) -> list[Point2]:
     """A regular polygon, a flat side facing +y so a low count still reads square-on."""
     off = math.pi / sides
     return [(radius * math.cos(off + 2 * math.pi * i / sides), radius * math.sin(off + 2 * math.pi * i / sides)) for i in range(sides)]
+
+
+def regular_polygon(
+    radius: float,
+    sides: int,
+    *,
+    flat_front: bool = False,
+    radius_mode: str = "corner",
+) -> list[Point2]:
+    """Regular polygon in XY. `flat_front=True` puts a flat edge facing +y for every `sides >= 3`;
+    `radius_mode='flat'` scales radius by 1/cos(pi/sides) so flat edges sit at `radius`."""
+    if sides < 3:
+        raise ValueError(f"sides must be at least 3, got {sides}")
+    if radius_mode not in ("corner", "flat"):
+        raise ValueError(f"radius_mode {radius_mode!r}: use 'corner' or 'flat'")
+    r = radius / math.cos(math.pi / sides) if radius_mode == "flat" else radius
+    off = (math.pi / 2.0 + math.pi / sides) if flat_front else (math.pi / sides)
+    return [(r * math.cos(off + 2 * math.pi * i / sides), r * math.sin(off + 2 * math.pi * i / sides)) for i in range(sides)]
 
 
 def rect(w: float, d: float, chamfer: float = 0.0) -> list[Point2]:

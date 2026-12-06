@@ -210,6 +210,9 @@ def _check_value(param: registry.Param, value: Any) -> str | None:
             return f"{value} is below the minimum {param.min}"
         if param.max is not None and value > param.max:
             return f"{value} is above the maximum {param.max}"
+    elif kind == "bool":
+        if not isinstance(value, bool):
+            return f"expected true or false, got {value!r}"
     elif kind == "str":
         if not isinstance(value, str):
             return f"expected text, got {value!r}"

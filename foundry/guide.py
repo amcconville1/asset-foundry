@@ -42,7 +42,7 @@ GUIDE_TEXT = """\
 - `at`: `"world"` (identity origin, allowed on ANY part including root) or `"<earlier_part_id>.<anchor>"`.
 - Order: `offset: [dx, dy, dz]` is applied in the anchor's frame FIRST, then `rotate: [rx, ry, rz]`
   (intrinsic XYZ degrees), then `turn` (Z degrees). `mirror: true` mirrors across world X=0.
-- Down-facing anchors: `base` on `blade`, `block`, `lathe`, `loft`, `shell_lame`, `arch_voussoirs`
+- Down-facing anchors: `base` on `blade`, `block`, `lathe`, `loft`, `ring`, `shell_lame`, `arch_voussoirs`
   points `-Z` (children hang downward). Use `at: "world"` or `top` / `mid` for upright placement.
 
 ## 4. Custom Plain-Python `@part` Builders
@@ -60,10 +60,11 @@ Inside `my_parts.py`:
         params=[Param("width", 1.0, "metres", kind="float", min=0.05)],
         anchors={"base": "bottom", "top": "top"})
   def my_part(p, ctx): ... return Built(mesh, {"base": IDENTITY, "top": Frame((0,0,h))}, {})
-- `Param(name, default, doc, kind="float", min=None, max=None)` — kinds: `float`, `int`, `str`,
+- `Param(name, default, doc, kind="float", min=None, max=None)` — kinds: `float`, `int`, `bool`, `str`,
   `vec` (3 numbers), `points` (list of N-number lists; `[]` allowed when default is `[]`).
 - `geom` helpers: `Mesh(verts, faces, regions, colors=None, uvs=None)`, `mesh.add_vert(v)`, `mesh.add_face(a,b,c,reg)`,
-  `mesh.extend(other)`, `sweep(stations, region)`, `Station(frame, pts2d)`, `rect(w,d)`, `circle(r,n)`.
+  `mesh.extend(other)`, `sweep(stations, region)`, `sweep_closed(stations, region)`, `Station(frame, pts2d)`, `rect(w,d)`, `circle(r,n)`, `regular_polygon(r,n,flat_front,radius_mode)`.
+- Built-in primitives include `ring` (torus or custom `section` hoop, `axis: "z"|"y"`, `flat_front`, `radius_mode`).
 - Optional per-vertex `mesh.colors` (RGBA, exported as glTF `COLOR_0` and multiplied into Base Color) and
   explicit `mesh.uvs` (`(u,v)` per vert, bypasses box-projection). Built-in organic parts: `tube_spline`, `displaced_blob`.
 - `vec` helpers: `vec.add/sub/scale/dot/cross/length/norm`, `Frame(origin, x, y, z)`, `frame_from_z`.

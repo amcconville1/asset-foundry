@@ -28,7 +28,7 @@ def failing(recipe: dict, family: dict = WEAPON) -> list[str]:
 
 # --- shapes ---------------------------------------------------------------
 
-@pytest.mark.parametrize("name", ["lathe", "block", "loft", "blade", "guard", "grip"])
+@pytest.mark.parametrize("name", ["lathe", "block", "loft", "ring", "blade", "guard", "grip"])
 def test_every_builder_makes_a_closed_outward_mesh_from_its_defaults(name):
     spec = parts.load()[name]
     out = spec.build(spec.defaults(), parts.Ctx(__import__("random").Random(0), spec.region))
@@ -48,6 +48,171 @@ def test_a_section_shrunk_to_a_point_is_a_tip_not_a_cap():
 def test_signed_volume_of_a_unit_cube_is_one():
     mesh = geom.sweep([geom.Station(Frame(origin=(0, 0, 0)), geom.rect(1, 1)), geom.Station(Frame(origin=(0, 0, 1)), geom.rect(1, 1))], "r")
     assert stats.signed_volume(mesh, range(len(mesh.faces))) == pytest.approx(1.0)
+
+
+def _mesh_stats_only(mesh: geom.Mesh, name: str = "p") -> dict:
+    asm = rec.Assembly("t", "any", mesh, [rec.PlacedPart(name, "block", "base", Frame(), range(len(mesh.faces)), {}, {}, {})])
+    return stats.mesh_stats(asm)
+
+
+def test_sweep_closed_makes_watertight_outward_loop_and_validates():
+    sec = [(0.1, -0.02), (0.14, -0.02), (0.14, 0.02), (0.1, 0.02)]
+    stations = []
+    for i in range(4):
+        a = -2.0 * math.pi * i / 4
+        c, s = math.cos(a), math.sin(a)
+        frame = Frame((0.0, 0.0, 0.0), (c, s, 0.0), (0.0, 0.0, 1.0), (s, -c, 0.0))
+        stations.append(geom.Station(frame, sec))
+    mesh = geom.sweep_closed(stations, "base")
+    st = _mesh_stats_only(mesh)
+    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0
+    assert stats.signed_volume(mesh, range(len(mesh.faces))) > 0
+
+    with pytest.raises(ValueError):
+        geom.sweep_closed(stations[:2], "base")
+    bad = [stations[0], stations[1], geom.Station(stations[2].frame, sec[:3])]
+    with pytest.raises(ValueError):
+        geom.sweep_closed(bad, "base")
+    too_few_pts = [geom.Station(st.frame, sec[:2]) for st in stations]
+    with pytest.raises(ValueError):
+        geom.sweep_closed(too_few_pts, "base")
+
+
+def test_regular_polygon_matches_circle_and_supports_flat_front_and_flat_radius():
+    for sides in (4, 6, 8, 12):
+        assert geom.regular_polygon(0.5, sides) == pytest.approx(geom.circle(0.5, sides))
+
+    for sides in (4, 6, 8):
+        r = 0.25
+        pts = geom.regular_polygon(r, sides, flat_front=True, radius_mode="corner")
+        expected_y = r * math.cos(math.pi / sides)
+        max_y = max(y for _, y in pts)
+        assert max_y == pytest.approx(expected_y)
+        top_verts = [(x, y) for x, y in pts if abs(y - max_y) < 1e-9]
+        assert len(top_verts) == 2
+        assert top_verts[0][0] == pytest.approx(-top_verts[1][0])
+
+        pts_flat = geom.regular_polygon(r, sides, flat_front=True, radius_mode="flat")
+        assert max(y for _, y in pts_flat) == pytest.approx(r)
+
+    with pytest.raises(ValueError, match="corner.*flat|flat.*corner"):
+        geom.regular_polygon(0.5, 6, radius_mode="bad")
+
+
+def test_bool_param_kind_validation_in_recipe_check():
+    # Ring's flat_front is kind="bool"; major_radius is float; sides is int
+    base = {"family": "prop", "name": "r", "parts": [{"id": "r1", "part": "ring", "flat_front": True}]}
+    assert rec.check(base) == []
+    base["parts"][0]["flat_front"] = False
+    assert rec.check(base) == []
+
+    for bad in (1, 0, "yes"):
+        r = copy.deepcopy(base)
+        r["parts"][0]["flat_front"] = bad
+        errs = rec.check(r)
+        assert any("flat_front" in e and "true or false" in e for e in errs)
+
+    for param, bad in (("major_radius", True), ("major_radius", False), ("sides", True), ("sides", False)):
+        r = copy.deepcopy(base)
+        r["parts"][0][param] = bad
+        errs = rec.check(r)
+        assert any(param in e and "number" in e for e in errs)
+
+
+def test_ring_torus_axes_grounding_and_orientation():
+    spec = parts.load()["ring"]
+    ctx = parts.Ctx(__import__("random").Random(0), "base")
+
+    # Torus axis='z': grounded at z=0, exact height = 2*minor_radius when tube_sides % 4 == 0
+    out_z = spec.build({**spec.defaults(), "major_radius": 0.1, "minor_radius": 0.02, "tube_sides": 8, "axis": "z"}, ctx)
+    lo, hi = out_z.mesh.bounds()
+    assert lo[2] == pytest.approx(0.0)
+    assert hi[2] == pytest.approx(0.04)
+    st_z = _mesh_stats_only(out_z.mesh)
+    assert st_z["open_edges"] == 0 and st_z["nonmanifold_edges"] == 0
+    assert st_z["inside_out_parts"] == [] and st_z["degenerate_tris"] == 0
+    assert out_z.anchors["base"].origin == pytest.approx((0.0, 0.0, 0.0))
+    assert out_z.anchors["top"].origin == pytest.approx((0.0, 0.0, 0.04))
+    assert out_z.anchors["mid"].origin == pytest.approx((0.0, 0.0, 0.02))
+    assert out_z.spans["height"] == pytest.approx((0.0, 0.04))
+    assert out_z.spans["radius"] == pytest.approx((lo[0], hi[0]))
+
+    # Torus radius_mode='flat' scales major_radius by 1/cos(pi/sides)
+    out_zf = spec.build({**spec.defaults(), "major_radius": 0.1, "minor_radius": 0.02, "sides": 6, "tube_sides": 8, "axis": "z", "flat_front": True, "radius_mode": "flat"}, ctx)
+    _, hi_zf = out_zf.mesh.bounds()
+    assert hi_zf[1] == pytest.approx(0.1 + 0.02 * math.cos(math.pi / 6))
+
+    # Torus axis='y' at default sides=16
+    R, r = 0.08, 0.015
+    out_y = spec.build({**spec.defaults(), "major_radius": R, "minor_radius": r, "axis": "y"}, ctx)
+    lo_y, hi_y = out_y.mesh.bounds()
+    assert lo_y[2] == pytest.approx(0.0)
+    assert hi_y[2] == pytest.approx(2.0 * (R + r) * math.cos(math.pi / 16))
+    st_y = _mesh_stats_only(out_y.mesh)
+    assert st_y["open_edges"] == 0 and st_y["nonmanifold_edges"] == 0 and st_y["inside_out_parts"] == []
+
+    # Torus axis='y' on sides=6: flat_front=False hits corners at +-z; flat_front=True gives flat top chord
+    out_y6_corner = spec.build({**spec.defaults(), "major_radius": R, "minor_radius": r, "sides": 6, "axis": "y", "flat_front": False}, ctx)
+    lo6c, hi6c = out_y6_corner.mesh.bounds()
+    assert lo6c[2] == pytest.approx(0.0)
+    assert hi6c[2] == pytest.approx(2.0 * (R + r))
+
+    out_y6_flat = spec.build({**spec.defaults(), "major_radius": R, "minor_radius": r, "sides": 6, "axis": "y", "flat_front": True}, ctx)
+    lo6f, hi6f = out_y6_flat.mesh.bounds()
+    expected_h = 2.0 * (R + r) * math.cos(math.pi / 6)
+    assert lo6f[2] == pytest.approx(0.0)
+    assert hi6f[2] == pytest.approx(expected_h)
+    top_verts = [v for v in out_y6_flat.mesh.verts if abs(v[2] - hi6f[2]) < 1e-9]
+    assert len(top_verts) >= 2 and len({round(v[0], 5) for v in top_verts}) == 2
+
+
+def test_ring_custom_section_winding_modes_and_errors():
+    spec = parts.load()["ring"]
+    ctx = parts.Ctx(__import__("random").Random(0), "base")
+
+    ccw = [[0.10, 0.0], [0.12, 0.0], [0.12, 0.02], [0.10, 0.02]]
+    cw = list(reversed(ccw))
+
+    # CCW and CW both produce outward watertight meshes, preserving Z on axis='z'
+    for sec in (ccw, cw):
+        out = spec.build({**spec.defaults(), "section": sec, "sides": 6, "axis": "z", "flat_front": True, "radius_mode": "flat"}, ctx)
+        lo, hi = out.mesh.bounds()
+        assert lo[2] == pytest.approx(0.0)
+        assert hi[2] == pytest.approx(0.02)
+        assert hi[1] == pytest.approx(0.12)
+        assert stats.signed_volume(out.mesh, range(len(out.mesh.faces))) > 0
+        st = _mesh_stats_only(out.mesh)
+        assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0 and st["inside_out_parts"] == []
+
+    # axis='z' preserves non-zero Z offset from section
+    elevated = [[0.10, 0.05], [0.12, 0.05], [0.12, 0.08], [0.10, 0.08]]
+    out_el = spec.build({**spec.defaults(), "section": elevated, "axis": "z"}, ctx)
+    lo_el, hi_el = out_el.mesh.bounds()
+    assert lo_el[2] == pytest.approx(0.05) and hi_el[2] == pytest.approx(0.08)
+
+    # Custom section with axis='y' stands grounded at z=0
+    out_sy = spec.build({**spec.defaults(), "section": ccw, "axis": "y"}, ctx)
+    lo_sy, hi_sy = out_sy.mesh.bounds()
+    assert lo_sy[2] == pytest.approx(0.0) and hi_sy[2] > 0.2
+    assert stats.signed_volume(out_sy.mesh, range(len(out_sy.mesh.faces))) > 0
+    st_sy = _mesh_stats_only(out_sy.mesh)
+    assert st_sy["open_edges"] == 0 and st_sy["nonmanifold_edges"] == 0
+
+    # Build-time ValueErrors
+    bad_cases = [
+        {"axis": "x"},
+        {"radius_mode": "inscribed"},
+        {"major_radius": 0.02, "minor_radius": 0.02},
+        {"major_radius": 0.02, "minor_radius": 0.03},
+        {"section": [[0.1, 0.0], [0.12, 0.02]]},
+        {"section": [[0.1, 0.0, 0.0], [0.12, 0.0, 0.0], [0.12, 0.02, 0.0]]},
+        {"section": [[0.0, 0.0], [0.12, 0.0], [0.12, 0.02]]},
+        {"section": [[-0.01, 0.0], [0.12, 0.0], [0.12, 0.02]]},
+        {"section": [[0.1, 0.0], [0.12, 0.0], [0.14, 0.0]]},
+    ]
+    for overrides in bad_cases:
+        with pytest.raises(ValueError):
+            spec.build({**spec.defaults(), **overrides}, ctx)
 
 
 # --- recipes --------------------------------------------------------------

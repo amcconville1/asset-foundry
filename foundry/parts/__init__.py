@@ -22,7 +22,7 @@ class Param:
     name: str
     default: Any
     doc: str
-    kind: str = "float"  # float | int | points | str | vec
+    kind: str = "float"  # float | int | bool | points | str | vec
     min: float | None = None
     max: float | None = None
 
