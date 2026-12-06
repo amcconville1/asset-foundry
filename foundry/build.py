@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import blender_run, geom, parts as registry, recipe as rec, rules, sheet, stats
+from . import blender_run, geom, glb, parts as registry, recipe as rec, rules, sheet, stats
 from .profile import Profile
 
 VIEWS = [
@@ -40,6 +40,31 @@ def views_for_front(front: str = "+y") -> list[dict]:
             {"name": "silhouette", "dir": [0, 1, 0], "kind": "silhouette"},
         ]
     raise ValueError(f"front: unknown {front!r}; use '+y' or '-y'")
+
+
+def can_fast_export(asm, family: dict, export_only: bool) -> bool:
+    """Return True when `model.glb` can be written directly in Python without launching Blender."""
+    if not export_only:
+        return False
+    if family.get("bake", False):
+        return False
+    if float(family.get("bevel", 0.0)) != 0.0:
+        return False
+    if family.get("skin_mode", "none") != "none":
+        return False
+    if family.get("rig"):
+        return False
+    user_rm = set(family.get("_user_region_materials", []))
+    rm = family.get("region_materials", {})
+    for reg in set(asm.mesh.regions) & user_rm:
+        rgh = (rm.get(reg) or {}).get("roughness_map")
+        if rgh and Path(rgh).is_file():
+            try:
+                from PIL import Image  # noqa: F401
+            except ImportError:
+                return False
+            break
+    return True
 
 
 def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, blender: str | None = None,
@@ -99,19 +124,33 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
     (out_dir / "parts.json").write_text(json.dumps(asm.parts_json(), indent=1), encoding="utf-8")
     run_blender = render or export_only
     if run_blender:
-        _blender(asm, out_dir, profile, family, report, blender, export_only=export_only)
-        if not export_only and report.get("blender_ok"):
-            try:
-                sheet.compose(out_dir, report, family, profile.views)
-                report["sheet"] = "sheet.png"
-                if mockup:
-                    size_s = " x ".join(f"{v:.2f}" for v in st["size"]) + " m"
-                    mp = sheet.compose_mockup(out_dir, f"{report['name']}  ({st['tris']} tris, {size_s})",
-                                              subtitle=f"family: {report['family']}")
-                    if mp is not None:
-                        report["mockup"] = mp.name
-            except ImportError:
-                pass
+        if can_fast_export(asm, family, export_only):
+            glb.export_glb(
+                asm,
+                out_dir / "model.glb",
+                region_tints=family["region_tints"],
+                region_materials=family.get("region_materials", {}),
+                user_region_materials=family.get("_user_region_materials", []),
+                smooth=bool(family.get("smooth", False)),
+                smooth_angle=family.get("smooth_angle"),
+            )
+            report["blender_ok"] = True
+            report["uv"] = True
+            report["files"] = ["model.glb"]
+        else:
+            _blender(asm, out_dir, profile, family, report, blender, export_only=export_only)
+            if not export_only and report.get("blender_ok"):
+                try:
+                    sheet.compose(out_dir, report, family, profile.views)
+                    report["sheet"] = "sheet.png"
+                    if mockup:
+                        size_s = " x ".join(f"{v:.2f}" for v in st["size"]) + " m"
+                        mp = sheet.compose_mockup(out_dir, f"{report['name']}  ({st['tris']} tris, {size_s})",
+                                                  subtitle=f"family: {report['family']}")
+                        if mp is not None:
+                            report["mockup"] = mp.name
+                except ImportError:
+                    pass
     report["ok"] = rules.passed(results) and (not run_blender or report.get("blender_ok", False))
     return _finish(report, out_dir, started)
 

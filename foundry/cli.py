@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("recipe")
     b.add_argument("--out", help="output folder (default: <catalog>/scratch/<name>)")
     b.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
-    b.add_argument("--export-only", action="store_true", help="export model.glb (and skinning) via Blender, skip renders and parts.glb")
+    b.add_argument("--export-only", action="store_true", help="export model.glb natively without Blender (uses Blender only for bake/bevel/skinning), skip renders and parts.glb")
     b.add_argument("--mockup", action="store_true", help="also write a clean 2x2 full-res presentation mockup.png")
     b.add_argument("--smooth", action="store_true", default=None, help="smooth-shade exported mesh")
     b.add_argument("--smooth-angle", type=float, default=None, help="sharp-by-angle EDGE_SPLIT degrees (0..180)")

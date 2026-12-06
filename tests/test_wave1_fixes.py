@@ -113,7 +113,16 @@ def test_export_only_flag_passes_empty_views_to_blender(tmp_path, monkeypatch):
 
     monkeypatch.setattr(builder.blender_run, "find", lambda _: "blender")
     monkeypatch.setattr(builder.blender_run, "run_job", fake_run_job)
-    rep = builder.build(r, tmp_path / "out", p, render=True, export_only=True)
+
+    # Plain export-only writes model.glb natively and skips Blender
+    rep_fast = builder.build(r, tmp_path / "out_fast", p, render=True, export_only=True)
+    assert rep_fast["ok"]
+    assert "job" not in captured
+    assert (tmp_path / "out_fast" / "model.glb").is_file()
+    assert "sheet" not in rep_fast
+
+    # Bevel requires Blender fallback and passes export_only=True with empty views
+    rep = builder.build(r, tmp_path / "out", p, render=True, bake_overrides={"bevel": 0.01}, export_only=True)
     assert rep["ok"]
     assert captured["job"]["export_only"] is True
     assert captured["job"]["views"] == []
