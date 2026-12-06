@@ -20,8 +20,9 @@ another aspect ratio, are skipped.
 
 A revise suite measures round 2: `[suite] start_from` names the --out folder of an earlier
 run of the same matrix (relative to the suite file). Each run starts with that run's
-delivered model in `previous/<deliverable>` (and its top-level `*.json` recipes in
-`previous/`), and a case says what to `change` and what to `keep`. `keep_region` marks the
+delivered model in `previous/<deliverable>` and its source files (every `.json`, `.toml` and
+`.py` in the run folder, whichever arm made them) at the same relative paths in `previous/`,
+and a case says what to `change` and what to `keep`. `keep_region` marks the
 part that must not change, either as an image box `[x0, y0, x1, y1]` (0..1, origin top
 left, used on every view) or as a box in the round-1 model's bounds
 `[xmin, ymin, zmin, xmax, ymax, zmax]` (0..1 of `bbox_min`..`bbox_max`, Z up). Round 2 is
@@ -31,6 +32,7 @@ rendered with round 1's framing so the two line up pixel for pixel.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tomllib
 from pathlib import Path
@@ -49,6 +51,8 @@ LIMIT_KEYS = {"max_tris", "min_height", "max_height", "skinned", "min_bones", "m
 JUDGE_KEYS = {"cmd", "criteria", "passes"}
 NAMED_JUDGE_KEYS = {"cmd", "family"}
 TRANSCRIPTS = {"stream-json", "json-stats", "none"}
+SOURCE_SUFFIXES = {".json", ".toml", ".py"}  # what a revise run gets of round 1, besides the model
+SKIP_DIRS = {"__pycache__", ".git"}
 DEFAULT_CRITERIA = ["silhouette", "proportions", "parts_present", "materials", "mesh_quality", "overall"]
 DEFAULT_PROMPT = "Read TASK.md in this folder and carry out the task it describes."
 FOUNDRY_ROOT = Path(__file__).resolve().parents[2]
@@ -298,13 +302,10 @@ def prepare(suite: dict, out: Path, foundry_root: Path = FOUNDRY_ROOT) -> list[d
         revision = _revision_text(suite, case) if suite.get("start_from") else ""
         revision += _deliverables_text(case) if suite.get("mode", "single") != "single" else ""
         (run_dir / "TASK.md").write_text(task + note + "\n\n" + brief + revision, encoding="utf-8")
-        if run["id"] in previous:  # round 1's model and recipes only: never its task, notes or arm files
-            glb, recipes = previous[run["id"]]
-            target = run_dir / "previous" / suite["deliverable"]
+        for rel in previous.get(run["id"], []):  # round 1's model and sources: never its task, notes or renders
+            target = run_dir / "previous" / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(glb, target)
-            for f in recipes:
-                shutil.copyfile(f, run_dir / "previous" / f.name)
+            shutil.copyfile(suite["start_from"] / "runs" / run["id"] / rel, target)
         shutil.copyfile(case["reference"], run_dir / f"reference{case['reference'].suffix}")
         for f in arm["files"]:
             shutil.copyfile(f, run_dir / f.name)
@@ -314,8 +315,25 @@ def prepare(suite: dict, out: Path, foundry_root: Path = FOUNDRY_ROOT) -> list[d
     return made
 
 
-def _round_one(suite: dict) -> dict[str, tuple[Path, list[Path]]]:
-    """{run id: (round-1 model, round-1 recipe files)} for every run, checked before any folder is made."""
+def _source_files(suite: dict, r1: Path) -> list[Path]:
+    """The model and source files of a round-1 run folder, relative to it."""
+    deliverable, notes, root = Path(suite["deliverable"]), Path(suite["notes"]), r1.resolve()
+    found = [deliverable]
+    for folder, dirs, names in os.walk(r1):
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        for name in names:
+            path = Path(folder) / name
+            rel = path.relative_to(r1)
+            if (path.suffix.lower() not in SOURCE_SUFFIXES or rel in (deliverable, notes)
+                    or (rel.parent == Path(".") and name.lower().startswith("reference."))):
+                continue
+            if path.is_file() and path.resolve().is_relative_to(root):  # not a link out of the run
+                found.append(rel)
+    return sorted(found)
+
+
+def _round_one(suite: dict) -> dict[str, list[Path]]:
+    """{run id: round-1 files to carry over, relative to its folder}, checked before any folder is made."""
     start = suite["start_from"]
     index = json.loads((start / "run_index.json").read_text(encoding="utf-8"))
     known = [r["id"] for r in index.get("runs", [])]
@@ -330,7 +348,8 @@ def _round_one(suite: dict) -> dict[str, tuple[Path, list[Path]]]:
         glb = r1 / suite["deliverable"]
         if not glb.is_file():
             missing.append(str(glb))
-        found[rid] = (glb, sorted(r1.glob("*.json")) if r1.is_dir() else [])
+            continue
+        found[rid] = _source_files(suite, r1)
     if missing:
         raise FileNotFoundError(f"start_from {start}: round 1 has no {suite['deliverable']} for {missing}; "
                                 "round 2 can only revise a delivered model")
@@ -338,11 +357,12 @@ def _round_one(suite: dict) -> dict[str, tuple[Path, list[Path]]]:
 
 
 def _revision_text(suite: dict, case: dict) -> str:
-    """The round-2 section of TASK.md: what to change, what to keep, where round 1's model is."""
+    """The round-2 section of TASK.md: what to change, what to keep, where round 1's files are."""
     lines = [f"- **{label}:** {case[key].strip()}" for key, label in (("change", "Change"), ("keep", "Keep"))
              if case[key].strip()]
     return ("\n\n## Revision\n\n" + "".join(line + "\n" for line in lines)
-            + f"\nStart from round 1's model in `previous/{suite['deliverable']}` and deliver the revised "
+            + "\nRound 1's delivered model and its source files (recipes and profile, or scripts) are in `previous/`. "
+            f"Start from `previous/{suite['deliverable']}` and the sources that made it, and deliver the revised "
             f"model to `{suite['deliverable']}` as before.\n")
 
 

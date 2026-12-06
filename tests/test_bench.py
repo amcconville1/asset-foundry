@@ -734,7 +734,7 @@ REVISE = SUITE.replace("repeats = 2", "repeats = 1").replace(
 
 
 def round_one(tmp_path: Path, deliver: bool = True) -> Path:
-    """A finished round 1: prepared run folders, each with a model, a recipe and its own notes."""
+    """A finished round 1: run folders with a model, its arm's sources, and files round 2 must not see."""
     s1 = suites.load(make_suite(tmp_path / "r1", SUITE.replace("repeats = 2", "repeats = 1")))
     out1 = tmp_path / "out1"
     suites.prepare(s1, out1)
@@ -744,9 +744,21 @@ def round_one(tmp_path: Path, deliver: bool = True) -> Path:
             (rd / "deliver").mkdir()
             (rd / "deliver" / "model.glb").write_bytes(b"glTF r1 " + run["id"].encode())
             (rd / "deliver" / "NOTES.md").write_text("## Friction\n- round one\n", encoding="utf-8")
-        (rd / "sword_a.json").write_text('{"recipe": 1}', encoding="utf-8")
-        (rd / "NOTES.md").write_text("round one notes", encoding="utf-8")
+            (rd / "deliver" / "front.png").write_bytes(b"png")
+        sources = {"foundry": ["sword_a.json", "profile.toml", "deliver/recipe.json", "work/build.py"],
+                   "baseline": ["scripts/make_sword.py", "work/sizes.json"]}[run["arm"]]
+        junk = ["NOTES.md", "work/NOTES.md", "reference.v2.json", "work/render.png", "work/render.jpg", "work/r.jpeg",
+                "work/r.webp", "work/__pycache__/build.cpython-312.pyc", "work/__pycache__/cache.json",
+                "work/old.pyc", "work/old.pyo", "work/draft.glb", ".git/hooks/hook.py"]
+        for rel in sources + junk:
+            f = rd / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(f"{run['arm']} {rel}", encoding="utf-8")
     return out1
+
+
+def files_under(folder: Path) -> list[str]:
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
 
 
 def revise_suite(tmp_path: Path, out1: Path, text: str = REVISE) -> Path:
@@ -762,13 +774,51 @@ def test_revise_suite_starts_each_run_from_its_round_one_model(tmp_path):
     assert len(suites.prepare(s, out2)) == 2
     rd = out2 / "runs" / "sword-foundry-small-r1"
     assert (rd / "previous" / "deliver" / "model.glb").read_bytes() == b"glTF r1 sword-foundry-small-r1"
-    assert (rd / "previous" / "sword_a.json").is_file()
-    assert sorted(p.name for p in (rd / "previous").iterdir()) == ["deliver", "sword_a.json"]
-    assert sorted(p.name for p in (rd / "previous" / "deliver").iterdir()) == ["model.glb"]  # not round 1's notes
+    # sources keep their relative paths; task, notes, reference, renders and caches stay behind
+    assert files_under(rd / "previous") == ["deliver/model.glb", "deliver/recipe.json", "profile.toml",
+                                            "sword_a.json", "work/build.py"]
     task = (rd / "TASK.md").read_text(encoding="utf-8")
     assert "## Revision\n\n- **Change:** Make the blade longer.\n- **Keep:** The guard and grip as they are." in task
     assert "previous/deliver/model.glb" in task and "round one" not in task
+    assert "source files" in task and "`previous/`" in task
     assert not (rd / "deliver").exists()
+
+
+def test_revise_carries_over_each_arms_own_sources(tmp_path):
+    s = suites.load(revise_suite(tmp_path, round_one(tmp_path)))
+    out2 = tmp_path / "out2"
+    suites.prepare(s, out2)
+    want = {"foundry": ["deliver/model.glb", "deliver/recipe.json", "profile.toml", "sword_a.json", "work/build.py"],
+            "baseline": ["deliver/model.glb", "scripts/make_sword.py", "work/sizes.json"]}
+    for arm, files in want.items():
+        previous = out2 / "runs" / f"sword-{arm}-small-r1" / "previous"
+        assert files_under(previous) == files  # so no TASK.md or NOTES.md either
+        for rel in files[1:]:
+            assert (previous / rel).read_text(encoding="utf-8") == f"{arm} {rel}"
+
+
+def test_revise_leaves_out_notes_with_a_source_suffix(tmp_path):
+    out1 = round_one(tmp_path)
+    (out1 / "runs" / "sword-foundry-small-r1" / "deliver" / "log.json").write_text("{}", encoding="utf-8")
+    text = REVISE.replace('name = "demo"', 'name = "demo"\nnotes = "deliver/log.json"')
+    suites.prepare(suites.load(revise_suite(tmp_path, out1, text)), tmp_path / "out2")
+    previous = tmp_path / "out2" / "runs" / "sword-foundry-small-r1" / "previous"
+    assert (previous / "deliver" / "recipe.json").is_file() and not (previous / "deliver" / "log.json").exists()
+
+
+def test_revise_does_not_follow_links_out_of_the_round_one_run(tmp_path):
+    out1 = round_one(tmp_path)
+    r1 = out1 / "runs" / "sword-foundry-small-r1"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.json").write_text("{}", encoding="utf-8")
+    try:
+        (r1 / "linked.json").symlink_to(outside / "secret.json")
+        (r1 / "linked_dir").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks not permitted here")
+    suites.prepare(suites.load(revise_suite(tmp_path, out1)), tmp_path / "out2")
+    assert not [f for f in files_under(tmp_path / "out2" / "runs" / r1.name / "previous") if "linked" in f]
 
 
 def test_revise_prepare_checks_every_run_before_making_any_folder(tmp_path):
