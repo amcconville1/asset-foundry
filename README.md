@@ -198,9 +198,10 @@ repo (a pre-commit check helps: `git config core.hooksPath tools/hooks`).
 
 ## Benchmarks
 
-`python -m foundry.bench` runs blind A/B evaluations comparing `asset-foundry` against a raw
-Blender baseline across reference images (measuring wall time, tokens, cost, geometry/rig
-deform checks, and reshuffled blind multi-judge quality). See [bench/README.md](bench/README.md).
+`foundry bench` (also `python -m foundry.bench`) runs blind A/B evaluations comparing
+`asset-foundry` against a raw Blender baseline across reference images (measuring wall time,
+tokens, cost, geometry/rig deform checks, and reshuffled blind multi-judge quality). See
+[bench/README.md](bench/README.md).
 
 ## Status
 

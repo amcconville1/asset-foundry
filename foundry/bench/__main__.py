@@ -1,4 +1,4 @@
-"""`python -m foundry.bench <suite.toml> <step> --out <dir>`
+"""`foundry bench <suite.toml> <step> --out <dir>` (also `python -m foundry.bench ...`)
 
 Steps, in order: `prepare` (run folders), `run` (the agents), `score` (measure, then blind
 judging), `report` (the table and one ledger line). Each step reads what the one before
@@ -19,6 +19,8 @@ from .. import blender_run
 from . import judge, measure, report, runner, suite as suites, usage
 
 FOUNDRY_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PROG = "python -m foundry.bench"
+DESCRIPTION = __doc__.split("\n\n")[1]
 RIGGED_VIEWS = ["front", "threeq", "back", "clay_threeq", "posed"]   # cases whose limits ask for skinning
 STATIC_VIEWS = ["front", "threeq", "side", "back", "clay_threeq"]
 ANIM_VIEWS_3Q = [f"anim_f{i:02d}" for i in range(6)]
@@ -36,23 +38,23 @@ def _runs(out: Path) -> list[dict]:
     return _read(index)["runs"]
 
 
-def step_prepare(s: dict, out: Path, args) -> int:
+def step_prepare(s: dict, out: Path, args, *, prog: str = DEFAULT_PROG) -> int:
     made = suites.prepare(s, out)
     print(f"{s['name']}: {len(suites.matrix(s))} run(s), {len(made)} new folder(s) under {out / 'runs'}")
     for run in made:
         print(f"  {run['id']}")
-    print(f"  next: python -m foundry.bench {args.suite} run --out {out}")
+    print(f"  next: {prog} {args.suite} run --out {out}")
     return 0
 
 
-def step_run(s: dict, out: Path, args) -> int:
+def step_run(s: dict, out: Path, args, *, prog: str = DEFAULT_PROG) -> int:
     jobs = [(r["id"], suites.command(s, r, out, FOUNDRY_ROOT), out / "runs" / r["id"],
              s["agents"][r["agent"]]["timeout_min"] * 60)
             for r in _runs(out) if (not args.only or r["id"] in args.only)
             and (not args.agents or r["agent"] in args.agents)]
     for t in runner.run_all(jobs, out / "logs", args.parallel):
         print(f"  {t['id']}: {t['seconds'] / 60:.1f} min, exit {t['exit']}{' (timed out)' if t['timed_out'] else ''}")
-    print(f"  next: python -m foundry.bench {args.suite} score --out {out}")
+    print(f"  next: {prog} {args.suite} score --out {out}")
     return 0
 
 
@@ -342,8 +344,7 @@ def publish(s: dict, out: Path, raw: dict, pub: Path) -> None:
     print(f"published: {pub}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m foundry.bench", description=__doc__.split("\n\n")[1])
+def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
     ap.add_argument("suite", help="suite .toml")
     ap.add_argument("step", choices=["prepare", "run", "score", "report"])
     ap.add_argument("--out", required=True, help="folder for run folders, logs, scores and the report")
@@ -357,13 +358,29 @@ def main(argv: list[str] | None = None) -> int:
                     help="report: also write scrubbed results.json, report.md and judge boards for the repo's docs "
                          "(every case needs a SOURCE.md beside its reference)")
     ap.add_argument("--publish-dir", help="report --publish: where to write (default docs/bench/<suite>/<today>)")
-    args = ap.parse_args(argv)
-    steps = {"prepare": step_prepare, "run": step_run, "score": step_score, "report": step_report}
+    return ap
+
+
+def run_args(args, *, prog: str = DEFAULT_PROG) -> int:
     try:
-        return steps[args.step](suites.load(args.suite), Path(args.out).resolve(), args)
+        suite = suites.load(args.suite)
+        out = Path(args.out).resolve()
+        if args.step == "prepare":
+            return step_prepare(suite, out, args, prog=prog)
+        if args.step == "run":
+            return step_run(suite, out, args, prog=prog)
+        if args.step == "score":
+            return step_score(suite, out, args)
+        return step_report(suite, out, args)
     except (FileNotFoundError, ValueError, OSError, blender_run.BlenderMissing) as e:
         print(f"error: {e}")
         return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog=DEFAULT_PROG, description=DESCRIPTION)
+    add_arguments(ap)
+    return run_args(ap.parse_args(argv), prog=DEFAULT_PROG)
 
 
 if __name__ == "__main__":

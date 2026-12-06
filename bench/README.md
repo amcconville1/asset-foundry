@@ -20,11 +20,13 @@ judges see candidates under shuffled letters.
 ## Run it
 
 ```bash
-python -m foundry.bench bench/props/suite.toml prepare --out ../bench-out/props   # run folders
-python -m foundry.bench bench/props/suite.toml run     --out ../bench-out/props   # the agents (minutes to hours)
-python -m foundry.bench bench/props/suite.toml score   --out ../bench-out/props   # measure, then judge
-python -m foundry.bench bench/props/suite.toml report  --out ../bench-out/props   # table + one ledger line
+foundry bench bench/props/suite.toml prepare --out ../bench-out/props   # run folders
+foundry bench bench/props/suite.toml run     --out ../bench-out/props   # the agents (minutes to hours)
+foundry bench bench/props/suite.toml score   --out ../bench-out/props   # measure, then judge
+foundry bench bench/props/suite.toml report  --out ../bench-out/props   # table + one ledger line
 ```
+
+`python -m foundry.bench ...` remains supported with the exact same flags.
 
 Keep `--out` outside this repo: the baseline arm is told not to touch the foundry, and a
 tool call that mentions it marks that run **contaminated** (it is left out of the medians).
@@ -114,5 +116,4 @@ kind of work), and how far each pair of judges agree (mean absolute difference, 
 
 - Silhouette overlap against a known mesh, for cases built from a recipe (an objective
   score with no judge).
-- A `foundry bench` subcommand; today it is `python -m foundry.bench`.
 - Money for `json-stats` transcripts (tokens only), and readers for other formats.

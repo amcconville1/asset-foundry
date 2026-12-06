@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from . import anim as animator, assemble as assembler, blender_run, build as builder, guide as guider, parts as registry, profile as prof, recipe as rec, rig as rigger, rounds, sheet as sheet_mod, style as styler
+from .bench import __main__ as bench_cli
 from .catalog import Catalog, CatalogError, parse_round
 from .review.server import DEFAULT_PORT
 
@@ -199,7 +200,13 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--critic-cmd", default=None, help="optional external vision critic command (overrides style.toml)")
     ev.add_argument("--json", action="store_true")
 
+    bn = sub.add_parser("bench", help="run blind A/B benchmark suites (prepare, run, score, report)",
+                        description=bench_cli.DESCRIPTION)
+    bench_cli.add_arguments(bn)
+
     args = ap.parse_args(argv)
+    if args.cmd == "bench":
+        return bench_cli.run_args(args, prog="foundry bench")
     commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "guide": cmd_guide,
                 "compare": cmd_compare, "new": cmd_new, "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
                 "export": cmd_export, "review": cmd_review, "rig": cmd_rig, "concept-rig": cmd_concept_rig,

@@ -1752,3 +1752,31 @@ def test_multi_deliverable_score_judges_every_item_floors_and_reports(tmp_path, 
     assert all(set(it) <= set(report.PUBLISH_ITEM_KEYS) for it in p0["items"])
     text = json.dumps(pub)
     assert not [bit for bit in PRIVATE_BITS if bit in text] and str(tmp_path) not in text
+
+
+def test_cli_bench_subcommand_ignores_missing_profile_and_matches_prog(tmp_path, monkeypatch, capsys):
+    from foundry import cli
+
+    path = make_suite(tmp_path, SUITE.replace("repeats = 2", "repeats = 1"))
+    out = tmp_path / "out"
+    monkeypatch.setenv("FOUNDRY_PROFILE", str(tmp_path / "does_not_exist.toml"))
+
+    assert cli.main(["bench", str(path), "prepare", "--out", str(out)]) == 0
+    prep_out = capsys.readouterr().out
+    assert f"next: foundry bench {path} run --out {out.resolve()}" in prep_out
+    assert (out / "run_index.json").is_file()
+
+    monkeypatch.setattr(runner, "run_all", lambda jobs, logs_dir, parallel: [])
+    assert cli.main(["bench", str(path), "run", "--out", str(out)]) == 0
+    run_out = capsys.readouterr().out
+    assert f"next: foundry bench {path} score --out {out.resolve()}" in run_out
+
+    # python -m foundry.bench remains 100% backwards-compatible with its own prog name
+    out2 = tmp_path / "out2"
+    assert bench_cli.main([str(path), "prepare", "--out", str(out2)]) == 0
+    mod_prep_out = capsys.readouterr().out
+    assert f"next: python -m foundry.bench {path} run --out {out2.resolve()}" in mod_prep_out
+
+    assert bench_cli.main([str(path), "run", "--out", str(out2)]) == 0
+    mod_run_out = capsys.readouterr().out
+    assert f"next: python -m foundry.bench {path} score --out {out2.resolve()}" in mod_run_out

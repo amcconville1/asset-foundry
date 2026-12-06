@@ -26,3 +26,24 @@ def test_anim_help_lists_spec_keys_and_examples(capsys):
         assert key in out
     assert "examples/anim_basic.json" in out
     assert "foundry guide" in out
+
+
+def test_bench_help_lists_steps_and_flags(capsys):
+    out = _help(capsys, "bench")
+    for token in (
+        "suite",
+        "prepare",
+        "run",
+        "score",
+        "report",
+        "--out",
+        "--parallel",
+        "--only",
+        "--agents",
+        "--no-render",
+        "--no-judge",
+        "--no-ledger",
+        "--publish",
+        "--publish-dir",
+    ):
+        assert token in out
