@@ -25,14 +25,84 @@ def ends(height: float) -> dict[str, Frame]:
 @part("lathe", "any", "A profile turned round the z axis: pommels, bottles, pots, pillars, rings.",
       [Param("profile", [[0.0, 0.0], [0.05, 0.02], [0.05, 0.08], [0.0, 0.1]],
              "[[radius, height], ...] from the base up; a radius of 0 closes the end to a point", "points"),
-       Param("sides", 8, "sides round the axis", "int", 3, 64)],
+       Param("sides", 8, "sides round the axis", "int", 3, 64),
+       Param("wall", 0.0, "hollow top-open vessel radial wall thickness in metres; 0 = solid", "float", 0.0),
+       Param("radius_mode", "corner", "'corner' (vertex radius) | 'flat' (flat-to-flat radius)", "str"),
+       Param("flat_front", False, "align a flat face toward +y for any side count", "bool")],
       {"base": "below the first profile point, facing down", "top": "above the last", "mid": "half height"},
       [Axis("height", "z", None, "base to top")])
 def lathe(p: dict, ctx: Ctx) -> Built:
     profile = p["profile"]
     sides = p["sides"]
-    stations = [Station(Frame(origin=(0.0, 0.0, h)), geom.circle(max(r, 0.0), sides) if r > 0 else [(0.0, 0.0)] * sides)
-                for r, h in profile]
+    wall = p["wall"]
+    radius_mode = p["radius_mode"]
+    flat_front = p["flat_front"]
+    geom.regular_polygon(1.0, sides, flat_front=flat_front, radius_mode=radius_mode)
+
+    if wall > 0.0:
+        if profile[-1][0] <= 0.0:
+            if not (len(profile) >= 3 and abs(profile[-1][1] - profile[-2][1]) <= 1e-9):
+                raise ValueError("lathe wall requires a flat top rim, not a domed cap")
+            outer = list(profile[:-1])
+        else:
+            outer = list(profile)
+
+        if len(outer) < 2 or outer[-1][0] <= wall:
+            raise ValueError("lathe wall must be smaller than the top rim radius")
+
+        start = len(outer) - 1
+        while start > 0 and outer[start - 1][0] > wall:
+            start -= 1
+        cup = outer[start:]
+
+        if not all(cup[k + 1][1] > cup[k][1] + 1e-9 for k in range(len(cup) - 1)):
+            raise ValueError(
+                "lathe wall requires strictly increasing heights in the hollow cup (no horizontal steps or overhangs)"
+            )
+
+        is_flat_bottom = start == 0 or (
+            start == 1 and outer[0][0] <= 0.0 and abs(outer[1][1] - outer[0][1]) <= 1e-9
+        )
+        if is_flat_bottom:
+            floor_h = outer[0][1] + wall
+        else:
+            r0, h0 = outer[start - 1]
+            r1, h1 = outer[start]
+            t = (wall - r0) / (r1 - r0)
+            h_cross = h0 + t * (h1 - h0)
+            floor_h = h_cross + wall * 0.25
+
+        if not (floor_h < outer[-1][1] - 1e-6):
+            raise ValueError("lathe wall exceeds hollow cup height")
+
+        inner: list[tuple[float, float]] = [(outer[-1][0] - wall, outer[-1][1])]
+        for r, h in reversed(cup[:-1]):
+            if h > floor_h + 1e-6:
+                inner.append((r - wall, h))
+
+        r_floor = outer[-1][0]
+        seg_pts = outer[max(start - 1, 0):]
+        for (r_a, h_a), (r_b, h_b) in zip(seg_pts, seg_pts[1:]):
+            if h_a <= floor_h <= h_b and h_b > h_a:
+                u = (floor_h - h_a) / (h_b - h_a)
+                r_floor = r_a + u * (r_b - r_a)
+                break
+        inner.append((max(r_floor - wall, 1e-4), floor_h))
+        inner.append((0.0, floor_h))
+
+        pts = [(float(r), float(h)) for r, h in outer] + inner
+    else:
+        pts = profile
+
+    stations = [
+        Station(
+            Frame(origin=(0.0, 0.0, h)),
+            geom.regular_polygon(r, sides, flat_front=flat_front, radius_mode=radius_mode)
+            if r > 0
+            else [(0.0, 0.0)] * sides,
+        )
+        for r, h in pts
+    ]
     top = profile[-1][1]
     return Built(geom.sweep(stations, ctx.region), ends(top), {"height": (profile[0][1], top)})
 
@@ -40,14 +110,46 @@ def lathe(p: dict, ctx: Ctx) -> Built:
 @part("block", "any", "A box from z=0 up, corners optionally chamfered: bricks, slabs, crates, plinths.",
       [Param("size", [0.5, 0.5, 0.5], "[width (x), depth (y), height (z)] metres", "vec", 0.001),
        Param("chamfer", 0.0, "corner cut in metres, round the vertical edges", "float", 0.0),
+       Param("chamfer_ends", 0.0, "top and bottom edge bevel in metres", "float", 0.0),
        Param("taper", 1.0, "top size as a fraction of the bottom", "float", 0.0, 4.0)],
       {"base": "bottom face, facing down", "top": "top face", "mid": "half height"},
       [Axis("height", "z", "size.2", "base to top"), Axis("width", "x", "size.0", "left to right")])
 def block(p: dict, ctx: Ctx) -> Built:
     w, d, h = p["size"]
-    section = geom.rect(w, d, p["chamfer"])
-    top = geom.scaled(section, p["taper"], p["taper"])
-    stations = [Station(Frame(origin=(0.0, 0.0, 0.0)), section), Station(Frame(origin=(0.0, 0.0, h)), top)]
+    chamfer = p["chamfer"]
+    chamfer_ends = p["chamfer_ends"]
+    taper = p["taper"]
+    if chamfer_ends <= 0.0:
+        section = geom.rect(w, d, chamfer)
+        top = geom.scaled(section, taper, taper)
+        stations = [Station(Frame(origin=(0.0, 0.0, 0.0)), section), Station(Frame(origin=(0.0, 0.0, h)), top)]
+        return Built(geom.sweep(stations, ctx.region), ends(h), {"height": (0.0, h), "width": (-w / 2, w / 2)})
+
+    ce = min(chamfer_ends, h * 0.45)
+
+    def scale_at(z: float) -> float:
+        return 1.0 + (taper - 1.0) * (z / h)
+
+    def sec(wi: float, di: float) -> list[geom.Point2]:
+        return geom.rect(wi, di, min(chamfer, min(wi, di) * 0.45)) if chamfer > 0 else geom.rect(wi, di)
+
+    c_bot = min(ce, w * 0.45, d * 0.45)
+    s_bot = sec(w - 2.0 * c_bot, d - 2.0 * c_bot)
+    s_low = sec(w * scale_at(ce), d * scale_at(ce))
+    s_high = sec(w * scale_at(h - ce), d * scale_at(h - ce))
+    if taper < 1e-3:
+        s_top = [(0.0, 0.0)] * len(s_bot)
+    else:
+        w_top, d_top = w * taper, d * taper
+        c_top = min(ce, w_top * 0.45, d_top * 0.45)
+        s_top = sec(w_top - 2.0 * c_top, d_top - 2.0 * c_top)
+
+    stations = [
+        Station(Frame(origin=(0.0, 0.0, 0.0)), s_bot),
+        Station(Frame(origin=(0.0, 0.0, ce)), s_low),
+        Station(Frame(origin=(0.0, 0.0, h - ce)), s_high),
+        Station(Frame(origin=(0.0, 0.0, h)), s_top),
+    ]
     return Built(geom.sweep(stations, ctx.region), ends(h), {"height": (0.0, h), "width": (-w / 2, w / 2)})
 
 

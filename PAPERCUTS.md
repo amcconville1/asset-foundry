@@ -211,9 +211,10 @@ project names, paths, lore, or emails).
 - **Resolution:** Documented all conventions and remaining `cycle` keys concisely in `foundry/guide.py` §6.
 
 ### PC-26 — Missing built-in `ring`/torus, 12-edge `block` chamfer, and hollow/flat-aligned `lathe` options
-- **Status:** open | **Hits:** 1 | **Area:** parts | **Added:** 2026-12-06
+- **Status:** done | **Hits:** 1 | **Area:** parts | **Added:** 2026-12-06 | **Closed:** 2026-12-06
 - **Symptom:** Built-in primitives lack a `ring`/torus builder, `block` chamfers only its 4 vertical edges rather than all 12 box edges, and `lathe` has no built-in hollow-wall thickness or flat-side alignment option for polygonal profiles.
 - **Workaround used:** Wrote custom plain-Python `@part` builders or approximated rings and chamfered blocks from multiple stacked parts.
+- **Resolution:** Added built-in `ring` primitive (`243eb23`), `block.chamfer_ends` for 12-edge bevels, and `lathe` `wall`/`radius_mode`/`flat_front` options in `foundry/parts/primitives.py` with full unit test coverage and updated `foundry/guide.py`.
 
 ### PC-27 — `--mockup` three-quarter framing clips wide/tall assets and `foundry compare` stretches single renders onto multi-panel references
 - **Status:** open | **Hits:** 1 | **Area:** sheet | **Added:** 2026-12-06

@@ -64,7 +64,7 @@ Inside `my_parts.py`:
   `vec` (3 numbers), `points` (list of N-number lists; `[]` allowed when default is `[]`).
 - `geom` helpers: `Mesh(verts, faces, regions, colors=None, uvs=None)`, `mesh.add_vert(v)`, `mesh.add_face(a,b,c,reg)`,
   `mesh.extend(other)`, `sweep(stations, region)`, `sweep_closed(stations, region)`, `Station(frame, pts2d)`, `rect(w,d)`, `circle(r,n)`, `regular_polygon(r,n,flat_front,radius_mode)`.
-- Built-in primitives include `ring` (torus or custom `section` hoop, `axis: "z"|"y"`, `flat_front`, `radius_mode`).
+- Built-in primitives: `block` (`chamfer`, `chamfer_ends`, `taper`), `lathe` (`wall` for hollow cups, `flat_front`, `radius_mode`), `ring` (torus/custom `section`, `axis: "z"|"y"`, `flat_front`, `radius_mode`).
 - Optional per-vertex `mesh.colors` (RGBA, exported as glTF `COLOR_0` and multiplied into Base Color) and
   explicit `mesh.uvs` (`(u,v)` per vert, bypasses box-projection). Built-in organic parts: `tube_spline`, `displaced_blob`.
 - `vec` helpers: `vec.add/sub/scale/dot/cross/length/norm`, `Frame(origin, x, y, z)`, `frame_from_z`.
