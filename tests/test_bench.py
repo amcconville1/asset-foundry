@@ -364,6 +364,18 @@ def test_judge_commands_rotate_and_shipped_props_suite_loads(tmp_path):
     assert len(suites.matrix(shipped)) == 3 * 2 * 1 * shipped["repeats"]
 
 
+def test_shipped_suite_judges_run_read_only():
+    bench_root = Path(__file__).parent.parent / "bench"
+    loaded = {name: suites.load(bench_root / name / "suite.toml") for name in ("props", "anims")}
+    for name, s in loaded.items():
+        cmds = s["judge"]["cmds"]
+        assert cmds, name
+        for cmd in cmds:
+            assert "--dangerously-skip-permissions" not in cmd, (name, cmd)
+            assert "--yolo" not in cmd, (name, cmd)
+    assert all("--mode plan" in cmd for cmd in loaded["anims"]["judge"]["cmds"])
+
+
 # --- several agents, per-case tasks and a second usage format ----------------
 
 OTHER_FLAG = """dir_flag = '--include "{dir}"'"""
