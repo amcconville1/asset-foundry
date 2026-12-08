@@ -4,10 +4,10 @@ Build **a round of variants** of the asset with **asset-foundry**, a recipe-base
 tool: several different takes on the same brief, as a reviewer would want to choose from.
 
 - It lives at `{foundry}` and its CLI `foundry` is installed and on PATH. Start by running
-  `foundry guide` for the compact reference on recipes, parts, profiles, and build commands
-  (run `foundry parts <name>` only if you need a specific builder's parameters). There is
-  no need to read the repo's docs or source files (`README.md`, `AGENTS.md`, `PAPERCUTS.md`,
-  or `foundry/*.py`).
+  `foundry guide props` for the compact reference on recipes, parts, profiles, and build commands
+  (run `foundry parts --brief` for all builders, or `foundry parts <name>` for one builder's
+  full parameters). There is no need to read the repo's docs or source files (`README.md`,
+  `AGENTS.md`, `PAPERCUTS.md`, or `foundry/*.py`).
 - A profile for this job is `profile.toml` in this folder (`foundry --profile profile.toml ...`).
   You may edit this copy.
 - Each variant must differ in outline, proportion or choice of parts, not only in size or

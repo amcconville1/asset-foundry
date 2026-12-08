@@ -1,4 +1,4 @@
-"""Compact agent reference printed by `foundry guide` (under 130 lines).
+"""Compact agent reference printed by `foundry guide [topic]` (<= 118 lines for `all`).
 
 Gives an agent everything it needs to author recipes, custom parts, profiles, rigs and
 animations in one read instead of inspecting source files.
@@ -6,29 +6,54 @@ animations in one read instead of inspecting source files.
 
 from __future__ import annotations
 
-GUIDE_TEXT = """\
-# asset-foundry — Quick Agent Guide
+GUIDE_TOPICS: tuple[str, ...] = ("all", "props", "anim", "parts", "materials")
 
+_HEADER = "# asset-foundry — Quick Agent Guide"
+
+_SEC_1 = """\
 ## 1. Coordinates & Front Convention
-- Right-handed Z-up metres: +X right, +Z up.
+- Right-handed Z-up metres: +X right, +Z up; glTF export converts to Y-up (`export_yup = True`).
 - Recipes default to +Y forward (`front = "+y"`). `foundry rig` / Blender characters face -Y.
-- Set `front = "-y"` under `[family.<name>]` in `profile.toml` so `sheet.png` labels -Y as Front.
-- glTF export converts to Y-up (`export_yup = True`).
+- Set `front = "-y"` under `[family.<name>]` in `profile.toml` so `sheet.png` labels -Y as Front."""
 
+_SEC_2_ALL = """\
 ## 2. Commands
-- `foundry doctor`                                  # verify Blender, profile, loaded parts
-- `foundry parts [name]`                            # list every builder, params, anchors, axes
-- `foundry check recipe.json`                       # validate JSON keys, ranges, anchors (no Blender)
-- `foundry build recipe.json --out dir [--mockup]`    # full build: model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
-- `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay visual diff against reference
-- `foundry build recipe.json --out dir --export-only` # native GLB 2.0 export without Blender (falls back for bake/bevel/skinning)
-- `foundry build recipe.json --out dir --no-render` # pure-Python stats/rules only (no Blender, no GLB!)
-- `foundry rig spec.json --out dir`                 # build 29-bone humanoid rig.glb + turnaround.png
-- `foundry assemble manifest.json --out dir`        # build recipes (parallel) + join rig + attachments -> model.glb
+- `foundry guide [all|props|anim|parts|materials]`  # topic-scoped quick reference
+- `foundry doctor`  # verify Blender, profile, loaded parts
+- `foundry parts [--brief | name]`  # compact one-line list or full params, anchors, axes
+- `foundry check recipe.json`  # validate JSON keys, ranges, anchors (no Blender)
+- `foundry build recipe.json --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
+- `foundry build recipe.json --out dir --export-only`  # native GLB 2.0 without Blender (falls back for bake/bevel/skin)
+- `foundry build recipe.json --out dir --no-render`  # pure-Python stats/rules only (no Blender, no GLB)
+- `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay diff against reference
+- `foundry rig spec.json --out dir [--rom]`  # 29-bone humanoid rig.glb + turnaround.png
+- `foundry assemble manifest.json --out dir`  # parallel recipe builds + join rig/attachments -> model.glb
 - `foundry anim spec.json --out dir [--rig r.glb] [--still-frame N]`  # bake clips + optional EEVEE pose.png
-- `foundry concept-rig img.png --out dir`           # image/mesh -> decimate -> UV -> auto-rig
-- `foundry bench <suite.toml> <step> --out dir`     # blind A/B benchmark (prepare|run|score|report)
+- `foundry concept-rig img.png --out dir`  # image/mesh -> decimate -> UV -> auto-rig
+- `foundry bench <suite.toml> <step> --out dir`  # blind A/B benchmark (prepare|run|score|report)"""
 
+_SEC_2_PROPS = """\
+## 2. Commands
+- `foundry doctor`  # verify Blender, profile, loaded parts
+- `foundry parts --brief` / `foundry parts <name>`  # compact summary or full defaults/ranges/anchors/axes
+- `foundry check recipe.json`  # validate JSON keys, ranges, anchors (no Blender)
+- `foundry build recipe.json --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
+- `foundry build recipe.json --out dir --export-only`  # native GLB 2.0 without Blender (falls back for bake/bevel/skin)
+- `foundry build recipe.json --out dir --no-render`  # pure-Python stats/rules only (no Blender, no GLB)
+- `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay diff against reference"""
+
+_SEC_2_ANIM = """\
+## 2. Commands
+- `foundry doctor`  # check Blender, profile, parts
+- `foundry rig spec.json --out dir [--rom]`  # 29-bone rig.glb + turnaround.png
+- `foundry assemble manifest.json --out dir`  # build recipes + join rig -> model.glb
+- `foundry anim spec.json --check`  # validate spec (no Blender)
+- `foundry anim spec.json --out dir [--rig r.glb] [--views 3/4,side] [--still-frame N]`  # bake clips + sheets/pose.png
+- `foundry anim-check rig.glb animations.glb`  # verify rig/clip compatibility
+- `foundry concept-rig img.png --out dir`  # image/mesh -> decimate -> UV -> auto-rig
+- `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay diff"""
+
+_SEC_3 = """\
 ## 3. Recipe Placement & Anchors
 - Top keys: `family`, `name`, `seed`, `parts`, `sockets`, `origin`, `brief`, `note`, `lineage`.
 - Placement keys per part: `id`, `part`, `at`, `offset`, `turn`, `rotate`, `repeat`, `mirror`, `region`, `note`.
@@ -38,19 +63,15 @@ GUIDE_TEXT = """\
     {"id": "body", "part": "block", "size": [0.6, 0.6, 0.5], "region": "base"},
     {"id": "cap", "part": "lathe", "at": "body.top", "profile": [[0.2, 0], [0.15, 0.08], [0, 0.1]]}
   ], "sockets": {"base": "body.base"}}
-- `repeat`: `{"count": N, "offset": [dx,dy,dz], "turn": deg, "rotate": [rx,ry,rz]}` for linear/radial arrays.
-- `at`: `"world"` (identity origin, allowed on ANY part including root) or `"<earlier_part_id>.<anchor>"`.
-- Order: `offset: [dx, dy, dz]` is applied in the anchor's frame FIRST, then `rotate: [rx, ry, rz]`
-  (intrinsic XYZ degrees), then `turn` (Z degrees). `mirror: true` mirrors across world X=0.
-- Down-facing anchors: `base` on `blade`, `block`, `lathe`, `loft`, `ring`, `shell_lame`, `arch_voussoirs`
-  points `-Z` (children hang downward). Use `at: "world"` or `top` / `mid` for upright placement.
+- `repeat`: `{"count": N, "offset": [dx,dy,dz], "rotate": [rx,ry,rz], "turn": deg}`. Linear arrays use `repeat.offset`/`repeat.rotate`. When `repeat.turn` is non-zero, it orbits the entry's own `offset` radially around the anchor origin (`repeat.offset`/`repeat.rotate` are ignored), e.g. 4 corner posts: `"offset": [0.1, 0.1, 0], "repeat": {"count": 4, "turn": 90}`.
+- `at`: `"world"` (identity origin, allowed on any part) or `"<earlier_part_id>.<anchor>"`.
+- Order: `offset: [dx, dy, dz]` applies in the anchor's frame FIRST, then `rotate: [rx, ry, rz]` (intrinsic XYZ deg), then `turn` (Z deg). `mirror: true` mirrors across world X=0.
+- Down-facing anchors: `base` on `blade`, `block`, `lathe`, `loft`, `ring`, `shell_lame`, `arch_voussoirs` points `-Z`. Use `at: "world"` or `top`/`mid` for upright placement."""
 
+_SEC_4 = """\
 ## 4. Custom Plain-Python `@part` Builders
-- Built-in builders: run `foundry parts <name>` for exact parameter defaults, min/max ranges, anchors, and axes.
-Wire local builders in `profile.toml`:
-  [foundry]
-  parts_path = "."          # relative to profile root
-  parts = ["my_parts"]      # Python module name(s)
+- Built-in builders: `foundry parts --brief` for all builders, or `foundry parts <name>` for defaults, ranges, anchors, and axes.
+Wire local builders in `profile.toml`: `[foundry]` -> `parts_path = "."`, `parts = ["my_parts"]`.
 Inside `my_parts.py`:
   from foundry.parts import Built, Param, Axis, part
   from foundry.geom import Mesh, sweep, Station, rect, circle
@@ -60,30 +81,24 @@ Inside `my_parts.py`:
         params=[Param("width", 1.0, "metres", kind="float", min=0.05)],
         anchors={"base": "bottom", "top": "top"})
   def my_part(p, ctx): ... return Built(mesh, {"base": IDENTITY, "top": Frame((0,0,h))}, {})
-- `Param(name, default, doc, kind="float", min=None, max=None)` — kinds: `float`, `int`, `bool`, `str`,
-  `vec` (3 numbers), `points` (list of N-number lists; `[]` allowed when default is `[]`).
-- `geom` helpers: `Mesh(verts, faces, regions, colors=None, uvs=None)`, `mesh.add_vert(v)`, `mesh.add_face(a,b,c,reg)`,
-  `mesh.extend(other)`, `sweep(stations, region)`, `sweep_closed(stations, region)`, `Station(frame, pts2d)`, `rect(w,d)`, `circle(r,n)`, `regular_polygon(r,n,flat_front,radius_mode)`.
-- Built-in primitives: `block` (`chamfer`, `chamfer_ends`, `taper`), `lathe` (`wall` for hollow cups, `flat_front`, `radius_mode`), `ring` (torus/custom `section`, `axis: "z"|"y"`, `flat_front`, `radius_mode`).
-- Optional per-vertex `mesh.colors` (RGBA, exported as glTF `COLOR_0` and multiplied into Base Color) and
-  explicit `mesh.uvs` (`(u,v)` per vert, bypasses box-projection). Built-in organic parts: `tube_spline`, `displaced_blob`.
-- `vec` helpers: `vec.add/sub/scale/dot/cross/length/norm`, `Frame(origin, x, y, z)`, `frame_from_z`.
-- Multi-region faces: set per-face region strings in `mesh.regions` (same length as `mesh.faces`).
+- `Param(name, default, doc, kind="float", min=None, max=None)` — kinds: `float`, `int`, `bool`, `str`, `vec` (3 numbers), `points` (list of N-number lists; `[]` ok if default is `[]`).
+- `geom`: `Mesh(verts, faces, regions, colors=None, uvs=None)`, `mesh.add_vert/add_face/extend`, `sweep/sweep_closed(stations, region)`, `Station(frame, pts2d)`, `rect(w,d)`, `circle(r,n)`, `regular_polygon(r,n,flat_front,radius_mode)`.
+- Primitives: `block` (`chamfer`, `chamfer_ends`, `taper`), `lathe` (`wall`, `flat_front`, `radius_mode`), `ring` (`section`, `axis: "z"|"y"`, `flat_front`, `radius_mode`), organic `tube_spline`, `displaced_blob`.
+- Optional `mesh.colors` (RGBA -> glTF `COLOR_0`) and `mesh.uvs` (`(u,v)` per vert). Multi-region faces: per-face strings in `mesh.regions`.
+- `vec`: `vec.add/sub/scale/dot/cross/length/norm`, `Frame(origin, x, y, z)`, `frame_from_z`."""
 
+_SEC_5 = """\
 ## 5. Materials, Shading & Views (`profile.toml` -> `[family.<name>]`)
-- `tint_space = "srgb"` recommended for sRGB RGB triples (auto-converted to linear; default `"linear"` renders noticeably paler on sRGB values).
+- `tint_space = "srgb"` recommended for sRGB RGB triples (default `"linear"` renders noticeably paler on sRGB values).
 - `region_tints = { metal = [0.7, 0.72, 0.76], ... }` (unlisted regions warn and fall back to grey).
-- `region_materials.<reg>` works on BOTH plain export (`bake = false`) and `--bake`:
-    `base`, `edge`, `tint` (multiplies `texture`), `metallic`, `roughness`, `rough_min`, `rough_max`,
-    `coat_weight`, `alpha`, `alpha_mode` (`"OPAQUE"|"MASK"|"BLEND"`), `alpha_cutoff`, `double_sided`
-    (regions with `double_sided` or `alpha_mode` MASK/BLEND allow open card/cloth geometry automatically),
-    `emission` ([r,g,b]), `emission_strength`, `texture` (albedo PNG), `normal_map` (tangent PNG),
-    `roughness_map` (grayscale PNG), `uv_scale` ([u, v]), `kind`, `bump_scale`, `bump_strength`.
+- `region_materials.<reg>` works on both plain export (`bake = false`) and `--bake`:
+    `base`, `edge`, `tint` (multiplies `texture`), `metallic`, `roughness`, `rough_min`, `rough_max`, `coat_weight`, `alpha`, `alpha_mode` (`"OPAQUE"|"MASK"|"BLEND"`), `alpha_cutoff`, `double_sided` (`double_sided` or MASK/BLEND auto-exempts open cards), `emission` ([r,g,b]), `emission_strength`, `texture`, `normal_map`, `roughness_map`, `uv_scale` ([u, v]), `kind`, `bump_scale`, `bump_strength`.
+- Translucent glass: set `alpha` (e.g. `0.45`) + `alpha_mode = "BLEND"` with `render_engine = "eevee"` (workbench renders opaque).
 - Shading: `smooth = true`, `smooth_angle = 40.0` (sharp-by-angle EDGE_SPLIT), `bevel = 0.005`.
-- Views: `front = "-y" | "+y"`, `render_size = 512..2048`, `render_engine = "workbench"|"eevee"|"cycles"`,
-  `sheet_cell = 300..800` (5 cols wide; `360` -> 1800 px sheet), `show_rig_body = true`.
+- Views: `front = "-y" | "+y"`, `render_size = 512..2048`, `render_engine = "workbench"|"eevee"|"cycles"`, `sheet_cell = 300..800` (5 cols wide), `show_rig_body = true`."""
 
-## 6. Rig, Assemble & Anim Specs (see `examples/rig_hero.json`, `examples/anim_basic.json`)
+_SEC_6 = """\
+## 6. Rig, Assemble & Anim Specs
 - `foundry rig` JSON keys: `name`, `proportions` (`height`, `hip_height`, `shoulder_height`,
   `shoulder_width`, `hip_width`, `upper_arm`, `lower_arm`, `hand_len`, `thigh_ratio`, `foot_height`,
   `foot_length`, `head_height`, `torso_depth`, `torso_width`, `limb_thickness`, `a_pose_deg` — tip:
@@ -109,12 +124,41 @@ Inside `my_parts.py`:
   Anim conventions: coordinates (`hand_r/l`, `elbow`, `step`, `arc_center`) are character-space `[+X right, +Y forward, +Z up]` metres; `ease` is `"linear"|"smooth"|"in"|"out"`; `two_handed_grip` is hand separation in metres along the blade (`hand_l = hand_r - aim_r * d`, e.g. `0.18..0.24`, NOT a 0..1 weight); `aim_r`/`aim_l`/`carry_aim_*` align bone `+Z` (blade direction, e.g. `[0.0, 0.3, 0.95]` keeps wrists level); arc `0°` = forward, `+90°` = right, `plane_roll_deg: 90` = vertical overhead; sheet `peak@` = clip fraction at max right-hand speed; trail colors = orange windup, green strike, blue recovery.
   Retarget keys: `source` (.glb/.bvh/.fbx), `action?`, `preset` (`"universal"|"mixamo"|"rigify"`), `source_bone_map?`, `start_frame?`, `end_frame?`, `speed_curve?`, `loop_blend_frames?`, `foot_lock?`.
   Compose keys: `base` (earlier clip name), `layers: [{clip, mask: "upper_body"|"lower_body"|"arms_only"|..., weight, mode: "override"|"additive"}]`.
-  Run `foundry anim spec.json --check` for pure-Python validation, `foundry anim-check rig.glb animations.glb` to verify rig/clip compatibility, `--views 3/4,side` for dual-angle sheets with arc overlays, and `--still-frame N` for EEVEE `pose.png`.
-"""
+  Run `foundry anim spec.json --check` for pure-Python validation, `foundry anim-check rig.glb animations.glb` to verify rig/clip compatibility, `--views 3/4,side` for dual-angle sheets with arc overlays, and `--still-frame N` for EEVEE `pose.png`."""
+
+_ANIM_SKELETONS = """\
+- Minimal `foundry rig` spec:
+```json
+{"name": "hero",
+ "proportions": {"height": 1.82, "a_pose_deg": 45},
+ "features": {"torso_garment": "doublet", "sleeve_style": "fitted"},
+ "materials": {"tunic": [0.22, 0.24, 0.28]}}
+```
+- Minimal `foundry anim` `cycle` spec:
+```json
+{"name": "moves", "rig": "rig.glb", "fps": 30,
+ "clips": [
+   {"name": "Walk", "kind": "cycle", "frames": 30, "loop": true,
+    "stride_length": 0.68, "lift_height": 0.12,
+    "events": [{"frame": 0, "name": "footstep_l"}, {"frame": 15, "name": "footstep_r"}]}
+ ]}
+```"""
+
+_TOPIC_SECTIONS: dict[str, tuple[str, ...]] = {
+    "all": (_HEADER, _SEC_1, _SEC_2_ALL, _SEC_3, _SEC_4, _SEC_5, _SEC_6),
+    "props": (_HEADER, _SEC_1, _SEC_2_PROPS, _SEC_3, _SEC_4, _SEC_5),
+    "anim": (_HEADER, _SEC_1, _SEC_2_ANIM, _SEC_6, _ANIM_SKELETONS),
+    "parts": (_HEADER, _SEC_1, _SEC_3, _SEC_4),
+    "materials": (_HEADER, _SEC_5),
+}
+
+GUIDE_TEXT = "\n\n".join(_TOPIC_SECTIONS["all"]) + "\n"
 
 
-def render_guide(profile=None) -> str:
-    text = GUIDE_TEXT
+def render_guide(profile=None, topic: str = "all") -> str:
+    if topic not in _TOPIC_SECTIONS:
+        raise ValueError(f"unknown guide topic {topic!r}; allowed: {', '.join(GUIDE_TOPICS)}")
+    text = "\n\n".join(_TOPIC_SECTIONS[topic]) + "\n"
     if profile and profile.path:
         fams = ", ".join(sorted(profile.families)) or "(none)"
         text += f"\nActive profile: {profile.path} (families: {fams})\n"

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from foundry import geom, parts, profile as prof, recipe as rec, rules, sheet, stats
+from foundry import cli, geom, parts, profile as prof, recipe as rec, rules, sheet, stats
 from foundry.vec import Frame
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "weapon" / "greatsword.json"
@@ -470,6 +470,58 @@ def test_mirror_adds_a_mirrored_copy():
     assert both["tris"] == 2 * plain["tris"]
     assert both["bounds_min"][0] == pytest.approx(-plain["bounds_max"][0])
     assert both["inside_out_parts"] == []
+
+
+def test_radial_repeat_turn_orbits_entry_offset_and_ignores_repeat_offset_rotate():
+    r_turn = {
+        "family": "prop",
+        "name": "corner_posts",
+        "parts": [
+            {
+                "id": "post",
+                "part": "block",
+                "size": [0.02, 0.02, 0.2],
+                "offset": [0.1, 0.1, 0],
+                "repeat": {"count": 4, "turn": 90},
+            }
+        ],
+    }
+    asm = rec.assemble(r_turn)
+    st = stats.mesh_stats(asm)
+    assert st["open_edges"] == 0 and st["inside_out_parts"] == []
+    assert st["bounds_min"] == pytest.approx([-0.11, -0.11, 0.0], abs=1e-4)
+    assert st["bounds_max"] == pytest.approx([0.11, 0.11, 0.2], abs=1e-4)
+
+    # Confirm 4 distinct corner posts centered at (+-0.1, +-0.1)
+    quadrants = set()
+    for x, y, _ in asm.mesh.verts:
+        quadrants.add((1 if x > 0 else -1, 1 if y > 0 else -1))
+    assert quadrants == {(1, 1), (-1, 1), (-1, -1), (1, -1)}
+    for qx, qy in quadrants:
+        qverts = [v for v in asm.mesh.verts if (1 if v[0] > 0 else -1) == qx and (1 if v[1] > 0 else -1) == qy]
+        cx = sum(v[0] for v in qverts) / len(qverts)
+        cy = sum(v[1] for v in qverts) / len(qverts)
+        assert cx == pytest.approx(qx * 0.1, abs=1e-6)
+        assert cy == pytest.approx(qy * 0.1, abs=1e-6)
+
+    # When repeat.turn is non-zero, repeat.offset and repeat.rotate are ignored
+    r_ignored = copy.deepcopy(r_turn)
+    r_ignored["parts"][0]["repeat"] = {"count": 4, "turn": 90, "offset": [0, 0, 1], "rotate": [45, 0, 0]}
+    assert built(r_ignored)["mesh_hash"] == st["mesh_hash"]
+
+
+def test_mesh_stats_tris_per_m_and_cli_summary(tmp_path):
+    r = {"family": "prop", "name": "box", "parts": [{"id": "b", "part": "block", "size": [0.2, 0.2, 0.5]}]}
+    st = built(r)
+    assert st["tris_per_m"] == pytest.approx(round(st["tris"] / 0.5, 1))
+    # Zero-height mesh yields 0.0
+    flat_mesh = geom.Mesh(verts=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)], faces=[(0, 1, 2)], regions=["base"])
+    flat_asm = rec.Assembly("flat", "prop", flat_mesh, [])
+    assert stats.mesh_stats(flat_asm)["tris_per_m"] == 0.0
+
+    report = {"ok": True, "name": "box", "seconds": 0.1, "stats": st, "rules": []}
+    out = cli.summary(report, tmp_path)
+    assert f"{st['tris']} tris ({st['tris_per_m']:.0f}/m)" in out
 
 
 @pytest.mark.parametrize("path", sorted((Path(__file__).parent.parent / "examples").glob("*/*.json")))

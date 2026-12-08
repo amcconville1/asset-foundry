@@ -1,15 +1,15 @@
 ## Tooling for this run: asset-foundry, a matching set
 
-Build a **matching set of four assets** with **asset-foundry**, a recipe-based 3D asset tool.
+Build a **matching set of assets** with **asset-foundry**, a recipe-based 3D asset tool.
 
 - It lives at `{foundry}` and its CLI `foundry` is installed and on PATH. Start by running
-  `foundry guide` for the compact reference on recipes, parts, profiles, and build commands
-  (run `foundry parts <name>` only if you need a specific builder's parameters). There is
-  no need to read the repo's docs or source files (`README.md`, `AGENTS.md`, `PAPERCUTS.md`,
-  or `foundry/*.py`).
+  `foundry guide props` for the compact reference on recipes, parts, profiles, and build commands
+  (run `foundry parts --brief` for all builders, or `foundry parts <name>` for one builder's
+  full parameters). There is no need to read the repo's docs or source files (`README.md`,
+  `AGENTS.md`, `PAPERCUTS.md`, or `foundry/*.py`).
 - A profile for this job is `profile.toml` in this folder (`foundry --profile profile.toml ...`).
   You may edit this copy.
-- The four assets are one family: they share a colour palette, a level of detail (similar
+- The assets in the set are one family: they share a colour palette, a level of detail (similar
   triangles per metre of height) and a style of construction, while each is its own object.
   The "Deliverables" section below says where each `.glb` goes.
 - Every asset must meet the case's limits on its own; a set is scored only when all of them

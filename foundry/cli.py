@@ -69,9 +69,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("parts", parents=[sub_common], help="every builder, its parameters, anchors and axes")
     p.add_argument("name", nargs="?")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--brief", action="store_true", help="one compact line per builder")
 
     sub.add_parser("doctor", parents=[sub_common], help="Blender, profile and parts found")
-    sub.add_parser("guide", parents=[sub_common], help="compact agent reference: axes, placement, @part hook, materials, rig/anim specs")
+    g = sub.add_parser("guide", parents=[sub_common], help="compact agent reference [all|props|anim|parts|materials]")
+    g.add_argument("topic", nargs="?", default="all", help="guide topic: all, props, anim, parts, materials")
 
     cmp_p = sub.add_parser("compare", parents=[sub_common], help="compose side-by-side + overlay diff of a render vs reference image")
     cmp_p.add_argument("render", help="path to rendered PNG")
@@ -254,7 +256,8 @@ def summary(report: dict, out: Path) -> str:
     st = report.get("stats")
     head = "PASS" if report["ok"] else "FAIL"
     if st:
-        lines.append(f"{head} {report['name']}: {st['tris']} tris, {' x '.join(f'{v:.2f}' for v in st['size'])} m, "
+        tpm = f" ({st['tris_per_m']:.0f}/m)" if (st.get("tris_per_m") or 0) > 0 else ""
+        lines.append(f"{head} {report['name']}: {st['tris']} tris{tpm}, {' x '.join(f'{v:.2f}' for v in st['size'])} m, "
                      f"{report['seconds']} s, hash {st['mesh_hash']}")
     else:
         lines.append(f"{head} {report.get('name')}")
@@ -294,6 +297,12 @@ def cmd_parts(args, profile) -> int:
     if args.json:
         print(json.dumps([s.describe() for s in chosen], indent=1))
         return 0
+    if args.brief:
+        for s in chosen:
+            params = ", ".join(f"{p.name}={json.dumps(p.default)}" for p in s.params)
+            anchors = ", ".join(s.anchors.keys())
+            print(f"{s.name} ({s.family}): {params} | anchors: {anchors}")
+        return 0
     for s in chosen:
         print(f"{s.name} ({s.family}, region {s.region}): {s.doc}")
         for p in s.params:
@@ -321,7 +330,7 @@ def cmd_doctor(args, profile) -> int:
 
 
 def cmd_guide(args, profile) -> int:
-    print(guider.render_guide(profile), end="")
+    print(guider.render_guide(profile, topic=args.topic), end="")
     return 0
 
 

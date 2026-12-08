@@ -3,8 +3,10 @@
 Build this rig and animation with **asset-foundry**.
 
 - It lives at `{foundry}` and its CLI `foundry` is installed and on PATH. Start by running
-  `foundry guide` for the compact reference on `foundry rig`, `foundry anim`, `--check`,
-  `--views 3/4,side`, and `foundry anim-check`.
+  `foundry guide anim` for the compact reference and minimal JSON skeletons for `foundry rig`,
+  `foundry anim`, `--check`, `--views 3/4,side`, and `foundry anim-check`. There is
+  no need to read the repo's docs, examples, or source files (`README.md`, `AGENTS.md`,
+  `PAPERCUTS.md`, `examples/*`, or `foundry/*.py`).
 - Build a humanoid rig first (`foundry rig`), then author an animation spec JSON, validate it
   with `foundry anim spec.json --check`, bake it with `foundry anim spec.json --out ... --views 3/4,side`,
   inspect `anim_sheet.png` and `anim_report.json` QA metrics, and verify compatibility with

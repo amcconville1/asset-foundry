@@ -58,8 +58,10 @@ def mesh_stats(asm: Assembly, open_regions: set[str] | None = None) -> dict:
         if any(fi in degen_faces for fi in p.faces)
     }
     area_share = {r: round(a / total_area, 4) for r, a in sorted(region_area.items())} if total_area > 0 else {}
+    height = hi[2] - lo[2]
     return {
         "tris": len(mesh.faces),
+        "tris_per_m": round(len(mesh.faces) / height, 1) if height > 1e-6 else 0.0,
         "verts": len(used),
         "bounds_min": [round(v, 4) for v in lo],
         "bounds_max": [round(v, 4) for v in hi],
