@@ -217,9 +217,10 @@ project names, paths, lore, or emails).
 - **Resolution:** Added built-in `ring` primitive (`243eb23`), `block.chamfer_ends` for 12-edge bevels, and `lathe` `wall`/`radius_mode`/`flat_front` options in `foundry/parts/primitives.py` with full unit test coverage and updated `foundry/guide.py`.
 
 ### PC-27 — `--mockup` three-quarter framing clips wide/tall assets and `foundry compare` stretches single renders onto multi-panel references
-- **Status:** open | **Hits:** 1 | **Area:** sheet | **Added:** 2026-12-06
+- **Status:** done | **Hits:** 1 | **Area:** sheet | **Added:** 2026-12-06 | **Closed:** 2026-12-07
 - **Symptom:** The `--mockup` three-quarter camera sizes its frame from `1.15 * max(size)` rather than projected bounding-box extents, clipping wide or tall assets at the corners; `foundry compare` resizes a single render to match the reference's full aspect ratio, stretching it when the reference image is a multi-panel sheet.
 - **Workaround used:** Adjusted camera framing in custom render scripts or cropped references to single panels before running `foundry compare`.
+- **Resolution:** Auto-framed `foundry build` views (when family `extent` is unset) now use camera-projected bounding-box extents (`projected_extent` / `view_extent` in `foundry/sheet.py` and `foundry/blender_side/job.py`), and `foundry compare` uses aspect-preserving overlay fitting (`fit_inside`) with `--stack auto|horizontal|vertical` without upscaling narrower renders.
 
 ### PC-28 — Missing `foundry diff` (revision verification) and multi-asset set/round presentation sheet command
 - **Status:** open | **Hits:** 1 | **Area:** cli | **Added:** 2026-12-06

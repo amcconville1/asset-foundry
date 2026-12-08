@@ -374,14 +374,14 @@ def render_views(job, model, out, rig_bodies=None):
     files = []
     for view in job["views"]:
         kind = view["kind"]
-        with_ref = kind == "scale" and ref
+        with_ref = bool(kind == "scale" and ref)
         for o in ref or []:
             o.hide_render = not with_ref
         for rb in rig_bodies:
             rb.hide_render = (kind == "silhouette")
         objs = [model, *(rig_bodies if kind != "silhouette" else []), *(ref if with_ref else [])]
         vlo, vhi = bounds(objs)
-        span = max(extent, max(vhi - vlo) * 1.1) if with_ref else extent
+        span = view_extent(lo, hi, vlo, vhi, view["dir"], job.get("extent"), with_ref=with_ref)
         use_pbr = engine_pref in ("eevee", "cycles") and kind in ("shaded", "scale")
         if use_pbr:
             if engine_pref == "cycles":
@@ -423,6 +423,54 @@ def load_reference(job):
         if o.parent is None:
             o.location += off
     return [o for o in new if o.type == "MESH"] or None
+
+
+def projected_extent(lo, hi, direction, pad=1.15):
+    """Orthographic frame size covering AABB `(lo, hi)` seen along `direction`, matching `aim()`."""
+    dx, dy, dz = float(direction[0]), float(direction[1]), float(direction[2])
+    n = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if n < 1e-12:
+        raise ValueError("direction must be non-zero")
+    d = (dx / n, dy / n, dz / n)
+    up = (0.0, 1.0, 0.0) if abs(d[2]) > 0.99 else (0.0, 0.0, 1.0)
+    rx = d[1] * up[2] - d[2] * up[1]
+    ry = d[2] * up[0] - d[0] * up[2]
+    rz = d[0] * up[1] - d[1] * up[0]
+    rn = math.sqrt(rx * rx + ry * ry + rz * rz)
+    right = (rx / rn, ry / rn, rz / rn)
+    ux = right[1] * d[2] - right[2] * d[1]
+    uy = right[2] * d[0] - right[0] * d[2]
+    uz = right[0] * d[1] - right[1] * d[0]
+    un = math.sqrt(ux * ux + uy * uy + uz * uz)
+    true_up = (ux / un, uy / un, uz / un)
+    cx = (float(lo[0]) + float(hi[0])) * 0.5
+    cy = (float(lo[1]) + float(hi[1])) * 0.5
+    cz = (float(lo[2]) + float(hi[2])) * 0.5
+    us = []
+    vs = []
+    for x in (float(lo[0]), float(hi[0])):
+        for y in (float(lo[1]), float(hi[1])):
+            for z in (float(lo[2]), float(hi[2])):
+                px, py, pz = x - cx, y - cy, z - cz
+                us.append(px * right[0] + py * right[1] + pz * right[2])
+                vs.append(px * true_up[0] + py * true_up[1] + pz * true_up[2])
+    u_span = max(us) - min(us)
+    v_span = max(vs) - min(vs)
+    return max(u_span, v_span) * float(pad)
+
+
+def view_extent(lo, hi, vlo, vhi, direction, configured_extent=None, with_ref=False):
+    """Orthographic camera extent for one view, expanding auto-framed angled views so corners never clip."""
+    base = float(configured_extent) if configured_extent else max(float(hi[i]) - float(lo[i]) for i in range(3)) * 1.15
+    if with_ref:
+        ref_span = max(
+            max(float(vhi[i]) - float(vlo[i]) for i in range(3)) * 1.1,
+            projected_extent(vlo, vhi, direction, pad=1.10),
+        )
+        return max(base, ref_span)
+    if configured_extent:
+        return base
+    return max(base, projected_extent(vlo, vhi, direction, pad=1.15))
 
 
 def bounds(objs):

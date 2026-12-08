@@ -25,7 +25,7 @@ _SEC_2_ALL = """\
 - `foundry build recipe.json --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
 - `foundry build recipe.json --out dir --export-only`  # native GLB 2.0 without Blender (falls back for bake/bevel/skin)
 - `foundry build recipe.json --out dir --no-render`  # pure-Python stats/rules only (no Blender, no GLB)
-- `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay diff against reference
+- `foundry compare render.png ref.png --out cmp.png [--stack auto|horizontal|vertical]`  # side-by-side + overlay diff against reference
 - `foundry rig spec.json --out dir [--rom]`  # 29-bone humanoid rig.glb + turnaround.png
 - `foundry assemble manifest.json --out dir`  # parallel recipe builds + join rig/attachments -> model.glb
 - `foundry anim spec.json --out dir [--rig r.glb] [--still-frame N]`  # bake clips + optional EEVEE pose.png
@@ -40,7 +40,7 @@ _SEC_2_PROPS = """\
 - `foundry build recipe.json --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
 - `foundry build recipe.json --out dir --export-only`  # native GLB 2.0 without Blender (falls back for bake/bevel/skin)
 - `foundry build recipe.json --out dir --no-render`  # pure-Python stats/rules only (no Blender, no GLB)
-- `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay diff against reference"""
+- `foundry compare render.png ref.png --out cmp.png [--stack auto|horizontal|vertical]`  # side-by-side + overlay diff against reference"""
 
 _SEC_2_ANIM = """\
 ## 2. Commands
@@ -51,7 +51,7 @@ _SEC_2_ANIM = """\
 - `foundry anim spec.json --out dir [--rig r.glb] [--views 3/4,side] [--still-frame N]`  # bake clips + sheets/pose.png
 - `foundry anim-check rig.glb animations.glb`  # verify rig/clip compatibility
 - `foundry concept-rig img.png --out dir`  # image/mesh -> decimate -> UV -> auto-rig
-- `foundry compare render.png ref.png --out cmp.png`  # side-by-side + overlay diff"""
+- `foundry compare render.png ref.png --out cmp.png [--stack auto|horizontal|vertical]`  # side-by-side + overlay diff"""
 
 _SEC_3 = """\
 ## 3. Recipe Placement & Anchors

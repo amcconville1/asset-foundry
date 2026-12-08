@@ -80,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     cmp_p.add_argument("reference", help="path to reference image")
     cmp_p.add_argument("--out", required=True, help="output comparison PNG path")
     cmp_p.add_argument("--blend", type=float, default=0.5, help="overlay blend factor 0..1 (0 disables overlay)")
+    cmp_p.add_argument("--stack", default="auto", help="panel layout: auto, horizontal, vertical")
 
     n = sub.add_parser("new", parents=[sub_common], help="start a collection: one asset you want, in rounds")
     n.add_argument("collection")
@@ -335,7 +336,9 @@ def cmd_guide(args, profile) -> int:
 
 
 def cmd_compare(args, profile) -> int:
-    out = sheet_mod.compose_compare(Path(args.render), Path(args.reference), Path(args.out), blend=args.blend)
+    out = sheet_mod.compose_compare(
+        Path(args.render), Path(args.reference), Path(args.out), blend=args.blend, stack=args.stack
+    )
     print(f"wrote comparison: {out}")
     return 0
 

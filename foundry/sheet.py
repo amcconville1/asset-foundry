@@ -31,6 +31,62 @@ def silhouette_scale(extent_m: float, render_px: int, distance: float, fov_deg: 
     return screen_pixels(extent_m, distance, fov_deg, screen_h) / render_px
 
 
+def projected_extent(lo, hi, direction, pad: float = 1.15) -> float:
+    """Orthographic frame size covering AABB `(lo, hi)` seen along `direction`, matching `job.py::aim()`."""
+    dx, dy, dz = float(direction[0]), float(direction[1]), float(direction[2])
+    n = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if n < 1e-12:
+        raise ValueError("direction must be non-zero")
+    d = (dx / n, dy / n, dz / n)
+    up = (0.0, 1.0, 0.0) if abs(d[2]) > 0.99 else (0.0, 0.0, 1.0)
+    rx = d[1] * up[2] - d[2] * up[1]
+    ry = d[2] * up[0] - d[0] * up[2]
+    rz = d[0] * up[1] - d[1] * up[0]
+    rn = math.sqrt(rx * rx + ry * ry + rz * rz)
+    right = (rx / rn, ry / rn, rz / rn)
+    ux = right[1] * d[2] - right[2] * d[1]
+    uy = right[2] * d[0] - right[0] * d[2]
+    uz = right[0] * d[1] - right[1] * d[0]
+    un = math.sqrt(ux * ux + uy * uy + uz * uz)
+    true_up = (ux / un, uy / un, uz / un)
+    cx = (float(lo[0]) + float(hi[0])) * 0.5
+    cy = (float(lo[1]) + float(hi[1])) * 0.5
+    cz = (float(lo[2]) + float(hi[2])) * 0.5
+    us = []
+    vs = []
+    for x in (float(lo[0]), float(hi[0])):
+        for y in (float(lo[1]), float(hi[1])):
+            for z in (float(lo[2]), float(hi[2])):
+                px, py, pz = x - cx, y - cy, z - cz
+                us.append(px * right[0] + py * right[1] + pz * right[2])
+                vs.append(px * true_up[0] + py * true_up[1] + pz * true_up[2])
+    u_span = max(us) - min(us)
+    v_span = max(vs) - min(vs)
+    return max(u_span, v_span) * float(pad)
+
+
+def view_extent(
+    lo,
+    hi,
+    vlo,
+    vhi,
+    direction,
+    configured_extent: float | None = None,
+    with_ref: bool = False,
+) -> float:
+    """Orthographic camera extent for one view, expanding auto-framed angled views so corners never clip."""
+    base = float(configured_extent) if configured_extent else max(float(hi[i]) - float(lo[i]) for i in range(3)) * 1.15
+    if with_ref:
+        ref_span = max(
+            max(float(vhi[i]) - float(vlo[i]) for i in range(3)) * 1.1,
+            projected_extent(vlo, vhi, direction, pad=1.10),
+        )
+        return max(base, ref_span)
+    if configured_extent:
+        return base
+    return max(base, projected_extent(vlo, vhi, direction, pad=1.15))
+
+
 def compose(out_dir: Path, report: dict, family: dict, views: dict) -> Path:
     from PIL import Image, ImageDraw
 
@@ -215,37 +271,81 @@ def compose_mockup(out_dir: Path, title: str, subtitle: str = "", cell_px: int |
     return out_path
 
 
-def compose_compare(render_path: Path, ref_path: Path, out_path: Path, blend: float = 0.5) -> Path:
-    """Side-by-side + optional alpha-blended overlay comparing a render against a reference image."""
+def fit_inside(im, target_size: tuple[int, int], bg: tuple[int, int, int] = BG):
+    """Uniformly scale `im` to fit within `target_size` (preserving aspect ratio) and center-paste onto `bg`."""
+    from PIL import Image
+
+    tw, th = max(1, int(target_size[0])), max(1, int(target_size[1]))
+    src = im.convert("RGB")
+    scale = min(tw / max(src.width, 1), th / max(src.height, 1))
+    new_w = max(1, min(tw, round(src.width * scale)))
+    new_h = max(1, min(th, round(src.height * scale)))
+    fitted = src if (new_w, new_h) == src.size else src.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (tw, th), bg)
+    canvas.paste(fitted, ((tw - new_w) // 2, (th - new_h) // 2))
+    return canvas
+
+
+def compose_compare(
+    render_path: Path,
+    ref_path: Path,
+    out_path: Path,
+    blend: float = 0.5,
+    stack: str = "auto",
+) -> Path:
+    """Side-by-side or stacked comparison + optional aspect-safe overlay of a render against a reference image."""
     from PIL import Image, ImageDraw
+
+    if stack not in ("auto", "horizontal", "vertical"):
+        raise ValueError(f"unknown stack {stack!r}; allowed: auto, horizontal, vertical")
 
     ren = Image.open(render_path).convert("RGB")
     ref = Image.open(ref_path).convert("RGB")
-    target_h = max(ren.height, ref.height)
-
-    def _fit_h(im: Image.Image) -> Image.Image:
-        if im.height == target_h:
-            return im
-        new_w = max(1, round(im.width * target_h / im.height))
-        return im.resize((new_w, target_h), Image.Resampling.LANCZOS)
-
-    ren_s = _fit_h(ren)
-    ref_s = _fit_h(ref)
-    panels = [("Reference", ref_s), ("Render", ren_s)]
-    if 0.0 < blend < 1.0:
-        ren_ov = ren_s.resize(ref_s.size, Image.Resampling.LANCZOS)
-        ov = Image.blend(ref_s, ren_ov, float(blend))
-        panels.append((f"Overlay ({int(round(blend * 100))}%)", ov))
-
+    max_aspect = max(ref.width / max(ref.height, 1), ren.width / max(ren.height, 1))
+    layout = "vertical" if (stack == "vertical" or (stack == "auto" and max_aspect >= 1.8)) else "horizontal"
     pad = 10
-    total_w = pad + sum(im.width + pad for _, im in panels)
-    canvas = Image.new("RGB", (total_w, LABEL_H + target_h + pad), BG)
-    draw = ImageDraw.Draw(canvas)
-    x = pad
-    for label, im in panels:
-        draw.text((x + 4, 2), label, fill=FG)
-        canvas.paste(im, (x, LABEL_H))
-        x += im.width + pad
+
+    if layout == "vertical":
+        ref_panel, ren_panel = ref, ren
+        panels = [("Reference", ref_panel), ("Render", ren_panel)]
+        if 0.0 < blend < 1.0:
+            ov = Image.blend(ref_panel, fit_inside(ren_panel, ref_panel.size, bg=BG), float(blend))
+            panels.append((f"Overlay ({int(round(blend * 100))}%)", ov))
+        canvas_w = max(ref.width, ren.width) + 2 * pad
+        total_h = sum(LABEL_H + im.height + pad for _, im in panels)
+        canvas = Image.new("RGB", (canvas_w, total_h), BG)
+        draw = ImageDraw.Draw(canvas)
+        y = 0
+        for label, im in panels:
+            x = (canvas_w - im.width) // 2
+            draw.text((x + 4, y + 2), label, fill=FG)
+            canvas.paste(im, (x, y + LABEL_H))
+            y += LABEL_H + im.height + pad
+    else:
+        target_h = max(ren.height, ref.height)
+
+        def _fit_h(im: Image.Image) -> Image.Image:
+            if im.height == target_h:
+                return im
+            new_w = max(1, round(im.width * target_h / im.height))
+            return im.resize((new_w, target_h), Image.Resampling.LANCZOS)
+
+        ref_panel = _fit_h(ref)
+        ren_panel = _fit_h(ren)
+        panels = [("Reference", ref_panel), ("Render", ren_panel)]
+        if 0.0 < blend < 1.0:
+            ov = Image.blend(ref_panel, fit_inside(ren_panel, ref_panel.size, bg=BG), float(blend))
+            panels.append((f"Overlay ({int(round(blend * 100))}%)", ov))
+
+        total_w = pad + sum(im.width + pad for _, im in panels)
+        canvas = Image.new("RGB", (total_w, LABEL_H + target_h + pad), BG)
+        draw = ImageDraw.Draw(canvas)
+        x = pad
+        for label, im in panels:
+            draw.text((x + 4, 2), label, fill=FG)
+            canvas.paste(im, (x, LABEL_H))
+            x += im.width + pad
+
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path, optimize=True)
