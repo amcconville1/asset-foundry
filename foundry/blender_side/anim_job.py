@@ -27,6 +27,59 @@ EASES = {
     "out": ("CUBIC", "EASE_OUT"),
 }
 
+DEFAULT_ELBOW_POLES: dict[str, list[float]] = {
+    "R": [0.55, -0.55, 1.15],
+    "L": [-0.55, -0.55, 1.15],
+}
+
+
+def auto_elbow_pole(
+    side: str,
+    hand_c: list[float] | tuple[float, ...],
+    *,
+    two_handed: bool = False,
+) -> list[float]:
+    """Compute a C0-continuous character-space elbow pole that auto-biases forward/outward on cross-body reach."""
+    if side not in ("L", "R"):
+        raise ValueError(f"unknown arm side {side!r}; use 'L' or 'R'")
+    inward_x = float(hand_c[0]) if side == "L" else -float(hand_c[0])
+    fwd_y = float(hand_c[1])
+    up_z = float(hand_c[2])
+
+    t_y = max(0.0, min(1.0, (fwd_y + 0.05) / 0.15))
+    t_x = (
+        max(0.0, min(1.0, (inward_x + 0.24) / 0.44))
+        if two_handed
+        else max(0.0, min(1.0, (inward_x + 0.14) / 0.34))
+    )
+    t = t_x * t_y
+    if t <= 0.0:
+        return list(DEFAULT_ELBOW_POLES[side])
+
+    x_sign = -1.0 if side == "L" else 1.0
+    target_z = min(1.12, max(0.88, up_z - 0.05))
+    pole_y = -0.55 + t * 0.65
+    pole_z = 1.15 + t * (target_z - 1.15)
+    return [round(x_sign * 0.55, 4), round(pole_y, 4), round(pole_z, 4)]
+
+
+def resolve_arm_pole_char(
+    side: str,
+    hand_c: list[float] | tuple[float, ...],
+    *,
+    elbows: dict | None = None,
+    clip_poles: dict | None = None,
+    two_handed: bool = False,
+) -> tuple[list[float], bool]:
+    """Resolve character-space elbow pole and whether it follows chest `carry` transform."""
+    if side not in ("L", "R"):
+        raise ValueError(f"unknown arm side {side!r}; use 'L' or 'R'")
+    if elbows and side in elbows:
+        return [float(c) for c in elbows[side]], False
+    if clip_poles and side in clip_poles:
+        return [float(c) for c in clip_poles[side]], True
+    return auto_elbow_pole(side, hand_c, two_handed=two_handed), True
+
 
 def char_to_world(v) -> Vector:
     """Character space [right, forward, up] -> Blender world (-X right, -Y forward, +Z up)."""
@@ -112,6 +165,8 @@ def sample_clip_qa(rig: bpy.types.Object, bm: dict, action: bpy.types.Action, la
     toe_l_b = bm.get("toe_l", "toe_l")
     toe_r_b = bm.get("toe_r", "toe_r")
     hand_r_b = bm.get("hand_r", "hand_r")
+    elbow_l_b = bm.get("lower_arm_l", "lower_arm_l")
+    elbow_r_b = bm.get("lower_arm_r", "lower_arm_r")
     tracked_rot_bones = [
         b for b in (
             bm.get("pelvis"), bm.get("spine_01"), bm.get("spine_03"),
@@ -126,6 +181,8 @@ def sample_clip_qa(rig: bpy.types.Object, bm: dict, action: bpy.types.Action, la
     foot_l_pos: list[list[float]] = []
     foot_r_pos: list[list[float]] = []
     hand_r_pos: list[list[float]] = []
+    elbow_l_pos: list[list[float]] = []
+    elbow_r_pos: list[list[float]] = []
     min_z: list[float] = []
     bone_quats: dict[str, list[list[float]]] = {b: [] for b in tracked_rot_bones}
 
@@ -154,6 +211,12 @@ def sample_clip_qa(rig: bpy.types.Object, bm: dict, action: bpy.types.Action, la
         if hand_r_b in rig.pose.bones:
             p = mw @ rig.pose.bones[hand_r_b].head
             hand_r_pos.append([round(p.x, 4), round(p.y, 4), round(p.z, 4)])
+        if elbow_l_b in rig.pose.bones:
+            p = mw @ rig.pose.bones[elbow_l_b].head
+            elbow_l_pos.append([round(p.x, 4), round(p.y, 4), round(p.z, 4)])
+        if elbow_r_b in rig.pose.bones:
+            p = mw @ rig.pose.bones[elbow_r_b].head
+            elbow_r_pos.append([round(p.x, 4), round(p.y, 4), round(p.z, 4)])
         min_z.append(round(min(fl_z_vals), 4) if fl_z_vals else 0.0)
         for b in tracked_rot_bones:
             q = rig.pose.bones[b].rotation_quaternion
@@ -164,6 +227,8 @@ def sample_clip_qa(rig: bpy.types.Object, bm: dict, action: bpy.types.Action, la
         "foot_l_pos": foot_l_pos,
         "foot_r_pos": foot_r_pos,
         "hand_r_pos": hand_r_pos,
+        "elbow_l_pos": elbow_l_pos,
+        "elbow_r_pos": elbow_r_pos,
         "min_z": min_z,
         "bone_quats": bone_quats,
     }
@@ -479,10 +544,7 @@ def bake_ik_clip(rig: bpy.types.Object, bm: dict, rest_info: dict, clip: dict, f
         t_names.extend(["soleR", "soleL", "toeR", "toeL"])
     targets = {n: _make_empty(n) for n in t_names}
 
-    default_poles = {
-        "R": char_to_world(clip.get("elbow_pole", {}).get("R", (0.55, -0.55, 1.15))),
-        "L": char_to_world(clip.get("elbow_pole", {}).get("L", (-0.55, -0.55, 1.15))),
-    }
+    user_clip_poles = clip.get("elbow_pole") or {}
 
     # First pass: compute spine/pelvis poses & IK target positions for every key (before constraints)
     chest_rest = rest_info["chest_rest"]
@@ -534,8 +596,17 @@ def bake_ik_clip(rig: bpy.types.Object, bm: dict, rest_info: dict, clip: dict, f
         elbows = key.get("elbow") or {}
         steps = key.get("step") or {}
         toes = key.get("toes") or {}
+        is_2h = key.get("two_handed_grip", clip.get("two_handed_grip")) is not None
         for side in ("R", "L"):
-            pole_w = char_to_world(elbows[side]) if side in elbows else (carry @ default_poles[side])
+            hand_c = hr_c if side == "R" else hl_c
+            pole_c, use_carry = resolve_arm_pole_char(
+                side,
+                (hand_c.x, hand_c.y, hand_c.z),
+                elbows=elbows,
+                clip_poles=user_clip_poles,
+                two_handed=is_2h,
+            )
+            pole_w = (carry @ char_to_world(pole_c)) if use_carry else char_to_world(pole_c)
             _key_loc(targets["pole" + side], pole_w, f)
 
             st = rest_info["feet"][side]

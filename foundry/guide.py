@@ -146,7 +146,10 @@ _ANIM_SKELETONS = """\
     "stride_length": 0.68, "lift_height": 0.12,
     "events": [{"frame": 0, "name": "footstep_l"}, {"frame": 15, "name": "footstep_r"}]}
  ]}
-```"""
+```
+- `elbow_pole` override: `{"R": [x,y,z], "L": [x,y,z]}` (cross-body/2H auto-biases forward).
+- `cycle` defaults: `stride_length=0.72m`, `stride_width=0.03m`, `lift_height=0.16m`, `stance_duty=0.44`, `hip_drop=0.07m`, `torso_lean=14°`.
+- Outputs: `animations.glb` strips scale & limb translation tracks; `preview.glb` keeps raw TRS + props."""
 
 _TOPIC_SECTIONS: dict[str, tuple[str, ...]] = {
     "all": (_HEADER, _SEC_1, _SEC_2_ALL, _SEC_3, _SEC_4, _SEC_5, _SEC_6),

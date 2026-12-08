@@ -130,6 +130,131 @@ BONE_MASKS: dict[str, tuple[str, ...]] = {
     "spine_head": ("spine_01", "spine_02", "spine_03", "neck", "head"),
 }
 
+# Region IDs stored in a BMesh int layer so skinning isolates anatomy cleanly.
+REG_TORSO = 0
+REG_HEAD = 1
+REG_ARM_L = 2
+REG_ARM_R = 3
+REG_LEG_L = 4
+REG_LEG_R = 5
+REG_HEM = 6
+
+REGION_BONES: dict[int, set[str]] = {
+    REG_TORSO: {"pelvis", "spine_01", "spine_02", "spine_03", "clavicle_l", "clavicle_r", "neck"},
+    REG_HEAD: {"neck", "head", "spine_03"},
+    REG_ARM_L: {"clavicle_l", "upper_arm_l", "lower_arm_l", "hand_l"},
+    REG_ARM_R: {"clavicle_r", "upper_arm_r", "lower_arm_r", "hand_r"},
+    REG_LEG_L: {"pelvis", "thigh_l", "shin_l", "foot_l", "toe_l"},
+    REG_LEG_R: {"pelvis", "thigh_r", "shin_r", "foot_r", "toe_r"},
+    REG_HEM: {"pelvis", "spine_01", "thigh_l", "thigh_r"},
+}
+
+
+def _point_seg_dist3(
+    pt: tuple[float, float, float],
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+) -> float:
+    """Euclidean distance from 3D point `pt` to segment `a -> b`."""
+    abx = b[0] - a[0]
+    aby = b[1] - a[1]
+    abz = b[2] - a[2]
+    denom = abx * abx + aby * aby + abz * abz
+    if denom < 1e-8:
+        dx, dy, dz = pt[0] - a[0], pt[1] - a[1], pt[2] - a[2]
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    t = max(0.0, min(1.0, ((pt[0] - a[0]) * abx + (pt[1] - a[1]) * aby + (pt[2] - a[2]) * abz) / denom))
+    dx = pt[0] - (a[0] + abx * t)
+    dy = pt[1] - (a[1] + aby * t)
+    dz = pt[2] - (a[2] + abz * t)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+
+def compute_region_weights(
+    co: tuple[float, float, float],
+    reg: int | None,
+    deform_bones: list[tuple[str, tuple[float, float, float], tuple[float, float, float]]],
+    hip_z: float,
+) -> list[tuple[str, float]]:
+    """Compute top-4 normalized anatomical vertex weights with L/R thigh isolation on tunic hems."""
+    allowed = REGION_BONES.get(reg) if reg is not None else None
+    drop_t = (
+        max(0.0, min(1.0, (hip_z - 0.02 - co[2]) / 0.18))
+        if (reg == REG_HEM and co[2] < hip_z - 0.02)
+        else 0.0
+    )
+    scores: list[tuple[str, float]] = []
+    for name, a, b in deform_bones:
+        if allowed is not None and name not in allowed:
+            continue
+        if allowed is None or reg == REG_HEM:
+            if name.endswith("_l") and co[0] < -0.02:
+                continue
+            if name.endswith("_r") and co[0] > 0.02:
+                continue
+        d = _point_seg_dist3(co, a, b)
+        w = 1.0 / ((d + 0.022) ** 3.6)
+        if drop_t > 0.0:
+            if name in ("thigh_l", "thigh_r"):
+                w *= 1.0 + 3.0 * drop_t
+            elif name == "spine_01":
+                w *= 1.0 - 0.85 * drop_t
+        scores.append((name, w))
+    scores.sort(key=lambda kv: kv[1], reverse=True)
+    top = scores[:4]
+    total = sum(w for _, w in top)
+    if total <= 1e-8:
+        return []
+    return [(name, w / total) for name, w in top]
+
+
+def isolate_hem_weights(weights: dict[str, float], x: float, reg: int | None) -> dict[str, float]:
+    """Post-smoothing L/R thigh isolation guard for closed tunic hems with safe pelvis fallback."""
+    if reg != REG_HEM or abs(x) <= 0.02:
+        return dict(weights)
+    drop_bone = "thigh_r" if x > 0.02 else "thigh_l"
+    if drop_bone not in weights:
+        return dict(weights)
+    kept = {k: float(v) for k, v in weights.items() if k != drop_bone and float(v) > 0.0}
+    total = sum(kept.values())
+    if total <= 1e-8:
+        return {"pelvis": 1.0}
+    return {k: v / total for k, v in kept.items()}
+
+
+def hem_loft_rings(
+    hem_style: str,
+    hip_z: float,
+    hip_clear_x: float,
+    hip_clear_y: float,
+) -> list[tuple[tuple[float, float, float], float, float, dict[str, float]]]:
+    """Return sculpted loft ring specs `(center_xyz, rx, ry, profile_opts)` for tunic/coat/skirt hems."""
+    if hem_style == "short":
+        return [
+            ((0.0, -0.012, hip_z - 0.20), hip_clear_x * 1.14, hip_clear_y * 1.22, {"square": 0.30, "glute": 0.22}),
+            ((0.0, -0.004, hip_z - 0.08), hip_clear_x * 1.07, hip_clear_y * 1.12, {"square": 0.32, "glute": 0.26}),
+            ((0.0, 0.004, hip_z + 0.03), hip_clear_x * 0.99, hip_clear_y * 0.98, {"square": 0.32}),
+        ]
+    if hem_style == "belted_skirt":
+        return [
+            ((0.0, -0.014, hip_z - 0.31), hip_clear_x * 1.24, hip_clear_y * 1.28, {"square": 0.28, "glute": 0.22}),
+            ((0.0, -0.004, hip_z - 0.15), hip_clear_x * 1.12, hip_clear_y * 1.16, {"square": 0.30, "glute": 0.26}),
+            ((0.0, 0.004, hip_z + 0.03), hip_clear_x * 1.00, hip_clear_y * 0.98, {"square": 0.32}),
+        ]
+    if hem_style == "split_coat":
+        return [
+            ((0.0, 0.014, hip_z - 0.38), hip_clear_x * 1.30, hip_clear_y * 1.24, {"square": 0.30}),
+            ((0.0, 0.010, hip_z - 0.18), hip_clear_x * 1.15, hip_clear_y * 1.12, {"square": 0.32}),
+            ((0.0, 0.004, hip_z + 0.03), hip_clear_x * 1.01, hip_clear_y * 1.00, {"square": 0.34}),
+        ]
+    if hem_style == "asym_sash":
+        return [
+            ((0.025, 0.008, hip_z - 0.25), hip_clear_x * 1.16, hip_clear_y * 1.12, {"square": 0.28}),
+            ((0.010, 0.006, hip_z - 0.10), hip_clear_x * 1.08, hip_clear_y * 1.06, {"square": 0.30}),
+            ((0.000, 0.004, hip_z + 0.02), hip_clear_x * 1.00, hip_clear_y * 0.99, {"square": 0.32}),
+        ]
+    return []
+
 
 def skeleton_fingerprint(joints: dict[str, dict]) -> str:
     """Deterministic 16-hex compatibility hash of bone hierarchy and rest-pose coordinates."""

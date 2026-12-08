@@ -184,6 +184,9 @@ def test_guide_anim_skeletons_validate_and_omitted_from_all(tmp_path, capsys):
 
     blocks_anim = re.findall(r"```json\s*\n(.*?)\n```", anim_text, flags=re.DOTALL)
     assert len(blocks_anim) == 2, f"expected 2 JSON skeletons in topic='anim', got {len(blocks_anim)}"
+    assert '"R": [x,y,z]' in anim_text
+    assert "stride_length=0.72m" in anim_text
+    assert "preview.glb" in anim_text
 
     rig_spec = json.loads(blocks_anim[0])
     assert "proportions" in rig_spec

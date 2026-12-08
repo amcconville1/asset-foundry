@@ -61,31 +61,40 @@ def evaluate_clip_qa(samples: dict, loop: bool = False, *, in_place_cycle: bool 
     # For in-place treadmill cycles, grounded feet intentionally glide backward at constant stride velocity,
     # so measure deviation from median stance velocity instead of raw world-space speed.
     max_slide = 0.0
-    for fseq in (foot_l, foot_r):
+    slide_foot: str | None = None
+    slide_frame: int | None = None
+    for fname, fseq in (("foot_l", foot_l), ("foot_r", foot_r)):
         if len(fseq) < 2:
             continue
         low_z = min(p[2] for p in fseq)
         ground_thresh = max(0.03, low_z + 0.025)
-        steps: list[tuple[float, float]] = []
+        steps: list[tuple[int, float, float]] = []
         for i in range(1, len(fseq)):
             if fseq[i - 1][2] <= ground_thresh and fseq[i][2] <= ground_thresh:
-                steps.append((fseq[i][0] - fseq[i - 1][0], fseq[i][1] - fseq[i - 1][1]))
+                steps.append((i, fseq[i][0] - fseq[i - 1][0], fseq[i][1] - fseq[i - 1][1]))
         if not steps:
             continue
         if in_place_cycle and len(steps) >= 3:
-            xs = sorted(s[0] for s in steps)
-            ys = sorted(s[1] for s in steps)
+            xs = sorted(s[1] for s in steps)
+            ys = sorted(s[2] for s in steps)
             mx, my = xs[len(xs) // 2], ys[len(ys) // 2]
-            for dx, dy in steps:
+            for frame_i, dx, dy in steps:
                 slide = math.hypot(dx - mx, dy - my)
                 if slide > max_slide:
                     max_slide = slide
+                    slide_foot = fname
+                    slide_frame = frame_i
         else:
-            for dx, dy in steps:
+            for frame_i, dx, dy in steps:
                 slide = math.hypot(dx, dy)
                 if slide > max_slide:
                     max_slide = slide
+                    slide_foot = fname
+                    slide_frame = frame_i
     foot_slide = round(max_slide, 4)
+    if max_slide <= 0.0:
+        slide_foot = None
+        slide_frame = None
 
     # Floor penetration: deepest point below z = 0
     floor_pen = round(max(0.0, -min(min_zs)), 4) if min_zs else 0.0
@@ -116,8 +125,9 @@ def evaluate_clip_qa(samples: dict, loop: bool = False, *, in_place_cycle: bool 
             f"loop seam rot {loop_rot:.1f}deg (> {LOOP_ROT_WARN_DEG}deg): match frame 0 and last pose"
         )
     if foot_slide > FOOT_SLIDE_WARN_M:
+        loc = f"{slide_foot} @ f{slide_frame}, " if (slide_foot is not None and slide_frame is not None) else ""
         warnings.append(
-            f"foot slide {foot_slide:.3f}m (> {FOOT_SLIDE_WARN_M}m): tighten stance_duty or foot planting"
+            f"foot slide {foot_slide:.3f}m ({loc}> {FOOT_SLIDE_WARN_M}m): tighten stance_duty or foot planting"
         )
     if floor_pen > FLOOR_PEN_WARN_M:
         warnings.append(
@@ -134,6 +144,8 @@ def evaluate_clip_qa(samples: dict, loop: bool = False, *, in_place_cycle: bool 
         "loop_seam_pos_m": loop_pos,
         "loop_seam_rot_deg": loop_rot,
         "foot_slide_m": foot_slide,
+        "foot_slide_frame": slide_frame,
+        "foot_slide_foot": slide_foot,
         "floor_penetration_m": floor_pen,
         "max_rot_step_deg": max_step,
         "pop_frames": pop_frames,

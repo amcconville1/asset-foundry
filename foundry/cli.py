@@ -583,6 +583,11 @@ def cmd_anim(args, profile) -> int:
     if args.check:
         rep = animator.check_anim_spec(spec, base_dir=spec_path.parent, rig_override=args.rig)
         print(f"PASS {rep['name']}: {len(rep['clips'])} clips ({rep['fps']} fps, {len(rep['poses'])} pose presets)")
+        if not rep["rig_exists"]:
+            if args.rig:
+                print(f"  warning: rig not found at {rep['rig']} (from --rig, resolved relative to CWD)")
+            else:
+                print(f"  warning: rig not found at {rep['rig']} (note: 'rig' resolves relative to spec dir {spec_path.parent}, not CWD)")
         for c in rep["clips"]:
             ev_n = len(c["events"])
             ev_txt = f", {ev_n} event{'s' if ev_n != 1 else ''}" if ev_n else ""

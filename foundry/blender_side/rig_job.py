@@ -63,7 +63,13 @@ def main():
             cfg.get("materials", {}),
             cfg.get("features") or {},
         )
-        skin_body_to_armature(body_obj, arm_obj, cfg["joints"], vert_regions)
+        skin_body_to_armature(
+            body_obj,
+            arm_obj,
+            cfg["joints"],
+            vert_regions,
+            hip_z=cfg["joints"]["pelvis"]["head"][2],
+        )
         result["skin_qa"] = measure_skin_qa(body_obj)
 
         out_glb = os.path.join(out_dir, "rig.glb")
@@ -733,46 +739,24 @@ def build_sculpted_body(
     # 4. Tunic / coat / skirt hem (always clears outer & front thigh cleanly with zero poke-through!)
     hip_clear_x = max(tw * 1.12 * hip_s, abs(joints["thigh_l"]["head"][0]) + 0.115 * thick)
     hip_clear_y = max(td * 1.04 * hip_s, 0.138 * thick)
-    if hem_style == "short":
-        _add_sculpted_loft(
-            bm, reg_layer, REG_HEM,
-            [
-                (Vector((0.0, 0.008, hip_z - 0.20)), hip_clear_x * 1.14, hip_clear_y * 1.12, {"square": 0.30, "glute": 0.22}),
-                (Vector((0.0, 0.008, hip_z - 0.08)), hip_clear_x * 1.07, hip_clear_y * 1.06, {"square": 0.32, "glute": 0.26}),
-                (Vector((0.0, 0.004, hip_z + 0.03)), hip_clear_x * 0.99, hip_clear_y * 0.98, {"square": 0.32}),
-            ],
-            idx["tunic"], segs=torso_segs, cap_start=False, smooth=smooth_cloth,
-        )
-    elif hem_style == "belted_skirt":
-        _add_sculpted_loft(
-            bm, reg_layer, REG_HEM,
-            [
-                (Vector((0.0, 0.010, hip_z - 0.31)), hip_clear_x * 1.24, hip_clear_y * 1.20, {"square": 0.28, "glute": 0.22}),
-                (Vector((0.0, 0.008, hip_z - 0.15)), hip_clear_x * 1.12, hip_clear_y * 1.10, {"square": 0.30, "glute": 0.26}),
-                (Vector((0.0, 0.004, hip_z + 0.03)), hip_clear_x * 1.00, hip_clear_y * 0.98, {"square": 0.32}),
-            ],
-            idx["tunic"], segs=torso_segs, cap_start=False, smooth=smooth_cloth,
-        )
-    elif hem_style == "split_coat":
-        _add_sculpted_loft(
-            bm, reg_layer, REG_HEM,
-            [
-                (Vector((0.0, 0.014, hip_z - 0.38)), hip_clear_x * 1.30, hip_clear_y * 1.24, {"square": 0.30}),
-                (Vector((0.0, 0.010, hip_z - 0.18)), hip_clear_x * 1.15, hip_clear_y * 1.12, {"square": 0.32}),
-                (Vector((0.0, 0.004, hip_z + 0.03)), hip_clear_x * 1.01, hip_clear_y * 1.00, {"square": 0.34}),
-            ],
-            idx["secondary"], segs=torso_segs, cap_start=False, cap_end=False, smooth=smooth_cloth, open_front_slot=True,
-        )
-    elif hem_style == "asym_sash":
-        _add_sculpted_loft(
-            bm, reg_layer, REG_HEM,
-            [
-                (Vector((0.025, 0.008, hip_z - 0.25)), hip_clear_x * 1.16, hip_clear_y * 1.12, {"square": 0.28}),
-                (Vector((0.010, 0.006, hip_z - 0.10)), hip_clear_x * 1.08, hip_clear_y * 1.06, {"square": 0.30}),
-                (Vector((0.000, 0.004, hip_z + 0.02)), hip_clear_x * 1.00, hip_clear_y * 0.99, {"square": 0.32}),
-            ],
-            idx["accent"], segs=torso_segs, cap_start=False, cap_end=False, smooth=smooth_cloth, open_front_slot=True,
-        )
+    rings = hem_loft_rings(hem_style, hip_z, hip_clear_x, hip_clear_y)
+    if rings:
+        hem_rings = [(Vector(c), rx, ry, opts) for c, rx, ry, opts in rings]
+        if hem_style in ("short", "belted_skirt"):
+            _add_sculpted_loft(
+                bm, reg_layer, REG_HEM, hem_rings,
+                idx["tunic"], segs=torso_segs, cap_start=False, smooth=smooth_cloth,
+            )
+        elif hem_style == "split_coat":
+            _add_sculpted_loft(
+                bm, reg_layer, REG_HEM, hem_rings,
+                idx["secondary"], segs=torso_segs, cap_start=False, cap_end=False, smooth=smooth_cloth, open_front_slot=True,
+            )
+        elif hem_style == "asym_sash":
+            _add_sculpted_loft(
+                bm, reg_layer, REG_HEM, hem_rings,
+                idx["accent"], segs=torso_segs, cap_start=False, cap_end=False, smooth=smooth_cloth, open_front_slot=True,
+            )
 
     # 5. Sculpted head + hair/hood
     if "head" not in hide_regions:
@@ -923,13 +907,110 @@ def build_sculpted_body(
     return obj, vert_regions
 
 
-def _point_seg_dist(pt: Vector, a: Vector, b: Vector) -> float:
-    ab = b - a
-    denom = ab.dot(ab)
+def _point_seg_dist3(
+    pt: tuple[float, float, float],
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+) -> float:
+    """Euclidean distance from 3D point `pt` to segment `a -> b`."""
+    abx = b[0] - a[0]
+    aby = b[1] - a[1]
+    abz = b[2] - a[2]
+    denom = abx * abx + aby * aby + abz * abz
     if denom < 1e-8:
-        return (pt - a).length
-    t = max(0.0, min(1.0, (pt - a).dot(ab) / denom))
-    return (pt - (a + ab * t)).length
+        dx, dy, dz = pt[0] - a[0], pt[1] - a[1], pt[2] - a[2]
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    t = max(0.0, min(1.0, ((pt[0] - a[0]) * abx + (pt[1] - a[1]) * aby + (pt[2] - a[2]) * abz) / denom))
+    dx = pt[0] - (a[0] + abx * t)
+    dy = pt[1] - (a[1] + aby * t)
+    dz = pt[2] - (a[2] + abz * t)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+
+def compute_region_weights(
+    co: tuple[float, float, float],
+    reg: int | None,
+    deform_bones: list[tuple[str, tuple[float, float, float], tuple[float, float, float]]],
+    hip_z: float,
+) -> list[tuple[str, float]]:
+    """Compute top-4 normalized anatomical vertex weights with L/R thigh isolation on tunic hems."""
+    allowed = REGION_BONES.get(reg) if reg is not None else None
+    drop_t = (
+        max(0.0, min(1.0, (hip_z - 0.02 - co[2]) / 0.18))
+        if (reg == REG_HEM and co[2] < hip_z - 0.02)
+        else 0.0
+    )
+    scores: list[tuple[str, float]] = []
+    for name, a, b in deform_bones:
+        if allowed is not None and name not in allowed:
+            continue
+        if allowed is None or reg == REG_HEM:
+            if name.endswith("_l") and co[0] < -0.02:
+                continue
+            if name.endswith("_r") and co[0] > 0.02:
+                continue
+        d = _point_seg_dist3(co, a, b)
+        w = 1.0 / ((d + 0.022) ** 3.6)
+        if drop_t > 0.0:
+            if name in ("thigh_l", "thigh_r"):
+                w *= 1.0 + 3.0 * drop_t
+            elif name == "spine_01":
+                w *= 1.0 - 0.85 * drop_t
+        scores.append((name, w))
+    scores.sort(key=lambda kv: kv[1], reverse=True)
+    top = scores[:4]
+    total = sum(w for _, w in top)
+    if total <= 1e-8:
+        return []
+    return [(name, w / total) for name, w in top]
+
+
+def isolate_hem_weights(weights: dict[str, float], x: float, reg: int | None) -> dict[str, float]:
+    """Post-smoothing L/R thigh isolation guard for closed tunic hems with safe pelvis fallback."""
+    if reg != REG_HEM or abs(x) <= 0.02:
+        return dict(weights)
+    drop_bone = "thigh_r" if x > 0.02 else "thigh_l"
+    if drop_bone not in weights:
+        return dict(weights)
+    kept = {k: float(v) for k, v in weights.items() if k != drop_bone and float(v) > 0.0}
+    total = sum(kept.values())
+    if total <= 1e-8:
+        return {"pelvis": 1.0}
+    return {k: v / total for k, v in kept.items()}
+
+
+def hem_loft_rings(
+    hem_style: str,
+    hip_z: float,
+    hip_clear_x: float,
+    hip_clear_y: float,
+) -> list[tuple[tuple[float, float, float], float, float, dict[str, float]]]:
+    """Return sculpted loft ring specs `(center_xyz, rx, ry, profile_opts)` for tunic/coat/skirt hems."""
+    if hem_style == "short":
+        return [
+            ((0.0, -0.012, hip_z - 0.20), hip_clear_x * 1.14, hip_clear_y * 1.22, {"square": 0.30, "glute": 0.22}),
+            ((0.0, -0.004, hip_z - 0.08), hip_clear_x * 1.07, hip_clear_y * 1.12, {"square": 0.32, "glute": 0.26}),
+            ((0.0, 0.004, hip_z + 0.03), hip_clear_x * 0.99, hip_clear_y * 0.98, {"square": 0.32}),
+        ]
+    if hem_style == "belted_skirt":
+        return [
+            ((0.0, -0.014, hip_z - 0.31), hip_clear_x * 1.24, hip_clear_y * 1.28, {"square": 0.28, "glute": 0.22}),
+            ((0.0, -0.004, hip_z - 0.15), hip_clear_x * 1.12, hip_clear_y * 1.16, {"square": 0.30, "glute": 0.26}),
+            ((0.0, 0.004, hip_z + 0.03), hip_clear_x * 1.00, hip_clear_y * 0.98, {"square": 0.32}),
+        ]
+    if hem_style == "split_coat":
+        return [
+            ((0.0, 0.014, hip_z - 0.38), hip_clear_x * 1.30, hip_clear_y * 1.24, {"square": 0.30}),
+            ((0.0, 0.010, hip_z - 0.18), hip_clear_x * 1.15, hip_clear_y * 1.12, {"square": 0.32}),
+            ((0.0, 0.004, hip_z + 0.03), hip_clear_x * 1.01, hip_clear_y * 1.00, {"square": 0.34}),
+        ]
+    if hem_style == "asym_sash":
+        return [
+            ((0.025, 0.008, hip_z - 0.25), hip_clear_x * 1.16, hip_clear_y * 1.12, {"square": 0.28}),
+            ((0.010, 0.006, hip_z - 0.10), hip_clear_x * 1.08, hip_clear_y * 1.06, {"square": 0.30}),
+            ((0.000, 0.004, hip_z + 0.02), hip_clear_x * 1.00, hip_clear_y * 0.99, {"square": 0.32}),
+        ]
+    return []
 
 
 def skin_body_to_armature(
@@ -937,10 +1018,13 @@ def skin_body_to_armature(
     arm: bpy.types.Object,
     joints: dict,
     vert_regions: list[int] | None = None,
+    hip_z: float | None = None,
 ) -> None:
     """Assign smooth region-aware anatomical vertex weights so limbs & torso deform cleanly."""
+    if hip_z is None:
+        hip_z = float(joints["pelvis"]["head"][2])
     deform_bones = [
-        (name, Vector(spec["head"]), Vector(spec["tail"]))
+        (name, tuple(float(c) for c in spec["head"]), tuple(float(c) for c in spec["tail"]))
         for name, spec in joints.items()
         if spec.get("deform", True)
     ]
@@ -948,29 +1032,35 @@ def skin_body_to_armature(
 
     mesh = body.data
     for v in mesh.vertices:
-        co = v.co
+        co = (v.co.x, v.co.y, v.co.z)
         reg = vert_regions[v.index] if vert_regions and v.index < len(vert_regions) else None
-        allowed = REGION_BONES.get(reg) if reg is not None else None
-        scores: list[tuple[str, float]] = []
-        for name, a, b in deform_bones:
-            if allowed is not None and name not in allowed:
-                continue
-            if allowed is None:
-                if name.endswith("_l") and co.x < -0.02:
-                    continue
-                if name.endswith("_r") and co.x > 0.02:
-                    continue
-            d = _point_seg_dist(co, a, b)
-            w = 1.0 / ((d + 0.022) ** 3.6)
-            scores.append((name, w))
-        scores.sort(key=lambda kv: kv[1], reverse=True)
-        top = scores[:4]
-        total = sum(w for _, w in top)
-        if total > 1e-8:
-            for name, w in top:
-                vgs[name].add([v.index], w / total, "REPLACE")
+        top = compute_region_weights(co, reg, deform_bones, hip_z)
+        for name, w in top:
+            vgs[name].add([v.index], w, "REPLACE")
 
     pbr_bake._smooth_and_normalize_weights(body, factor=0.40, passes=2, limit=4)
+
+    if vert_regions:
+        idx_to_name = {vg.index: vg.name for vg in body.vertex_groups}
+        for v in mesh.vertices:
+            reg = vert_regions[v.index] if v.index < len(vert_regions) else None
+            if reg != REG_HEM or abs(v.co.x) <= 0.02:
+                continue
+            cur = {
+                idx_to_name[g.group]: g.weight
+                for g in v.groups
+                if g.weight > 1e-6 and g.group in idx_to_name
+            }
+            cleaned = isolate_hem_weights(cur, v.co.x, reg)
+            if cleaned == cur:
+                continue
+            for gname in list(cur):
+                if gname not in cleaned:
+                    vgs[gname].remove([v.index])
+            for gname, w in cleaned.items():
+                if gname not in vgs:
+                    vgs[gname] = body.vertex_groups.new(name=gname)
+                vgs[gname].add([v.index], w, "REPLACE")
 
     body.parent = arm
     body.matrix_parent_inverse = arm.matrix_world.inverted()

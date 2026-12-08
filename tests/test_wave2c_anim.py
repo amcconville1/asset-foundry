@@ -1,0 +1,564 @@
+"""Tests for T-020: cross-body auto elbow poles, tunic hem skinning/clearance,
+anim --check missing-rig warning, and foot_slide_m frame attribution."""
+
+from __future__ import annotations
+
+import ast
+import json
+import math
+import struct
+from pathlib import Path
+
+import pytest
+
+from foundry import blender_run, cli
+from foundry.anim import qa, spec as anim_spec
+from foundry.rig import humanoid
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _dist3(a: list[float] | tuple[float, ...], b: list[float] | tuple[float, ...]) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def _exec_ast_defs(src_path: Path, names: set[str], extra_globals: dict | None = None) -> dict:
+    """Extract and exec top-level assignments/functions from a Blender script without importing bpy."""
+    source = src_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(src_path))
+    selected = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            selected.append(node)
+        elif isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if any(t in names for t in targets):
+                selected.append(node)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in names:
+            selected.append(node)
+    mod = ast.Module(body=selected, type_ignores=[])
+    ast.fix_missing_locations(mod)
+    ns: dict = {"math": math}
+    if extra_globals:
+        ns.update(extra_globals)
+    exec(compile(mod, str(src_path), "exec"), ns)
+    return ns
+
+
+def _function_calls(src_path: Path, func_name: str) -> set[str]:
+    source = src_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(src_path))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == func_name:
+            called: set[str] = set()
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Name):
+                        called.add(sub.func.id)
+                    elif isinstance(sub.func, ast.Attribute):
+                        called.add(sub.func.attr)
+            return called
+    raise AssertionError(f"function {func_name!r} not found in {src_path}")
+
+
+# ---------------------------------------------------------------------------
+# 1. Cross-body auto_elbow_pole & resolve_arm_pole_char
+# ---------------------------------------------------------------------------
+
+
+def test_auto_elbow_pole_behavior_symmetry_and_validation():
+    # Neutral side hand returns exact default pole
+    assert anim_spec.auto_elbow_pole("L", [-0.28, 0.15, 1.05], two_handed=False) == [-0.55, -0.55, 1.15]
+
+    # Cross-body two-handed left hand biases forward while keeping outer X sign
+    p_l = anim_spec.auto_elbow_pole("L", [0.15, 0.20, 1.05], two_handed=True)
+    assert p_l[0] == -0.55
+    assert p_l[1] > 0.0
+
+    # Right cross-body symmetry
+    p_r = anim_spec.auto_elbow_pole("R", [-0.15, 0.20, 1.05], two_handed=False)
+    assert p_r[0] == 0.55
+    assert p_r[1] > 0.0
+
+    # Invalid side raises ValueError
+    with pytest.raises(ValueError, match="unknown arm side"):
+        anim_spec.auto_elbow_pole("X", [0.0, 0.2, 1.0])
+
+
+def test_auto_elbow_pole_3d_continuity_x_and_y_sweeps():
+    # Uniform 0.04m inward_x sweep [-0.28 .. +0.20] at fwd_y=0.20 for multiple up_z values
+    xs = [round(-0.28 + 0.04 * i, 4) for i in range(13)]
+    for up_z in (0.90, 1.05, 1.25):
+        pts = [anim_spec.auto_elbow_pole("L", [x, 0.20, up_z], two_handed=True) for x in xs]
+        for a, b in zip(pts, pts[1:]):
+            assert _dist3(a, b) < 0.08, f"discontinuity in X sweep (z={up_z}): {a} -> {b}"
+
+    # Uniform 0.02m fwd_y sweep through 0.0 [-0.08 .. +0.14] at inward_x=+0.15, up_z=1.05
+    ys = [round(-0.08 + 0.02 * i, 4) for i in range(12)]
+    pts_y = [anim_spec.auto_elbow_pole("L", [0.15, y, 1.05], two_handed=True) for y in ys]
+    for a, b in zip(pts_y, pts_y[1:]):
+        assert _dist3(a, b) < 0.09, f"discontinuity in Y sweep: {a} -> {b}"
+
+
+def test_resolve_arm_pole_char_precedence_and_carry():
+    hand_cross = [0.15, 0.20, 1.05]
+
+    # Explicit per-key elbow overrides everything and does not use chest carry
+    pole, use_carry = anim_spec.resolve_arm_pole_char(
+        "L", hand_cross, elbows={"L": [-0.7, -0.2, 1.2]}, clip_poles={"L": [-0.6, -0.3, 1.1]}, two_handed=True
+    )
+    assert pole == [-0.7, -0.2, 1.2]
+    assert use_carry is False
+
+    # Explicit clip-level elbow_pole overrides auto and follows chest carry
+    pole, use_carry = anim_spec.resolve_arm_pole_char(
+        "L", hand_cross, elbows={}, clip_poles={"L": [-0.6, -0.3, 1.1]}, two_handed=True
+    )
+    assert pole == [-0.6, -0.3, 1.1]
+    assert use_carry is True
+
+    # Setting R only still auto-biases L with use_carry=True
+    pole, use_carry = anim_spec.resolve_arm_pole_char(
+        "L", hand_cross, elbows={"R": [0.7, -0.2, 1.2]}, clip_poles={"R": [0.6, -0.3, 1.1]}, two_handed=True
+    )
+    assert pole == anim_spec.auto_elbow_pole("L", hand_cross, two_handed=True)
+    assert pole[1] > 0.0
+    assert use_carry is True
+
+
+# ---------------------------------------------------------------------------
+# 2. Tunic hem skinning (compute_region_weights, isolate_hem_weights, hem_loft_rings)
+# ---------------------------------------------------------------------------
+
+
+def _default_deform_bones():
+    joints = humanoid.compute_joints(humanoid.DEFAULT_PROPORTIONS)
+    hip_z = float(joints["pelvis"]["head"][2])
+    deform = [
+        (name, tuple(float(c) for c in spec["head"]), tuple(float(c) for c in spec["tail"]))
+        for name, spec in joints.items()
+        if spec.get("deform", True)
+    ]
+    return deform, hip_z
+
+
+def test_compute_region_weights_hem_isolation_and_vertical_profile():
+    deform, hip_z = _default_deform_bones()
+
+    # Left lower front skirt: isolated to thigh_l, strictly zero thigh_r
+    wl = dict(humanoid.compute_region_weights((0.12, -0.14, hip_z - 0.18), humanoid.REG_HEM, deform, hip_z))
+    assert len(wl) <= 4
+    assert sum(wl.values()) == pytest.approx(1.0, abs=1e-6)
+    assert wl.get("thigh_r", 0.0) == 0.0
+    assert wl.get("thigh_l", 0.0) > 0.85
+    assert wl.get("thigh_l", 0.0) > wl.get("pelvis", 0.0) + wl.get("spine_01", 0.0)
+
+    # Right lower front skirt: isolated to thigh_r, strictly zero thigh_l
+    wr = dict(humanoid.compute_region_weights((-0.12, -0.14, hip_z - 0.18), humanoid.REG_HEM, deform, hip_z))
+    assert wr.get("thigh_l", 0.0) == 0.0
+    assert wr.get("thigh_r", 0.0) > 0.85
+
+    # Center lower hem: symmetric thigh_l / thigh_r blend
+    wc = dict(humanoid.compute_region_weights((0.0, -0.14, hip_z - 0.18), humanoid.REG_HEM, deform, hip_z))
+    assert abs(wc.get("thigh_l", 0.0) - wc.get("thigh_r", 0.0)) < 1e-6
+    assert wc.get("thigh_l", 0.0) + wc.get("thigh_r", 0.0) > 0.80
+
+    # Center upper hem: anchored to pelvis + spine_01
+    wu = dict(humanoid.compute_region_weights((0.0, -0.12, hip_z + 0.02), humanoid.REG_HEM, deform, hip_z))
+    torso_w = wu.get("pelvis", 0.0) + wu.get("spine_01", 0.0)
+    thigh_w = wu.get("thigh_l", 0.0) + wu.get("thigh_r", 0.0)
+    assert torso_w > thigh_w
+    assert torso_w > 0.65
+
+
+def test_isolate_hem_weights_post_smoothing_guard():
+    # Strips contralateral thigh_r on left side and re-normalizes to 1.0
+    res = humanoid.isolate_hem_weights({"thigh_l": 0.6, "pelvis": 0.2, "thigh_r": 0.2}, 0.08, humanoid.REG_HEM)
+    assert "thigh_r" not in res
+    assert sum(res.values()) == pytest.approx(1.0, abs=1e-6)
+    assert res["thigh_l"] == pytest.approx(0.75, abs=1e-6)
+    assert res["pelvis"] == pytest.approx(0.25, abs=1e-6)
+
+    # Falls back to {"pelvis": 1.0} if only contralateral thigh was present
+    fallback = humanoid.isolate_hem_weights({"thigh_r": 1.0}, 0.08, humanoid.REG_HEM)
+    assert fallback == {"pelvis": 1.0}
+
+    # Preserves midline vertices (|x| <= 0.02)
+    mid_in = {"thigh_l": 0.45, "thigh_r": 0.45, "pelvis": 0.10}
+    assert humanoid.isolate_hem_weights(mid_in, 0.01, humanoid.REG_HEM) == mid_in
+
+    # Preserves non-hem vertices
+    assert humanoid.isolate_hem_weights(mid_in, 0.08, humanoid.REG_TORSO) == mid_in
+
+
+def test_hem_loft_rings_front_clearance_and_unchanged_open_styles():
+    hip_z = 0.95
+    hx, hy = 0.22, 0.14
+
+    short_rings = humanoid.hem_loft_rings("short", hip_z, hx, hy)
+    assert len(short_rings) == 3
+    assert short_rings[0][0][1] == pytest.approx(-0.012)
+    assert short_rings[0][0][1] < 0.0
+    assert short_rings[0][2] == pytest.approx(hy * 1.22)
+
+    skirt_rings = humanoid.hem_loft_rings("belted_skirt", hip_z, hx, hy)
+    assert len(skirt_rings) == 3
+    assert skirt_rings[0][0][1] == pytest.approx(-0.014)
+    assert skirt_rings[0][0][1] < 0.0
+    assert skirt_rings[0][2] == pytest.approx(hy * 1.28)
+
+    split_rings = humanoid.hem_loft_rings("split_coat", hip_z, hx, hy)
+    assert split_rings == [
+        ((0.0, 0.014, hip_z - 0.38), hx * 1.30, hy * 1.24, {"square": 0.30}),
+        ((0.0, 0.010, hip_z - 0.18), hx * 1.15, hy * 1.12, {"square": 0.32}),
+        ((0.0, 0.004, hip_z + 0.03), hx * 1.01, hy * 1.00, {"square": 0.34}),
+    ]
+
+    sash_rings = humanoid.hem_loft_rings("asym_sash", hip_z, hx, hy)
+    assert sash_rings == [
+        ((0.025, 0.008, hip_z - 0.25), hx * 1.16, hy * 1.12, {"square": 0.28}),
+        ((0.010, 0.006, hip_z - 0.10), hx * 1.08, hy * 1.06, {"square": 0.30}),
+        ((0.000, 0.004, hip_z + 0.02), hx * 1.00, hy * 0.99, {"square": 0.32}),
+    ]
+
+    assert humanoid.hem_loft_rings("tucked", hip_z, hx, hy) == []
+
+
+# ---------------------------------------------------------------------------
+# 3. AST / exec parity & wiring checks against blender_side scripts
+# ---------------------------------------------------------------------------
+
+
+def test_anim_job_elbow_pole_parity_and_wiring():
+    anim_job_path = REPO_ROOT / "foundry" / "blender_side" / "anim_job.py"
+    ns = _exec_ast_defs(
+        anim_job_path,
+        {"DEFAULT_ELBOW_POLES", "auto_elbow_pole", "resolve_arm_pole_char"},
+    )
+    assert ns["DEFAULT_ELBOW_POLES"] == anim_spec.DEFAULT_ELBOW_POLES
+
+    samples = [
+        ("L", [-0.28, 0.15, 1.05], False),
+        ("L", [0.15, 0.20, 1.05], True),
+        ("R", [-0.15, 0.20, 1.05], False),
+        ("L", [0.05, -0.02, 0.92], True),
+    ]
+    for side, hand, two_h in samples:
+        assert ns["auto_elbow_pole"](side, hand, two_handed=two_h) == anim_spec.auto_elbow_pole(
+            side, hand, two_handed=two_h
+        )
+        assert ns["resolve_arm_pole_char"](side, hand, two_handed=two_h) == anim_spec.resolve_arm_pole_char(
+            side, hand, two_handed=two_h
+        )
+
+    assert ns["resolve_arm_pole_char"](
+        "L", [0.15, 0.20, 1.05], elbows={"L": [-0.8, 0.0, 1.1]}
+    ) == anim_spec.resolve_arm_pole_char("L", [0.15, 0.20, 1.05], elbows={"L": [-0.8, 0.0, 1.1]})
+    assert ns["resolve_arm_pole_char"](
+        "L", [0.15, 0.20, 1.05], clip_poles={"L": [-0.8, 0.0, 1.1]}
+    ) == anim_spec.resolve_arm_pole_char("L", [0.15, 0.20, 1.05], clip_poles={"L": [-0.8, 0.0, 1.1]})
+
+    calls = _function_calls(anim_job_path, "bake_ik_clip")
+    assert "resolve_arm_pole_char" in calls
+
+
+def test_rig_job_hem_helpers_parity_and_wiring():
+    rig_job_path = REPO_ROOT / "foundry" / "blender_side" / "rig_job.py"
+    ns = _exec_ast_defs(
+        rig_job_path,
+        {
+            "REG_TORSO",
+            "REG_HEAD",
+            "REG_ARM_L",
+            "REG_ARM_R",
+            "REG_LEG_L",
+            "REG_LEG_R",
+            "REG_HEM",
+            "REGION_BONES",
+            "_point_seg_dist3",
+            "compute_region_weights",
+            "isolate_hem_weights",
+            "hem_loft_rings",
+        },
+    )
+    deform, hip_z = _default_deform_bones()
+
+    for pt in (
+        (0.12, -0.14, hip_z - 0.18),
+        (-0.12, -0.14, hip_z - 0.18),
+        (0.0, -0.14, hip_z - 0.18),
+        (0.0, -0.12, hip_z + 0.02),
+    ):
+        assert ns["compute_region_weights"](pt, humanoid.REG_HEM, deform, hip_z) == humanoid.compute_region_weights(
+            pt, humanoid.REG_HEM, deform, hip_z
+        )
+
+    assert ns["isolate_hem_weights"]({"thigh_l": 0.6, "thigh_r": 0.4}, 0.08, humanoid.REG_HEM) == (
+        humanoid.isolate_hem_weights({"thigh_l": 0.6, "thigh_r": 0.4}, 0.08, humanoid.REG_HEM)
+    )
+    for style in ("tucked", "short", "belted_skirt", "split_coat", "asym_sash"):
+        assert ns["hem_loft_rings"](style, hip_z, 0.22, 0.14) == humanoid.hem_loft_rings(style, hip_z, 0.22, 0.14)
+
+    skin_calls = _function_calls(rig_job_path, "skin_body_to_armature")
+    assert "compute_region_weights" in skin_calls
+    assert "isolate_hem_weights" in skin_calls
+
+    body_calls = _function_calls(rig_job_path, "build_sculpted_body")
+    assert "hem_loft_rings" in body_calls
+
+
+# ---------------------------------------------------------------------------
+# 4. foundry anim --check missing-rig warning
+# ---------------------------------------------------------------------------
+
+
+def test_anim_check_warns_on_missing_rig_and_stays_clean_when_present(tmp_path, capsys):
+    spec_file = tmp_path / "anim.json"
+    spec_file.write_text(
+        json.dumps({
+            "name": "walk_test",
+            "rig": "missing_rig.glb",
+            "fps": 30,
+            "clips": [{"name": "Walk", "kind": "cycle", "frames": 24}],
+        }),
+        encoding="utf-8",
+    )
+
+    # Missing spec-relative rig warns and returns 0
+    rc = cli.main(["anim", str(spec_file), "--check"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "warning: rig not found" in out
+    assert "relative to spec dir" in out
+
+    # Missing --rig override warns with CWD note and returns 0
+    missing_override = tmp_path / "override_missing.glb"
+    rc = cli.main(["anim", str(spec_file), "--check", "--rig", str(missing_override)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "warning: rig not found" in out
+    assert "from --rig, resolved relative to CWD" in out
+
+    # Existing rig prints no missing-rig warning
+    (tmp_path / "missing_rig.glb").write_bytes(b"glTF")
+    rc = cli.main(["anim", str(spec_file), "--check"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "warning: rig not found" not in out
+
+
+# ---------------------------------------------------------------------------
+# 5. evaluate_clip_qa foot_slide_m foot & frame attribution
+# ---------------------------------------------------------------------------
+
+
+def test_evaluate_clip_qa_foot_slide_attribution_raw_in_place_and_zero():
+    # Raw branch (in_place_cycle=False): slide on foot_r at later-sample frame i=3
+    raw_samples = {
+        "pelvis_pos": [[0, 0, 0.95]] * 5,
+        "foot_l_pos": [[0.1, 0.0, 0.01]] * 5,
+        "foot_r_pos": [
+            [-0.1, 0.0, 0.01],
+            [-0.1, 0.0, 0.01],
+            [-0.1, 0.0, 0.01],
+            [-0.1, 0.09, 0.01],  # i=3 slide = 0.09m
+            [-0.1, 0.09, 0.01],
+        ],
+        "hand_r_pos": [[0, 0, 1.1]] * 5,
+        "min_z": [0.01] * 5,
+        "bone_quats": {},
+    }
+    res_raw = qa.evaluate_clip_qa(raw_samples, loop=False, in_place_cycle=False)
+    assert res_raw["foot_slide_foot"] == "foot_r"
+    assert res_raw["foot_slide_frame"] == 3
+    assert any("(foot_r @ f3" in w for w in res_raw["qa_warnings"])
+
+    # in_place_cycle=True branch: constant stance velocity (-0.02/frame) with outlier jump at i=4 on foot_l
+    cyc_samples = {
+        "pelvis_pos": [[0, 0, 0.95]] * 6,
+        "foot_l_pos": [
+            [0.1, 0.00, 0.01],
+            [0.1, -0.02, 0.01],
+            [0.1, -0.04, 0.01],
+            [0.1, -0.06, 0.01],
+            [0.1, -0.18, 0.01],  # i=4 delta=-0.12 vs median=-0.02 -> slide=0.10m
+            [0.1, -0.20, 0.01],
+        ],
+        "foot_r_pos": [
+            [-0.1, 0.00, 0.01],
+            [-0.1, -0.02, 0.01],
+            [-0.1, -0.04, 0.01],
+            [-0.1, -0.06, 0.01],
+            [-0.1, -0.08, 0.01],
+            [-0.1, -0.10, 0.01],
+        ],
+        "hand_r_pos": [[0, 0, 1.1]] * 6,
+        "min_z": [0.01] * 6,
+        "bone_quats": {},
+    }
+    res_cyc = qa.evaluate_clip_qa(cyc_samples, loop=False, in_place_cycle=True)
+    assert res_cyc["foot_slide_foot"] == "foot_l"
+    assert res_cyc["foot_slide_frame"] == 4
+    assert any("(foot_l @ f4" in w for w in res_cyc["qa_warnings"])
+
+    # Zero-slide trajectory sets both to None
+    zero_samples = {
+        "pelvis_pos": [[0, 0, 0.95]] * 4,
+        "foot_l_pos": [[0.1, 0.0, 0.01]] * 4,
+        "foot_r_pos": [[-0.1, 0.0, 0.01]] * 4,
+        "hand_r_pos": [[0, 0, 1.1]] * 4,
+        "min_z": [0.01] * 4,
+        "bone_quats": {},
+    }
+    res_zero = qa.evaluate_clip_qa(zero_samples, loop=False, in_place_cycle=False)
+    assert res_zero["foot_slide_m"] == 0.0
+    assert res_zero["foot_slide_frame"] is None
+    assert res_zero["foot_slide_foot"] is None
+
+
+# ---------------------------------------------------------------------------
+# 6. Optional Blender integration check for all 3 visual fixes
+# ---------------------------------------------------------------------------
+
+
+def _has_blender() -> bool:
+    try:
+        blender_run.find()
+        return True
+    except blender_run.BlenderMissing:
+        return False
+
+
+def _read_glb_accessor(doc: dict, bin_data: bytes, acc_idx: int) -> list[tuple]:
+    acc = doc["accessors"][acc_idx]
+    bv = doc["bufferViews"][acc["bufferView"]]
+    offset = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    count = acc["count"]
+    ctype = acc["componentType"]
+    fmt_map = {5126: ("f", 4), 5123: ("H", 2), 5121: ("B", 1), 5125: ("I", 4)}
+    fmt, csize = fmt_map[ctype]
+    ncomp = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[acc["type"]]
+    stride = bv.get("byteStride") or (ncomp * csize)
+    out = []
+    for i in range(count):
+        vals = struct.unpack_from(f"<{ncomp}{fmt}", bin_data, offset + i * stride)
+        if acc.get("normalized"):
+            scale = 255.0 if ctype == 5121 else (65535.0 if ctype == 5123 else 1.0)
+            vals = tuple(v / scale for v in vals)
+        out.append(vals)
+    return out
+
+
+def _parse_glb(path: Path) -> tuple[dict, bytes]:
+    data = path.read_bytes()
+    _magic, _ver, _total = struct.unpack_from("<III", data, 0)
+    json_len, _jtype = struct.unpack_from("<II", data, 12)
+    doc = json.loads(data[20 : 20 + json_len].decode("utf-8"))
+    bin_off = 20 + json_len
+    bin_len, _btype = struct.unpack_from("<II", data, bin_off)
+    bin_data = data[bin_off + 8 : bin_off + 8 + bin_len]
+    return doc, bin_data
+
+
+@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path):
+    rig_dir = tmp_path / "rig"
+    rig_spec = tmp_path / "rig.json"
+    rig_spec.write_text(
+        json.dumps({"name": "hem_hero", "features": {"hem_style": "short"}}),
+        encoding="utf-8",
+    )
+    assert cli.main(["rig", str(rig_spec), "--out", str(rig_dir), "--no-render"]) == 0
+    rig_rep = json.loads((rig_dir / "rig_report.json").read_text(encoding="utf-8"))
+    assert rig_rep["skin_qa"]["unweighted_verts"] == 0
+    assert rig_rep["skin_qa"]["over_4_verts"] == 0
+
+    hip_z = float(rig_rep["proportions"]["hip_height"])
+    doc, bin_data = _parse_glb(rig_dir / "rig.glb")
+    nodes = doc["nodes"]
+    skin_joints = [nodes[j]["name"] for j in doc["skins"][0]["joints"]]
+    thigh_l_idx = skin_joints.index("thigh_l")
+    thigh_r_idx = skin_joints.index("thigh_r")
+
+    tunic_prim = None
+    materials = doc.get("materials") or []
+    for mesh in doc.get("meshes") or []:
+        for prim in mesh.get("primitives") or []:
+            mat_i = prim.get("material")
+            if mat_i is not None and materials[mat_i].get("name") == "tunic":
+                tunic_prim = prim
+                break
+    assert tunic_prim is not None, "tunic primitive not found in exported rig.glb"
+
+    positions = _read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["POSITION"])
+    joints0 = _read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["JOINTS_0"])
+    weights0 = _read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["WEIGHTS_0"])
+
+    left_checked = 0
+    right_checked = 0
+    front_z_vals: list[float] = []
+    for (x, y_gltf, z_gltf), js, ws in zip(positions, joints0, weights0):
+        # glTF Y-up: y_gltf == Blender Z, z_gltf == -Blender Y (forward)
+        wmap: dict[int, float] = {}
+        for j, w in zip(js, ws):
+            if w > 0.0:
+                wmap[j] = wmap.get(j, 0.0) + w
+        if hip_z - 0.22 <= y_gltf <= hip_z - 0.08:
+            if x > 0.03:
+                left_checked += 1
+                assert wmap.get(thigh_r_idx, 0.0) == 0.0, f"left hem vert {(x, y_gltf, z_gltf)} leaked thigh_r={wmap.get(thigh_r_idx)}"
+            elif x < -0.03:
+                right_checked += 1
+                assert wmap.get(thigh_l_idx, 0.0) == 0.0, f"right hem vert {(x, y_gltf, z_gltf)} leaked thigh_l={wmap.get(thigh_l_idx)}"
+        if hip_z - 0.22 <= y_gltf <= hip_z - 0.17:
+            front_z_vals.append(z_gltf)
+
+    assert left_checked > 0 and right_checked > 0
+    assert front_z_vals and max(front_z_vals) > 0.17, f"front hem extent too shallow: {max(front_z_vals):.4f}m"
+
+    # Bake Auto vs OldDefault two-handed walk cycles in one foundry anim call
+    anim_dir = tmp_path / "anim"
+    anim_spec_file = tmp_path / "anim.json"
+    base_clip = {
+        "kind": "cycle",
+        "frames": 24,
+        "loop": True,
+        "stride_length": 0.56,
+        "stance_duty": 0.52,
+        "lift_height": 0.12,
+        "carry_hand_r": [0.22, 0.21, 1.16],
+        "carry_aim_r": [0.28, 0.20, 0.94],
+        "two_handed_grip": 0.14,
+    }
+    anim_spec_file.write_text(
+        json.dumps({
+            "name": "two_hand_compare",
+            "rig": str(rig_dir / "rig.glb"),
+            "fps": 30,
+            "clips": [
+                {"name": "Auto", **base_clip},
+                {"name": "OldDefault", **base_clip, "elbow_pole": {"L": [-0.55, -0.55, 1.15]}},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    assert cli.main(["anim", str(anim_spec_file), "--out", str(anim_dir), "--no-render"]) == 0
+
+    anim_rep = json.loads((anim_dir / "anim_report.json").read_text(encoding="utf-8"))
+    auto_rep = next(c for c in anim_rep["clips"] if c["name"] == "Auto")
+    assert auto_rep["reach_warnings"] == []
+    assert auto_rep["qa"]["qa_warnings"] == []
+
+    assert cli.main(["anim-check", str(rig_dir / "rig.glb"), str(anim_dir / "animations.glb")]) == 0
+
+    raw_res = json.loads((anim_dir / "result.json").read_text(encoding="utf-8"))
+    by_name = {c["name"]: c for c in raw_res["clips"]}
+    auto_elb = by_name["Auto"]["qa_samples"]["elbow_l_pos"]
+    old_elb = by_name["OldDefault"]["qa_samples"]["elbow_l_pos"]
+    assert len(auto_elb) == 25 and len(old_elb) == 25
+    mean_y_auto = sum(p[1] for p in auto_elb) / len(auto_elb)
+    mean_y_old = sum(p[1] for p in old_elb) / len(old_elb)
+    # In Blender world space, -Y is forward, so smaller Y is strictly more forward
+    assert mean_y_auto <= mean_y_old - 0.05, (
+        f"Auto left elbow not moved forward enough: mean_y_auto={mean_y_auto:.4f}, mean_y_old={mean_y_old:.4f}"
+    )

@@ -20,6 +20,59 @@ VALID_KINDS = {"poses", "cycle", "swing", "additive", "retarget", "compose"}
 VALID_ROOT_MOTION = {"in_place", "extract_root"}
 VALID_LAYER_MODES = {"override", "additive"}
 
+DEFAULT_ELBOW_POLES: dict[str, list[float]] = {
+    "R": [0.55, -0.55, 1.15],
+    "L": [-0.55, -0.55, 1.15],
+}
+
+
+def auto_elbow_pole(
+    side: str,
+    hand_c: list[float] | tuple[float, ...],
+    *,
+    two_handed: bool = False,
+) -> list[float]:
+    """Compute a C0-continuous character-space elbow pole that auto-biases forward/outward on cross-body reach."""
+    if side not in ("L", "R"):
+        raise ValueError(f"unknown arm side {side!r}; use 'L' or 'R'")
+    inward_x = float(hand_c[0]) if side == "L" else -float(hand_c[0])
+    fwd_y = float(hand_c[1])
+    up_z = float(hand_c[2])
+
+    t_y = max(0.0, min(1.0, (fwd_y + 0.05) / 0.15))
+    t_x = (
+        max(0.0, min(1.0, (inward_x + 0.24) / 0.44))
+        if two_handed
+        else max(0.0, min(1.0, (inward_x + 0.14) / 0.34))
+    )
+    t = t_x * t_y
+    if t <= 0.0:
+        return list(DEFAULT_ELBOW_POLES[side])
+
+    x_sign = -1.0 if side == "L" else 1.0
+    target_z = min(1.12, max(0.88, up_z - 0.05))
+    pole_y = -0.55 + t * 0.65
+    pole_z = 1.15 + t * (target_z - 1.15)
+    return [round(x_sign * 0.55, 4), round(pole_y, 4), round(pole_z, 4)]
+
+
+def resolve_arm_pole_char(
+    side: str,
+    hand_c: list[float] | tuple[float, ...],
+    *,
+    elbows: dict | None = None,
+    clip_poles: dict | None = None,
+    two_handed: bool = False,
+) -> tuple[list[float], bool]:
+    """Resolve character-space elbow pole and whether it follows chest `carry` transform."""
+    if side not in ("L", "R"):
+        raise ValueError(f"unknown arm side {side!r}; use 'L' or 'R'")
+    if elbows and side in elbows:
+        return [float(c) for c in elbows[side]], False
+    if clip_poles and side in clip_poles:
+        return [float(c) for c in clip_poles[side]], True
+    return auto_elbow_pole(side, hand_c, two_handed=two_handed), True
+
 RETARGET_PRESETS: dict[str, dict[str, str]] = {
     "universal": {
         "root": "root", "pelvis": "pelvis",
