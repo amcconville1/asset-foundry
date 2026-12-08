@@ -350,3 +350,122 @@ def compose_compare(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path, optimize=True)
     return out_path
+
+
+def compose_lineup(
+    renders_dir: Path,
+    out_path: Path,
+    title: str,
+    subtitle: str = "",
+    cell_px: int | None = None,
+) -> Path:
+    """Compose a 2x2 studio lineup sheet from `renders_dir/{front,three_quarter,rear_three_quarter,top_three_quarter}.png`."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError as exc:
+        raise RuntimeError("Pillow is required for lineup sheets; install with: pip install pillow") from exc
+
+    rdir = Path(renders_dir)
+    panels = [
+        ("front", "Front (Relative Scale)"),
+        ("three_quarter", "Hero 3/4"),
+        ("rear_three_quarter", "Rear 3/4"),
+        ("top_three_quarter", "Elevated 3/4"),
+    ]
+    loaded = []
+    max_side = 0
+    for key, label in panels:
+        p = rdir / f"{key}.png"
+        if p.is_file():
+            im = Image.open(p).convert("RGB")
+            max_side = max(max_side, im.width, im.height)
+            loaded.append((label, im))
+        else:
+            loaded.append((label, None))
+    if max_side == 0:
+        raise FileNotFoundError(f"no lineup renders found in {rdir}")
+
+    size = min(1024, cell_px if cell_px is not None else max_side)
+    pad = 12
+    hdr = 44 if subtitle else 28
+    w = pad * 3 + size * 2
+    h = hdr + pad * 2 + (LABEL_H + size) * 2
+    canvas = Image.new("RGB", (w, h), BG)
+    draw = ImageDraw.Draw(canvas)
+    draw.text((pad, 6), title, fill=FG)
+    if subtitle:
+        draw.text((pad, 24), subtitle, fill=(175, 180, 190))
+
+    for idx, (label, im) in enumerate(loaded):
+        col, row = idx % 2, idx // 2
+        x = pad + col * (size + pad)
+        y = hdr + row * (LABEL_H + size + pad)
+        draw.text((x + 4, y + 2), label, fill=FG)
+        if im is not None:
+            if im.size != (size, size):
+                im = im.resize((size, size), Image.Resampling.LANCZOS)
+            canvas.paste(im, (x, y + LABEL_H))
+
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(dest, optimize=True)
+    return dest
+
+
+def compose_diff(
+    pairs: list[tuple[str, Path, Path]],
+    out_path: Path,
+    blend: float = 0.5,
+) -> Path:
+    """Compose a multi-row `Before | After [| Overlay]` visual diff sheet with aspect-safe overlays."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError as exc:
+        raise RuntimeError("Pillow is required for diff sheets; install with: pip install pillow") from exc
+
+    if not pairs:
+        raise ValueError("compose_diff requires at least one image pair")
+    b_val = float(blend)
+    if not (0.0 <= b_val <= 1.0):
+        raise ValueError(f"blend: must be between 0.0 and 1.0, got {blend!r}")
+
+    show_overlay = 0.0 < b_val < 1.0
+    pad = 10
+    rows_rendered: list[tuple[int, int, list[tuple[str, object]]]] = []
+
+    for view_name, before_path, after_path in pairs:
+        b_im = Image.open(before_path).convert("RGB")
+        a_im = Image.open(after_path).convert("RGB")
+        if a_im.height != b_im.height:
+            new_w = max(1, round(a_im.width * b_im.height / max(a_im.height, 1)))
+            a_panel = a_im.resize((new_w, b_im.height), Image.Resampling.LANCZOS)
+        else:
+            a_panel = a_im
+        row_panels: list[tuple[str, object]] = [
+            (f"{view_name}: Before", b_im),
+            (f"{view_name}: After", a_panel),
+        ]
+        if show_overlay:
+            ov = Image.blend(b_im, fit_inside(a_im, b_im.size, bg=BG), b_val)
+            row_panels.append((f"{view_name}: Overlay ({int(round(b_val * 100))}%)", ov))
+        row_w = pad + sum(im.width + pad for _, im in row_panels)
+        rows_rendered.append((row_w, b_im.height, row_panels))
+
+    canvas_w = max(rw for rw, _, _ in rows_rendered)
+    canvas_h = pad + sum(LABEL_H + rh + pad for _, rh, _ in rows_rendered)
+    canvas = Image.new("RGB", (canvas_w, canvas_h), BG)
+    draw = ImageDraw.Draw(canvas)
+
+    y = pad
+    for _, rh, row_panels in rows_rendered:
+        x = pad
+        for label, im in row_panels:
+            draw.text((x + 4, y + 2), label, fill=FG)
+            canvas.paste(im, (x, y + LABEL_H))
+            x += im.width + pad
+        y += LABEL_H + rh + pad
+
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(dest, optimize=True)
+    return dest

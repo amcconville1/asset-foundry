@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import anim as animator, assemble as assembler, blender_run, build as builder, guide as guider, parts as registry, profile as prof, recipe as rec, rig as rigger, rounds, sheet as sheet_mod, style as styler
+from . import anim as animator, assemble as assembler, blender_run, build as builder, guide as guider, lineup as lineuper, parts as registry, profile as prof, recipe as rec, rig as rigger, rounds, sheet as sheet_mod, style as styler
 from .bench import __main__ as bench_cli
 from .catalog import Catalog, CatalogError, parse_round
 from .review.server import DEFAULT_PORT
@@ -81,6 +81,26 @@ def main(argv: list[str] | None = None) -> int:
     cmp_p.add_argument("--out", required=True, help="output comparison PNG path")
     cmp_p.add_argument("--blend", type=float, default=0.5, help="overlay blend factor 0..1 (0 disables overlay)")
     cmp_p.add_argument("--stack", default="auto", help="panel layout: auto, horizontal, vertical")
+
+    lu_p = sub.add_parser("lineup", parents=[sub_common], help="ground-align multiple .glb assets at 1:1 scale, print metrics, and render a 2x2 sheet")
+    lu_p.add_argument("inputs", nargs="+", help=".glb files or build directories containing model.glb")
+    lu_p.add_argument("--out", default=None, help="output 2x2 lineup sheet PNG (required unless --no-render)")
+    lu_p.add_argument("--size", type=int, default=768, help="per-panel render size in pixels (default 768)")
+    lu_p.add_argument("--engine", default="eevee", help="render engine: eevee, cycles, workbench (default eevee)")
+    lu_p.add_argument("--gap", type=float, default=0.25, help="spacing fraction of widest/deepest asset (default 0.25)")
+    lu_p.add_argument("--cols", type=int, default=4, help="maximum assets per row (default 4)")
+    lu_p.add_argument("--front", default="+y", help="asset front axis: plus-y, minus-y, +y, -y (default +y)")
+    lu_p.add_argument("--allow-bounds-drift", action="store_true", help="skip post-import Blender bounds drift check")
+    lu_p.add_argument("--title", default=None, help="override sheet title")
+    lu_p.add_argument("--no-render", action="store_true", help="print comparative metrics table only (no Blender)")
+    lu_p.add_argument("--json", action="store_true", help="print JSON output")
+
+    df_p = sub.add_parser("diff", parents=[sub_common], help="compare two builds, .glb files, or renders quantitatively and visually")
+    df_p.add_argument("before", help="before .glb, build directory, or image")
+    df_p.add_argument("after", help="after .glb, build directory, or image")
+    df_p.add_argument("--out", default=None, help="optional output visual diff sheet PNG")
+    df_p.add_argument("--blend", type=float, default=0.5, help="overlay blend factor 0..1 (0 disables overlay)")
+    df_p.add_argument("--json", action="store_true", help="print JSON output")
 
     n = sub.add_parser("new", parents=[sub_common], help="start a collection: one asset you want, in rounds")
     n.add_argument("collection")
@@ -211,7 +231,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "bench":
         return bench_cli.run_args(args, prog="foundry bench")
     commands = {"build": cmd_build, "check": cmd_check, "parts": cmd_parts, "doctor": cmd_doctor, "guide": cmd_guide,
-                "compare": cmd_compare, "new": cmd_new, "brief": cmd_brief, "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
+                "compare": cmd_compare, "lineup": cmd_lineup, "diff": cmd_diff, "new": cmd_new, "brief": cmd_brief,
+                "round": cmd_round, "status": cmd_status, "feedback": cmd_feedback,
                 "export": cmd_export, "review": cmd_review, "rig": cmd_rig, "concept-rig": cmd_concept_rig,
                 "anim": cmd_anim, "anim-check": cmd_anim_check, "assemble": cmd_assemble, "style": cmd_style, "eval": cmd_eval}
     try:
@@ -340,6 +361,51 @@ def cmd_compare(args, profile) -> int:
         Path(args.render), Path(args.reference), Path(args.out), blend=args.blend, stack=args.stack
     )
     print(f"wrote comparison: {out}")
+    return 0
+
+
+def cmd_lineup(args, profile) -> int:
+    try:
+        res = lineuper.render_lineup(
+            [Path(p) for p in args.inputs],
+            Path(args.out) if args.out else None,
+            size=args.size,
+            engine=args.engine,
+            gap_frac=args.gap,
+            cols=args.cols,
+            front=args.front,
+            title=args.title,
+            render=not args.no_render,
+            check_bounds=not args.allow_bounds_drift,
+            blender=profile.blender,
+        )
+    except RuntimeError as e:
+        print(f"error: {e}")
+        return 1
+    if args.json:
+        print(json.dumps(res, indent=1))
+    else:
+        print(lineuper.format_lineup_table(res["layout"]))
+        if res.get("out"):
+            print(f"wrote lineup sheet: {res['out']}")
+    return 0
+
+
+def cmd_diff(args, profile) -> int:
+    try:
+        res = lineuper.diff_assets(
+            Path(args.before),
+            Path(args.after),
+            out_path=Path(args.out) if args.out else None,
+            blend=args.blend,
+        )
+    except RuntimeError as e:
+        print(f"error: {e}")
+        return 1
+    if args.json:
+        print(json.dumps(res, indent=1))
+    else:
+        print(lineuper.format_diff_summary(res))
     return 0
 
 

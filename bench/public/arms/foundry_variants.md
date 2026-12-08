@@ -13,6 +13,8 @@ tool: several different takes on the same brief, as a reviewer would want to cho
 - Each variant must differ in outline, proportion or choice of parts, not only in size or
   colour. Variants whose silhouettes match another's, even turned to face another way, count
   once. The "Deliverables" section below says where the `.glb` files go and how many are wanted.
+- Use `foundry lineup <v1.glb...> --out mockup.png` to inspect comparative metrics and render a
+  combined side-by-side 1:1 turnaround mockup of the variants.
 - Every variant must meet the case's limits on its own, and the round as a whole must be
   judged good enough, for its variants to count.
 - Do as much as you can through the foundry. Where it cannot do something you need, you may

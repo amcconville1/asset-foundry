@@ -12,6 +12,8 @@ Build a **matching set of assets** with **asset-foundry**, a recipe-based 3D ass
 - The assets in the set are one family: they share a colour palette, a level of detail (similar
   triangles per metre of height) and a style of construction, while each is its own object.
   The "Deliverables" section below says where each `.glb` goes.
+- Use `foundry lineup <a.glb...> --out mockup.png` to inspect comparative metrics (`tris/m`,
+  `tri_density_cv`, grounding) and render a combined side-by-side 1:1 turnaround mockup of the set.
 - Every asset must meet the case's limits on its own; a set is scored only when all of them
   do and the set as a whole is judged good enough.
 - Do as much as you can through the foundry. Where it cannot do something you need, you may

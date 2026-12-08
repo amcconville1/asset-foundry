@@ -26,6 +26,8 @@ _SEC_2_ALL = """\
 - `foundry build recipe.json --out dir --export-only`  # native GLB 2.0 without Blender (falls back for bake/bevel/skin)
 - `foundry build recipe.json --out dir --no-render`  # pure-Python stats/rules only (no Blender, no GLB)
 - `foundry compare render.png ref.png --out cmp.png [--stack auto|horizontal|vertical]`  # side-by-side + overlay diff against reference
+- `foundry lineup <a.glb...> --out sheet.png [--no-render]`  # 1:1 ground-aligned 2x2 sheet + metrics
+- `foundry diff <before> <after> [--out diff.png]`  # GLB/build/image geometry + visual delta
 - `foundry rig spec.json --out dir [--rom]`  # 29-bone humanoid rig.glb + turnaround.png
 - `foundry assemble manifest.json --out dir`  # parallel recipe builds + join rig/attachments -> model.glb
 - `foundry anim spec.json --out dir [--rig r.glb] [--still-frame N]`  # bake clips + optional EEVEE pose.png
@@ -40,7 +42,9 @@ _SEC_2_PROPS = """\
 - `foundry build recipe.json --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
 - `foundry build recipe.json --out dir --export-only`  # native GLB 2.0 without Blender (falls back for bake/bevel/skin)
 - `foundry build recipe.json --out dir --no-render`  # pure-Python stats/rules only (no Blender, no GLB)
-- `foundry compare render.png ref.png --out cmp.png [--stack auto|horizontal|vertical]`  # side-by-side + overlay diff against reference"""
+- `foundry compare render.png ref.png --out cmp.png [--stack auto|horizontal|vertical]`  # side-by-side + overlay diff against reference
+- `foundry lineup <a.glb...> --out sheet.png [--no-render]`  # 1:1 ground-aligned 2x2 sheet + metrics
+- `foundry diff <before> <after> [--out diff.png]`  # GLB/build/image geometry + visual delta"""
 
 _SEC_2_ANIM = """\
 ## 2. Commands

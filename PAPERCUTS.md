@@ -223,6 +223,7 @@ project names, paths, lore, or emails).
 - **Resolution:** Auto-framed `foundry build` views (when family `extent` is unset) now use camera-projected bounding-box extents (`projected_extent` / `view_extent` in `foundry/sheet.py` and `foundry/blender_side/job.py`), and `foundry compare` uses aspect-preserving overlay fitting (`fit_inside`) with `--stack auto|horizontal|vertical` without upscaling narrower renders.
 
 ### PC-28 — Missing `foundry diff` (revision verification) and multi-asset set/round presentation sheet command
-- **Status:** open | **Hits:** 1 | **Area:** cli | **Added:** 2026-12-06
+- **Status:** done | **Hits:** 1 | **Area:** cli | **Added:** 2026-12-06 | **Closed:** 2026-12-07
 - **Symptom:** When revising an asset against an earlier build or presenting a matching set/round of variants, there is no built-in `foundry diff` command to compare before/after renders and stats, nor a standalone multi-asset presentation sheet command outside `foundry round new`.
 - **Workaround used:** Composed side-by-side comparison strips and multi-asset contact sheets with ad-hoc Pillow scripts.
+- **Resolution:** Added pure-Python GLB inspection, relative-scale layout, and revision diff in `foundry/lineup.py`, studio lineup renderer `foundry/blender_side/lineup_job.py`, `sheet.compose_lineup`/`sheet.compose_diff`, and CLI commands `foundry lineup` and `foundry diff`.
