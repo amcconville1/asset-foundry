@@ -18,6 +18,27 @@ FG = (230, 230, 230)
 BAD = (240, 110, 100)
 GOOD = (140, 210, 140)
 
+_SAFE_LABEL_MAP = {
+    "\u2014": "-",
+    "\u2013": "-",
+    "\u00d7": "x",
+    "\u00b0": " deg",
+    "\u2026": "...",
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u00a0": " ",
+}
+
+
+def safe_label(text: str) -> str:
+    """Normalize common Unicode punctuation and replace remaining non-ASCII chars with '?' for Pillow's bitmap font."""
+    return "".join(
+        _SAFE_LABEL_MAP[ch] if ch in _SAFE_LABEL_MAP else (ch if ord(ch) <= 127 else "?")
+        for ch in str(text)
+    )
+
 
 def screen_pixels(size_m: float, distance: float, fov_deg: float, screen_h: int) -> float:
     """How many pixels `size_m` metres covers on a screen `screen_h` tall, seen from
@@ -118,7 +139,7 @@ def compose(out_dir: Path, report: dict, family: dict, views: dict) -> Path:
             break
         tall = _ink_height(on_screen)
         shown, zoom = _fit(on_screen, cell_px)
-        draw.text((x + 4, y + 2), f"{name} {v['distance']:g} m: {tall} px tall" + (f" (shown x{zoom})" if zoom > 1 else ""), fill=FG)
+        draw.text((x + 4, y + 2), safe_label(f"{name} {v['distance']:g} m: {tall} px tall" + (f" (shown x{zoom})" if zoom > 1 else "")), fill=FG)
         cell = Image.new("L", (cell_px, cell_px), 255)
         cell.paste(shown, ((cell_px - shown.width) // 2, (cell_px - shown.height) // 2))
         sheet.paste(cell.convert("RGB"), (x, y + LABEL_H))
@@ -162,14 +183,14 @@ def _header(draw, report: dict, family: dict, width: int) -> None:
     tris = f"{st['tris']} tris" + (f" / {budget}" if budget else "")
     size = " x ".join(f"{v:.2f}" for v in st["size"]) + " m"
     failed = [r["rule"] for r in report["rules"] if not r["ok"]]
-    draw.text((8, 4), f"{report['name']}   {report['family']}   {tris}   {size}", fill=FG)
-    draw.text((8, 4 + LABEL_H), "rules: all pass" if not failed else "FAILED: " + ", ".join(failed), fill=GOOD if not failed else BAD)
+    draw.text((8, 4), safe_label(f"{report['name']}   {report['family']}   {tris}   {size}"), fill=FG)
+    draw.text((8, 4 + LABEL_H), safe_label("rules: all pass" if not failed else "FAILED: " + ", ".join(failed)), fill=GOOD if not failed else BAD)
 
 
 def _cell(sheet, draw, path: Path, label: str, x: int, y: int, cell_px: int = CELL) -> None:
     from PIL import Image
 
-    draw.text((x + 4, y + 2), label, fill=FG)
+    draw.text((x + 4, y + 2), safe_label(label), fill=FG)
     if path.exists():
         img = Image.open(path).convert("RGB").resize((cell_px, cell_px), Image.Resampling.LANCZOS)
         sheet.paste(img, (x, y + LABEL_H))
@@ -214,7 +235,7 @@ def compose_round(round_dir: Path, variant_ids: list[str]) -> Path | None:
         ok = bool(rep.get("ok"))
         tris = (rep.get("stats") or {}).get("tris", "?")
         status = "PASS" if ok else "FAIL"
-        draw.text((x + 4, y + 4), f"{vid}  {status}  {tris} tris", fill=GOOD if ok else BAD)
+        draw.text((x + 4, y + 4), safe_label(f"{vid}  {status}  {tris} tris"), fill=GOOD if ok else BAD)
         if tq.is_file():
             im = Image.open(tq).convert("RGB").resize((img_px, img_px), Image.Resampling.LANCZOS)
             sheet.paste(im, (x, y + LABEL_H))
@@ -254,14 +275,14 @@ def compose_mockup(out_dir: Path, title: str, subtitle: str = "", cell_px: int |
     h = hdr + pad * 2 + (LABEL_H + size) * 2
     canvas = Image.new("RGB", (w, h), BG)
     draw = ImageDraw.Draw(canvas)
-    draw.text((pad, 6), title, fill=FG)
+    draw.text((pad, 6), safe_label(title), fill=FG)
     if subtitle:
-        draw.text((pad, 24), subtitle, fill=(175, 180, 190))
+        draw.text((pad, 24), safe_label(subtitle), fill=(175, 180, 190))
     for idx, (label, im) in enumerate(loaded):
         col, row = idx % 2, idx // 2
         x = pad + col * (size + pad)
         y = hdr + row * (LABEL_H + size + pad)
-        draw.text((x + 4, y + 2), label, fill=FG)
+        draw.text((x + 4, y + 2), safe_label(label), fill=FG)
         if im is not None:
             if im.size != (size, size):
                 im = im.resize((size, size), Image.Resampling.LANCZOS)
@@ -318,7 +339,7 @@ def compose_compare(
         y = 0
         for label, im in panels:
             x = (canvas_w - im.width) // 2
-            draw.text((x + 4, y + 2), label, fill=FG)
+            draw.text((x + 4, y + 2), safe_label(label), fill=FG)
             canvas.paste(im, (x, y + LABEL_H))
             y += LABEL_H + im.height + pad
     else:
@@ -342,7 +363,7 @@ def compose_compare(
         draw = ImageDraw.Draw(canvas)
         x = pad
         for label, im in panels:
-            draw.text((x + 4, 2), label, fill=FG)
+            draw.text((x + 4, 2), safe_label(label), fill=FG)
             canvas.paste(im, (x, LABEL_H))
             x += im.width + pad
 
@@ -392,15 +413,15 @@ def compose_lineup(
     h = hdr + pad * 2 + (LABEL_H + size) * 2
     canvas = Image.new("RGB", (w, h), BG)
     draw = ImageDraw.Draw(canvas)
-    draw.text((pad, 6), title, fill=FG)
+    draw.text((pad, 6), safe_label(title), fill=FG)
     if subtitle:
-        draw.text((pad, 24), subtitle, fill=(175, 180, 190))
+        draw.text((pad, 24), safe_label(subtitle), fill=(175, 180, 190))
 
     for idx, (label, im) in enumerate(loaded):
         col, row = idx % 2, idx // 2
         x = pad + col * (size + pad)
         y = hdr + row * (LABEL_H + size + pad)
-        draw.text((x + 4, y + 2), label, fill=FG)
+        draw.text((x + 4, y + 2), safe_label(label), fill=FG)
         if im is not None:
             if im.size != (size, size):
                 im = im.resize((size, size), Image.Resampling.LANCZOS)
@@ -460,7 +481,7 @@ def compose_diff(
     for _, rh, row_panels in rows_rendered:
         x = pad
         for label, im in row_panels:
-            draw.text((x + 4, y + 2), label, fill=FG)
+            draw.text((x + 4, y + 2), safe_label(label), fill=FG)
             canvas.paste(im, (x, y + LABEL_H))
             x += im.width + pad
         y += LABEL_H + rh + pad

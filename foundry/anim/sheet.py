@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..sheet import safe_label
+
 BG = (30, 32, 36)
 ROW_BG = (38, 41, 46)
 FG = (232, 232, 232)
@@ -95,8 +97,8 @@ def compose_anim_sheet(out_dir: Path, report: dict, cell_px: int = 240) -> Path 
         qa_warns = (clip.get("qa") or {}).get("qa_warnings") or []
         total_warns = len(reach_warns) + len(qa_warns)
         warn_txt = f"  WARN({total_warns})" if total_warns else ""
-        header = f"{clip['name']}  [{tag} · {loop_txt} · {dur:.2f}s{cf_txt}{ev_txt}]{warn_txt}"
-        sdraw.text((pad, 5), header, fill=WARN if total_warns else GOOD)
+        header = f"{clip['name']}  [{tag} | {loop_txt} | {dur:.2f}s{cf_txt}{ev_txt}]{warn_txt}"
+        sdraw.text((pad, 5), safe_label(header), fill=WARN if total_warns else GOOD)
 
         arc_by_view = clip.get("arc_uv") or {}
         for r_idx, (vname, frames) in enumerate(view_rows):
@@ -111,7 +113,7 @@ def compose_anim_sheet(out_dir: Path, report: dict, cell_px: int = 240) -> Path 
                         _draw_arc_overlay(im, arc_uv, cf)
                     strip_img.paste(im, (fx, ry))
                 vtag = f"{vname} " if len(view_rows) > 1 else ""
-                sdraw.text((fx + 4, ry + cell_px + 2), f"{vtag}f{finfo['frame']} ({finfo['time_s']:.2f}s)", fill=DIM)
+                sdraw.text((fx + 4, ry + cell_px + 2), safe_label(f"{vtag}f{finfo['frame']} ({finfo['time_s']:.2f}s)"), fill=DIM)
 
         strip_path = strips_dir / f"{clip['name']}.png"
         strip_img.save(strip_path, optimize=True)
@@ -122,7 +124,7 @@ def compose_anim_sheet(out_dir: Path, report: dict, cell_px: int = 240) -> Path 
     sheet = Image.new("RGB", (max_w, total_h), BG)
     draw = ImageDraw.Draw(sheet)
     title = f"{report.get('name', 'animations')}   ({len(rendered_clips)} clips, {report.get('fps', 30)} fps)"
-    draw.text((pad, 8), title, fill=FG)
+    draw.text((pad, 8), safe_label(title), fill=FG)
 
     y = header_h
     for strip_img in per_clip_imgs:

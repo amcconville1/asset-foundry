@@ -256,3 +256,98 @@ def test_compose_compare_auto_horizontal_overrides_blend_and_invalid_stack(tmp_p
     assert cli.main(["compare", str(sq_ren), str(wide_ref), "--out", str(cli_h), "--stack", "horizontal"]) == 0
     im_cli_h = Image.open(cli_h)
     assert im_cli_h.width > im_cli_h.height
+
+
+def test_safe_label_normalizes_punctuation_and_forces_ascii():
+    assert sheet.safe_label("Keep Set — 2×3 45° ‘ok’ … Ω") == "Keep Set - 2x3 45 deg 'ok' ... ?"
+    for sample in (
+        "plain ASCII 123",
+        "en–dash “quoted”\u00a0space",
+        "日本語 café ☕ — 90° × 2…",
+    ):
+        cleaned = sheet.safe_label(sample)
+        assert cleaned.isascii(), f"non-ASCII output for {sample!r}: {cleaned!r}"
+    assert sheet.safe_label("en–dash “quoted”\u00a0space") == 'en-dash "quoted" space'
+
+
+def test_all_sheet_composers_draw_strictly_ascii_labels(tmp_path, monkeypatch):
+    pil_draw = pytest.importorskip("PIL.ImageDraw")
+    pil_img = pytest.importorskip("PIL.Image")
+    from foundry.anim import sheet as anim_sheet
+
+    non_ascii = "Lantern — 2×3 45°"
+    recorded: list[str] = []
+    orig_text = pil_draw.ImageDraw.text
+
+    def spy_text(self, xy, text, *args, **kwargs):
+        recorded.append(str(text))
+        return orig_text(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(pil_draw.ImageDraw, "text", spy_text)
+
+    # 1. sheet.compose (_header, _cell, silhouette labels)
+    c_dir = tmp_path / "build"
+    (c_dir / "renders").mkdir(parents=True)
+    for name in ("front", "side", "back", "three_quarter", "top", "wire", "scale", "silhouette"):
+        pil_img.new("RGB", (64, 64), (120, 120, 120)).save(c_dir / "renders" / f"{name}.png")
+    report = {
+        "name": non_ascii,
+        "family": "prop — test",
+        "stats": {"tris": 42, "size": [0.3, 0.3, 0.5]},
+        "rules": [{"rule": "check — 1", "ok": False}],
+    }
+    sheet.compose(c_dir, report, {"tri_budget": 500, "sheet_cell": 120}, {"near — 3m": {"distance": 3.0, "fov": 60.0, "screen_h": 1080}})
+
+    # 2. sheet.compose_round
+    r_dir = tmp_path / "round"
+    v_dir = r_dir / non_ascii
+    (v_dir / "renders").mkdir(parents=True)
+    (v_dir / "report.json").write_text('{"ok": true, "stats": {"tris": 12}}', encoding="utf-8")
+    pil_img.new("RGB", (64, 64), (100, 100, 100)).save(v_dir / "renders" / "three_quarter.png")
+    pil_img.new("RGB", (64, 64), (255, 255, 255)).save(v_dir / "renders" / "silhouette.png")
+    sheet.compose_round(r_dir, [non_ascii])
+
+    # 3. sheet.compose_mockup
+    sheet.compose_mockup(c_dir, title=non_ascii, subtitle="Sub — 90°", cell_px=64)
+
+    # 4. sheet.compose_compare (both horizontal and vertical)
+    ren_p = c_dir / "renders" / "front.png"
+    ref_p = c_dir / "renders" / "back.png"
+    sheet.compose_compare(ren_p, ref_p, tmp_path / "cmp_h.png", stack="horizontal")
+    sheet.compose_compare(ren_p, ref_p, tmp_path / "cmp_v.png", stack="vertical")
+
+    # 5. sheet.compose_lineup
+    l_dir = tmp_path / "lineup_renders"
+    l_dir.mkdir()
+    for name in ("front", "three_quarter", "rear_three_quarter", "top_three_quarter"):
+        pil_img.new("RGB", (64, 64), (90, 110, 130)).save(l_dir / f"{name}.png")
+    sheet.compose_lineup(l_dir, tmp_path / "lineup.png", title=non_ascii, subtitle="Set — 2×3", cell_px=64)
+
+    # 6. sheet.compose_diff
+    sheet.compose_diff([(non_ascii, ren_p, ref_p)], tmp_path / "diff.png", blend=0.5)
+
+    # 7. anim_sheet.compose_anim_sheet
+    a_dir = tmp_path / "anim"
+    (a_dir / "frames").mkdir(parents=True)
+    pil_img.new("RGB", (64, 64), (80, 90, 100)).save(a_dir / "frames" / "f0.png")
+    anim_report = {
+        "name": non_ascii,
+        "fps": 30,
+        "clips": [
+            {
+                "name": non_ascii,
+                "kind": "cycle",
+                "loop": True,
+                "duration_s": 1.0,
+                "strip_frames": [{"view": "3/4 — hero", "frame": 0, "time_s": 0.0, "file": "frames/f0.png"}],
+                "extra_views": {
+                    "side — 90°": [{"view": "side — 90°", "frame": 0, "time_s": 0.0, "file": "frames/f0.png"}]
+                },
+            }
+        ],
+    }
+    anim_sheet.compose_anim_sheet(a_dir, anim_report, cell_px=64)
+
+    assert len(recorded) >= 20
+    assert all(txt.isascii() for txt in recorded), [t for t in recorded if not t.isascii()]
+    assert any("Lantern - 2x3 45 deg" in txt for txt in recorded)

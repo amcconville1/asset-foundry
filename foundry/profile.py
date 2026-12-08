@@ -125,9 +125,10 @@ class Profile:
         raw_fam = self.families.get(name, {})
         fam = {**DEFAULT_FAMILY, **raw_fam}
         is_srgb = fam.get("tint_space") == "srgb"
+        raw_tints = raw_fam.get("region_tints", {})
         user_tints = {
             k: (srgb_to_linear(v) if is_srgb else list(v))
-            for k, v in raw_fam.get("region_tints", {}).items()
+            for k, v in raw_tints.items()
         }
         fam["region_tints"] = {**DEFAULT_TINTS, **user_tints}
         fam["region_max_share"] = dict(fam.get("region_max_share") or {})
@@ -140,6 +141,8 @@ class Profile:
                 for ck in ("base", "edge", "emission", "tint"):
                     if ck in c and isinstance(c[ck], list):
                         c[ck] = srgb_to_linear(c[ck])
+            if isinstance(c.get("base"), list) and len(c["base"]) == 3 and reg not in raw_tints:
+                fam["region_tints"][reg] = list(c["base"])
             merged_mats[reg] = {**merged_mats.get(reg, dict(DEFAULT_MATERIALS["base"])), **c}
         fam["region_materials"] = merged_mats
         fam["_user_region_materials"] = sorted(user_mat_names)

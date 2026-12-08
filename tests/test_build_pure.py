@@ -528,6 +528,129 @@ def test_mesh_stats_tris_per_m_and_cli_summary(tmp_path):
 def test_every_example_recipe_builds_closed(path):
     st = built(json.loads(path.read_text(encoding="utf-8")))
     assert st["open_edges"] == 0 and st["inside_out_parts"] == [] and st["degenerate_tris"] == 0
+    assert st["welded_nonmanifold_edges"] == 0 and st["welded_seam_parts"] == []
+
+
+def test_welded_seam_detection_catches_flush_stacked_lathe_parts():
+    flush = {
+        "family": "prop",
+        "name": "stacked",
+        "parts": [
+            {
+                "id": "lower",
+                "part": "lathe",
+                "sides": 8,
+                "profile": [[0.0, 0.0], [0.06, 0.0], [0.06, 0.12], [0.0, 0.12]],
+            },
+            {
+                "id": "upper",
+                "part": "lathe",
+                "at": "lower.top",
+                "sides": 8,
+                "profile": [[0.0, 0.0], [0.06, 0.0], [0.05, 0.10], [0.0, 0.10]],
+            },
+        ],
+    }
+    st = built(flush)
+    assert st["nonmanifold_edges"] == 0
+    assert st["welded_nonmanifold_edges"] > 0
+    assert ["lower", "upper"] in st["welded_seam_parts"]
+    res = {r.rule: r for r in rules.check(st, {})}
+    assert not res["manifold"].ok
+    assert res["manifold"].value == st["welded_nonmanifold_edges"]
+    assert "lower" in res["manifold"].fix and "upper" in res["manifold"].fix
+
+    # Varying upper's seam radius by +0.002 m resolves the welded seam
+    varied_r = copy.deepcopy(flush)
+    varied_r["parts"][1]["profile"][1][0] = 0.062
+    st_r = built(varied_r)
+    assert st_r["welded_nonmanifold_edges"] == 0
+    assert st_r["welded_seam_parts"] == []
+    assert {r.rule: r for r in rules.check(st_r, {})}["manifold"].ok
+
+    # Shifting upper down by 0.001 m also resolves the welded seam
+    shifted_z = copy.deepcopy(flush)
+    shifted_z["parts"][1]["offset"] = [0.0, 0.0, -0.001]
+    st_z = built(shifted_z)
+    assert st_z["welded_nonmanifold_edges"] == 0
+    assert st_z["welded_seam_parts"] == []
+    assert {r.rule: r for r in rules.check(st_z, {})}["manifold"].ok
+
+
+def test_welded_seam_exempts_open_regions():
+    # Three separate triangles meeting at coincident welded edge (0,0,0)-(1,0,0) on region "leaf"
+    verts = [
+        (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+        (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, -1.0, 0.0),
+        (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0),
+    ]
+    faces = [(0, 1, 2), (3, 4, 5), (6, 7, 8)]
+    mesh = geom.Mesh(verts=verts, faces=faces, regions=["leaf", "leaf", "leaf"])
+    asm = rec.Assembly(
+        "cards",
+        "prop",
+        mesh,
+        [
+            rec.PlacedPart("card_a", "block", "leaf", Frame(), range(0, 2), {}, {}, {}),
+            rec.PlacedPart("card_b", "block", "leaf", Frame(), range(2, 3), {}, {}, {}),
+        ],
+    )
+    st_solid = stats.mesh_stats(asm)
+    assert st_solid["nonmanifold_edges"] == 0
+    assert st_solid["welded_nonmanifold_edges"] == 1
+    assert st_solid["welded_seam_parts"] == [["card_a", "card_b"]]
+
+    st_open = stats.mesh_stats(asm, open_regions={"leaf"})
+    assert st_open["welded_nonmanifold_edges"] == 0
+    assert st_open["welded_seam_parts"] == []
+
+
+def test_weld_verts_matches_bench_measure_weld():
+    from foundry.bench import measure
+
+    verts = [
+        (0.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0),          # exact coincident
+        (5e-6, 0.0, 0.0),         # within 1e-5
+        (1.1e-5, 0.0, 0.0),       # transitive chain via 5e-6 (6e-6 apart)
+        (2e-5, 0.0, 0.0),         # 9e-6 from 1.1e-5 (chains)
+        (5e-5, 0.0, 0.0),         # separate cluster (> 1e-5 away)
+        (5e-5, 2e-5, 0.0),        # outside 1e-5 from (5e-5, 0, 0)
+        (5e-5, 2e-5 + 5e-6, 0.0), # within 1e-5 of previous
+    ]
+    for tol in (1e-5, 0.0):
+        assert stats._weld_verts(verts, tol) == measure._weld(verts, tol)
+    w = stats._weld_verts(verts, 1e-5)
+    assert w[0] == w[1] == w[2]
+    assert w[5] != w[6]
+    assert w[6] == w[7]
+
+
+def test_rules_manifold_compat_with_synthetic_stats_and_combined_fix():
+    synthetic = {
+        "tris": 12,
+        "size": [0.2, 0.2, 0.2],
+        "open_edges": 0,
+        "nonmanifold_edges": 0,
+        "loose_verts": 0,
+        "degenerate_tris": 0,
+        "inside_out_parts": [],
+        "sockets": [],
+    }
+    res = {r.rule: r for r in rules.check(synthetic, {})}
+    assert res["manifold"].ok and res["manifold"].value == 0
+
+    both = {
+        **synthetic,
+        "nonmanifold_edges": 2,
+        "welded_nonmanifold_edges": 8,
+        "welded_seam_parts": [["cap", "ring"]],
+    }
+    res_both = {r.rule: r for r in rules.check(both, {})}
+    assert not res_both["manifold"].ok
+    assert res_both["manifold"].value == 2
+    assert "more than two faces" in res_both["manifold"].fix
+    assert "cap+ring" in res_both["manifold"].fix
 
 
 # --- rules: one broken recipe per rule ------------------------------------
@@ -677,6 +800,41 @@ def test_profile_rejects_unknown_top_and_family_keys(tmp_path):
 def test_example_profile_loads_cleanly():
     p = prof.load(Path(__file__).parent.parent / "examples" / "profile.toml")
     assert "weapon" in p.families and "prop" in p.families
+
+
+def test_profile_syncs_explicit_material_base_into_region_tints(tmp_path):
+    cfg = tmp_path / "profile.toml"
+    cfg.write_text(
+        '[family.prop]\n'
+        'tint_space = "srgb"\n'
+        '[family.prop.region_materials.gold]\n'
+        'base = [0.91, 0.73, 0.30]\n'
+        'metallic = 0.9\n'
+        '[family.prop.region_materials.metal]\n'
+        'roughness = 0.25\n',
+        encoding="utf-8",
+    )
+    fam = prof.load(cfg).family("prop")
+    expected_gold = prof.srgb_to_linear([0.91, 0.73, 0.30])
+    assert fam["region_tints"]["gold"] == pytest.approx(expected_gold)
+    assert fam["region_tints"]["gold"] == pytest.approx(fam["region_materials"]["gold"]["base"])
+    # Non-base override must NOT copy DEFAULT_MATERIALS["metal"]["base"] over DEFAULT_TINTS["metal"]
+    assert fam["region_tints"]["metal"] == prof.DEFAULT_TINTS["metal"]
+
+    # Explicit region_tints still takes precedence over region_materials.base
+    cfg_override = tmp_path / "override.toml"
+    cfg_override.write_text(
+        '[family.prop]\n'
+        'tint_space = "srgb"\n'
+        '[family.prop.region_tints]\n'
+        'gold = [0.2, 0.3, 0.4]\n'
+        '[family.prop.region_materials.gold]\n'
+        'base = [0.91, 0.73, 0.30]\n',
+        encoding="utf-8",
+    )
+    fam_ov = prof.load(cfg_override).family("prop")
+    assert fam_ov["region_tints"]["gold"] == pytest.approx(prof.srgb_to_linear([0.2, 0.3, 0.4]))
+    assert fam_ov["region_materials"]["gold"]["base"] == pytest.approx(expected_gold)
 
 
 # --- round contact sheet --------------------------------------------------

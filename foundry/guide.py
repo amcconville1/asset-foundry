@@ -94,7 +94,7 @@ Inside `my_parts.py`:
 _SEC_5 = """\
 ## 5. Materials, Shading & Views (`profile.toml` -> `[family.<name>]`)
 - `tint_space = "srgb"` recommended for sRGB RGB triples (default `"linear"` renders noticeably paler on sRGB values).
-- `region_tints = { metal = [0.7, 0.72, 0.76], ... }` (unlisted regions warn and fall back to grey).
+- `region_tints = { metal = [0.7, 0.72, 0.76], ... }` (optional when `region_materials.<reg>.base` is set; unlisted regions warn and fall back to grey).
 - `region_materials.<reg>` works on both plain export (`bake = false`) and `--bake`:
     `base`, `edge`, `tint` (multiplies `texture`), `metallic`, `roughness`, `rough_min`, `rough_max`, `coat_weight`, `alpha`, `alpha_mode` (`"OPAQUE"|"MASK"|"BLEND"`), `alpha_cutoff`, `double_sided` (`double_sided` or MASK/BLEND auto-exempts open cards), `emission` ([r,g,b]), `emission_strength`, `texture`, `normal_map`, `roughness_map`, `uv_scale` ([u, v]), `kind`, `bump_scale`, `bump_strength`.
 - Translucent glass: set `alpha` (e.g. `0.45`) + `alpha_mode = "BLEND"` with `render_engine = "eevee"` (workbench renders opaque).

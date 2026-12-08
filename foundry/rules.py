@@ -22,8 +22,7 @@ def check(stats: dict, family: dict) -> list[Result]:
         _tri_budget(stats, family),
         Result("closed", family.get("allow_open", False) or stats["open_edges"] == 0, stats["open_edges"], 0,
                "a part has a hole: a section with fewer than 3 points, or a custom part that doesn't close"),
-        Result("manifold", stats["nonmanifold_edges"] == 0, stats["nonmanifold_edges"], 0,
-               "an edge is shared by more than two faces: two stations in one sweep at the same place"),
+        _manifold(stats),
         Result("no_loose_verts", stats["loose_verts"] == 0, stats["loose_verts"], 0,
                "a custom part leaves unused vertices; drop them"),
         Result("no_degenerate", stats["degenerate_tris"] == 0, stats["degenerate_tris"], 0,
@@ -35,6 +34,28 @@ def check(stats: dict, family: dict) -> list[Result]:
     out.extend(_size(stats, family))
     out.extend(_style_geometry(stats, family))
     return out
+
+
+def _manifold(stats: dict) -> Result:
+    nm = stats["nonmanifold_edges"]
+    wnm = stats.get("welded_nonmanifold_edges", 0)
+    ok = nm == 0 and wnm == 0
+    value = nm if nm > 0 else wnm
+    base_fix = "an edge is shared by more than two faces: two stations in one sweep at the same place"
+    seams = stats.get("welded_seam_parts") or []
+    seam_desc = ", ".join("+".join(group) for group in seams)
+    where = f" between parts {seam_desc}" if seam_desc else ""
+    if nm == 0 and wnm > 0:
+        fix = (
+            f"coincident welded cap/seam edges{where} ({wnm} welded non-manifold edges): "
+            "vary radius slightly (e.g. 1-2 mm) or offset Z by 0.5 mm "
+            "(offsetting Z splits into separate components)"
+        )
+    elif nm > 0 and wnm > 0:
+        fix = f"{base_fix}; also {wnm} welded non-manifold seam edges{where}"
+    else:
+        fix = base_fix
+    return Result("manifold", ok, value, 0, fix)
 
 
 def _degenerate_fix(stats: dict) -> str:
