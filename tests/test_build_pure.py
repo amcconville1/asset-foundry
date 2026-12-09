@@ -394,6 +394,208 @@ def test_lathe_flat_front_and_radius_mode_alignment():
     assert len(top_front6) == 2 and top_front6[0][0] == pytest.approx(-top_front6[1][0])
 
 
+def test_lathe_wall_min_z_stemmed_goblet_and_inner_anchors():
+    goblet_profile = [
+        [0.0, 0.0],
+        [0.08, 0.0],    # stepped foot
+        [0.08, 0.02],
+        [0.05, 0.02],   # horizontal step in foot
+        [0.03, 0.05],
+        [0.035, 0.09],  # knop overhang
+        [0.02, 0.11],   # r = 0.035 -> 0.02
+        [0.02, 0.18],   # narrow stem r = 0.02
+        [0.06, 0.20],   # wide bowl z = 0.18..0.32
+        [0.10, 0.26],
+        [0.11, 0.32],
+        [0.0, 0.32],
+    ]
+    recipe = {
+        "family": "prop",
+        "name": "stemmed_goblet",
+        "parts": [
+            {
+                "id": "cup",
+                "part": "lathe",
+                "sides": 16,
+                "wall": 0.008,
+                "wall_min_z": 0.20,
+                "profile": goblet_profile,
+            }
+        ],
+    }
+    asm = rec.assemble(recipe)
+    st = stats.mesh_stats(asm)
+    assert st["open_edges"] == 0
+    assert st["nonmanifold_edges"] == 0
+    assert st["welded_nonmanifold_edges"] == 0
+    assert st["inside_out_parts"] == []
+    assert st["loose_verts"] == 0
+    assert st["parts"] == 1
+    assert {r.rule: r for r in rules.check(st, {})}["normals_out"].ok is True
+
+    placed_cup = asm.parts[0]
+    assert placed_cup.anchors["inner_base"].origin[2] == pytest.approx(0.20)
+    assert placed_cup.anchors["inner_rim"].origin[2] == pytest.approx(0.32)
+
+    axis_above_base = [
+        v for v in asm.mesh.verts if abs(v[0]) < 1e-6 and abs(v[1]) < 1e-6 and v[2] > 1e-6
+    ]
+    assert len(axis_above_base) == 1
+    assert axis_above_base[0][2] == pytest.approx(0.20)
+    assert asm.mesh.bounds()[0][2] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    ("cup_params", "expected_floor_h"),
+    [
+        (
+            {
+                "sides": 16,
+                "wall": 0.01,
+                "wall_min_z": 0.0,
+                "profile": [[0.0, 0.0], [0.06, 0.0], [0.06, 0.12], [0.0, 0.12]],
+            },
+            0.01,
+        ),
+        (
+            {
+                "sides": 16,
+                "wall": 0.008,
+                "wall_min_z": 0.20,
+                "profile": [
+                    [0.0, 0.0],
+                    [0.08, 0.0],
+                    [0.08, 0.02],
+                    [0.05, 0.02],
+                    [0.035, 0.09],
+                    [0.02, 0.11],
+                    [0.02, 0.18],
+                    [0.06, 0.20],
+                    [0.10, 0.26],
+                    [0.11, 0.32],
+                    [0.0, 0.32],
+                ],
+            },
+            0.20,
+        ),
+    ],
+)
+def test_lathe_child_attached_at_inner_base_sits_upright_at_floor(cup_params, expected_floor_h):
+    recipe = {
+        "family": "prop",
+        "name": "vessel_with_insert",
+        "parts": [
+            {"id": "cup", "part": "lathe", **cup_params},
+            {
+                "id": "insert",
+                "part": "block",
+                "at": "cup.inner_base",
+                "size": [0.02, 0.02, 0.04],
+            },
+        ],
+    }
+    asm = rec.assemble(recipe)
+    child = next(p for p in asm.parts if p.id == "insert")
+    assert child.frame.z == pytest.approx((0.0, 0.0, 1.0))
+    assert child.frame.origin[2] == pytest.approx(expected_floor_h)
+    child_vert_ids = {vi for fi in child.faces for vi in asm.mesh.faces[fi]}
+    child_min_z = min(asm.mesh.verts[vi][2] for vi in child_vert_ids)
+    assert child_min_z == pytest.approx(expected_floor_h)
+
+
+def test_lathe_solid_inner_anchors_and_negative_z_auto_hollow():
+    spec = parts.load()["lathe"]
+    ctx = parts.Ctx(__import__("random").Random(0), "base")
+
+    solid_prof = [[0.0, 0.05], [0.06, 0.05], [0.06, 0.25], [0.0, 0.25]]
+    solid = spec.build({**spec.defaults(), "profile": solid_prof, "wall": 0.0, "wall_min_z": 0.15}, ctx)
+    assert solid.anchors["inner_base"].origin == pytest.approx((0.0, 0.0, 0.05))
+    assert solid.anchors["inner_base"].z == pytest.approx((0.0, 0.0, 1.0))
+    assert solid.anchors["inner_rim"].origin == pytest.approx((0.0, 0.0, 0.25))
+    assert solid.anchors["inner_rim"].z == pytest.approx((0.0, 0.0, 1.0))
+
+    neg_prof = [[0.0, -0.20], [0.06, -0.20], [0.06, -0.05], [0.0, -0.05]]
+    neg_hollow = spec.build({**spec.defaults(), "profile": neg_prof, "sides": 16, "wall": 0.01}, ctx)
+    st = _mesh_stats_only(neg_hollow.mesh)
+    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0 and st["inside_out_parts"] == []
+    assert neg_hollow.anchors["inner_base"].origin[2] == pytest.approx(-0.19)
+    assert neg_hollow.anchors["inner_base"].origin[2] < 0.0
+    assert neg_hollow.anchors["inner_rim"].origin[2] == pytest.approx(-0.05)
+
+
+def test_lathe_wall_min_z_pinch_fallback_and_validation_errors():
+    spec = parts.load()["lathe"]
+    ctx = parts.Ctx(__import__("random").Random(0), "base")
+
+    # Pinch fallback: r0 <= wall, wall_min_z falls where r_at <= wall on expanding segment
+    wall = 0.025
+    pinch_prof = [
+        [0.0, 0.0],
+        [0.02, 0.0],
+        [0.02, 0.18],
+        [0.10, 0.26],
+        [0.11, 0.32],
+        [0.0, 0.32],
+    ]
+    out_pinch = spec.build(
+        {**spec.defaults(), "profile": pinch_prof, "sides": 16, "wall": wall, "wall_min_z": 0.182},
+        ctx,
+    )
+    t_cross = (wall - 0.02) / (0.10 - 0.02)
+    h_cross = 0.18 + t_cross * (0.26 - 0.18)
+    expected_floor = h_cross + wall * 0.25
+    assert out_pinch.anchors["inner_base"].origin[2] == pytest.approx(expected_floor)
+    st_pinch = _mesh_stats_only(out_pinch.mesh)
+    assert st_pinch["open_edges"] == 0 and st_pinch["nonmanifold_edges"] == 0
+    assert st_pinch["inside_out_parts"] == []
+
+    # Vertical near-wall stem: r0 == r1 == wall + 5e-5 crossing wall_min_z -> actionable ValueError, no ZeroDivisionError
+    near_r = 0.02 + 5e-5
+    near_prof = [
+        [0.0, 0.0],
+        [near_r, 0.0],
+        [near_r, 0.25],
+        [0.08, 0.32],
+        [0.0, 0.32],
+    ]
+    with pytest.raises(ValueError, match="insufficient clearance"):
+        spec.build(
+            {**spec.defaults(), "profile": near_prof, "sides": 12, "wall": 0.02, "wall_min_z": 0.15},
+            ctx,
+        )
+
+    # wall_min_z >= top_z raises ValueError
+    for bad_z in (0.32, 0.40):
+        with pytest.raises(ValueError, match="lathe wall_min_z must be below the top rim height"):
+            spec.build(
+                {**spec.defaults(), "profile": pinch_prof, "sides": 12, "wall": 0.01, "wall_min_z": bad_z},
+                ctx,
+            )
+
+    # Negative wall_min_z rejected by recipe.check
+    neg_recipe = {
+        "family": "prop",
+        "name": "bad_min_z",
+        "parts": [
+            {"id": "c", "part": "lathe", "wall": 0.01, "wall_min_z": -0.05, "profile": pinch_prof}
+        ],
+    }
+    errs = rec.check(neg_recipe)
+    assert any("wall_min_z" in e and "minimum 0.0" in e for e in errs)
+
+
+def test_ring_parts_doc_mentions_auto_oriented_outward_and_brief_cap(capsys):
+    rc_ring = cli.main(["parts", "ring"])
+    assert rc_ring == 0
+    ring_out = capsys.readouterr().out
+    assert "auto-oriented outward" in ring_out
+
+    rc_brief = cli.main(["parts", "--brief"])
+    assert rc_brief == 0
+    brief_out = capsys.readouterr().out
+    assert len(brief_out) < 3_500
+
+
 # --- recipes --------------------------------------------------------------
 
 def test_same_recipe_and_seed_build_the_same_mesh():

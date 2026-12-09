@@ -22,14 +22,27 @@ def ends(height: float) -> dict[str, Frame]:
     }
 
 
+def _interp_radius_at_z(seg_pts: list, target_h: float, default_r: float) -> float:
+    for (r_a, h_a), (r_b, h_b) in zip(seg_pts, seg_pts[1:]):
+        if h_a <= target_h <= h_b and h_b > h_a:
+            u = (target_h - h_a) / (h_b - h_a)
+            return r_a + u * (r_b - r_a)
+    return default_r
+
+
 @part("lathe", "any", "A profile turned round the z axis: pommels, bottles, pots, pillars, rings.",
       [Param("profile", [[0.0, 0.0], [0.05, 0.02], [0.05, 0.08], [0.0, 0.1]],
              "[[radius, height], ...] from the base up; a radius of 0 closes the end to a point", "points"),
        Param("sides", 8, "sides round the axis", "int", 3, 64),
        Param("wall", 0.0, "hollow top-open vessel radial wall thickness in metres; 0 = solid", "float", 0.0),
+       Param("wall_min_z", 0.0, "minimum z height in metres where hollowing starts (> 0 for stemmed vessels; 0 = auto from base)", "float", 0.0),
        Param("radius_mode", "corner", "'corner' (vertex radius) | 'flat' (flat-to-flat radius)", "str"),
        Param("flat_front", False, "align a flat face toward +y for any side count", "bool")],
-      {"base": "below the first profile point, facing down", "top": "above the last", "mid": "half height"},
+      {"base": "below the first profile point, facing down",
+       "top": "above the last",
+       "mid": "half height",
+       "inner_base": "inside floor centre when wall > 0 (base height when solid; use slight embed offset if stacking parts)",
+       "inner_rim": "inner rim height when wall > 0 (top height when solid)"},
       [Axis("height", "z", None, "base to top")])
 def lathe(p: dict, ctx: Ctx) -> Built:
     profile = p["profile"]
@@ -38,6 +51,7 @@ def lathe(p: dict, ctx: Ctx) -> Built:
     radius_mode = p["radius_mode"]
     flat_front = p["flat_front"]
     geom.regular_polygon(1.0, sides, flat_front=flat_front, radius_mode=radius_mode)
+    top = profile[-1][1]
 
     if wall > 0.0:
         if profile[-1][0] <= 0.0:
@@ -50,9 +64,17 @@ def lathe(p: dict, ctx: Ctx) -> Built:
         if len(outer) < 2 or outer[-1][0] <= wall:
             raise ValueError("lathe wall must be smaller than the top rim radius")
 
+        wall_min_z = float(p["wall_min_z"])
+        if wall_min_z > 0.0 and not (wall_min_z < outer[-1][1] - 1e-6):
+            raise ValueError("lathe wall_min_z must be below the top rim height")
+
         start = len(outer) - 1
-        while start > 0 and outer[start - 1][0] > wall:
-            start -= 1
+        if wall_min_z > 0.0:
+            while start > 0 and outer[start - 1][0] > wall and outer[start - 1][1] >= wall_min_z:
+                start -= 1
+        else:
+            while start > 0 and outer[start - 1][0] > wall:
+                start -= 1
         cup = outer[start:]
 
         if not all(cup[k + 1][1] > cup[k][1] + 1e-9 for k in range(len(cup) - 1)):
@@ -60,17 +82,40 @@ def lathe(p: dict, ctx: Ctx) -> Built:
                 "lathe wall requires strictly increasing heights in the hollow cup (no horizontal steps or overhangs)"
             )
 
-        is_flat_bottom = start == 0 or (
-            start == 1 and outer[0][0] <= 0.0 and abs(outer[1][1] - outer[0][1]) <= 1e-9
-        )
-        if is_flat_bottom:
-            floor_h = outer[0][1] + wall
-        else:
+        if wall_min_z > 0.0 and start > 0 and outer[start - 1][1] < wall_min_z:
             r0, h0 = outer[start - 1]
             r1, h1 = outer[start]
-            t = (wall - r0) / (r1 - r0)
-            h_cross = h0 + t * (h1 - h0)
-            floor_h = h_cross + wall * 0.25
+            if not (h1 > h0 + 1e-9):
+                raise ValueError("lathe wall_min_z crosses a horizontal or downward step")
+            u = (wall_min_z - h0) / (h1 - h0)
+            r_at = r0 + u * (r1 - r0)
+            if r_at > wall + 1e-4:
+                floor_h = wall_min_z
+                r_floor = r_at
+            elif r0 <= wall:
+                t = (wall - r0) / (r1 - r0)
+                h_cross = h0 + t * (h1 - h0)
+                floor_h = h_cross + wall * 0.25
+                r_floor = _interp_radius_at_z(outer[start - 1:], floor_h, outer[-1][0])
+            else:
+                raise ValueError(
+                    f"lathe profile radius at wall_min_z ({r_at:.4f}m) leaves insufficient clearance "
+                    f"for wall={wall}; reduce wall or raise wall_min_z"
+                )
+        else:
+            is_flat_bottom = start == 0 or (
+                start == 1 and outer[0][0] <= 0.0 and abs(outer[1][1] - outer[0][1]) <= 1e-9
+            )
+            if is_flat_bottom:
+                auto_floor_h = outer[0][1] + wall
+            else:
+                r0, h0 = outer[start - 1]
+                r1, h1 = outer[start]
+                t = (wall - r0) / (r1 - r0)
+                h_cross = h0 + t * (h1 - h0)
+                auto_floor_h = h_cross + wall * 0.25
+            floor_h = max(auto_floor_h, wall_min_z) if wall_min_z > 0.0 else auto_floor_h
+            r_floor = _interp_radius_at_z(outer[max(start - 1, 0):], floor_h, outer[-1][0])
 
         if not (floor_h < outer[-1][1] - 1e-6):
             raise ValueError("lathe wall exceeds hollow cup height")
@@ -79,20 +124,14 @@ def lathe(p: dict, ctx: Ctx) -> Built:
         for r, h in reversed(cup[:-1]):
             if h > floor_h + 1e-6:
                 inner.append((r - wall, h))
-
-        r_floor = outer[-1][0]
-        seg_pts = outer[max(start - 1, 0):]
-        for (r_a, h_a), (r_b, h_b) in zip(seg_pts, seg_pts[1:]):
-            if h_a <= floor_h <= h_b and h_b > h_a:
-                u = (floor_h - h_a) / (h_b - h_a)
-                r_floor = r_a + u * (r_b - r_a)
-                break
         inner.append((max(r_floor - wall, 1e-4), floor_h))
         inner.append((0.0, floor_h))
 
         pts = [(float(r), float(h)) for r, h in outer] + inner
+        inner_base_z = float(floor_h)
     else:
         pts = profile
+        inner_base_z = float(profile[0][1])
 
     stations = [
         Station(
@@ -103,8 +142,12 @@ def lathe(p: dict, ctx: Ctx) -> Built:
         )
         for r, h in pts
     ]
-    top = profile[-1][1]
-    return Built(geom.sweep(stations, ctx.region), ends(top), {"height": (profile[0][1], top)})
+    anchors = {
+        **ends(top),
+        "inner_base": Frame(origin=(0.0, 0.0, inner_base_z)),
+        "inner_rim": Frame(origin=(0.0, 0.0, top)),
+    }
+    return Built(geom.sweep(stations, ctx.region), anchors, {"height": (profile[0][1], top)})
 
 
 @part("block", "any", "A box from z=0 up, corners optionally chamfered: bricks, slabs, crates, plinths.",
@@ -186,7 +229,7 @@ def loft(p: dict, ctx: Ctx) -> Built:
        Param("sides", 16, "segments around the ring", "int", 3, 64),
        Param("tube_sides", 10, "sides around the tube cross-section (torus mode)", "int", 3, 32),
        Param("axis", "z", "ring axis: 'z' (horizontal collar/hoop) | 'y' (upright handle ring)", "str"),
-       Param("section", [], "optional closed [[radius, z], ...] profile revolved round axis (overrides major/minor_radius)", "points"),
+       Param("section", [], "optional closed [[radius, z], ...] profile revolved round axis (any winding, auto-oriented outward; overrides major/minor_radius)", "points"),
        Param("radius_mode", "corner", "'corner' (vertex radius) | 'flat' (flat-to-flat radius, scaled by 1/cos(pi/sides))", "str"),
        Param("flat_front", False, "align a flat face toward +y (for axis='z' polygonal rings)", "bool")],
       {"base": "bottom of the ring, facing down", "top": "top of the ring", "mid": "half height"},
