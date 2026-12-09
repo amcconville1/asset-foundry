@@ -307,12 +307,92 @@ def fit_inside(im, target_size: tuple[int, int], bg: tuple[int, int, int] = BG):
     return canvas
 
 
+def _validate_crop_top(crop_top: int, height: int, name: str = "crop_top") -> int:
+    if not isinstance(crop_top, int) or isinstance(crop_top, bool):
+        raise ValueError(f"{name}: must be an integer >= 0, got {crop_top!r}")
+    if crop_top < 0 or crop_top >= height:
+        raise ValueError(f"{name}: must be in [0, {height - 1}], got {crop_top}")
+    return crop_top
+
+
+def compare_image_metrics(
+    before_path: Path,
+    after_path: Path,
+    *,
+    crop_top_before: int = 0,
+    crop_top_after: int = 0,
+) -> dict[str, float]:
+    """Compute `rgb_l1` and foreground-silhouette `mask_iou` (`before_path` is the size base)."""
+    from PIL import Image, ImageChops, ImageStat
+
+    with Image.open(before_path) as b_raw, Image.open(after_path) as a_raw:
+        cb = _validate_crop_top(crop_top_before, b_raw.height, "crop_top_before")
+        ca = _validate_crop_top(crop_top_after, a_raw.height, "crop_top_after")
+
+        b_rgba_full = b_raw.convert("RGBA")
+        b_rgba = b_rgba_full.crop((0, cb, b_raw.width, b_raw.height)) if cb > 0 else b_rgba_full
+        b_has_alpha = ("A" in b_raw.getbands() or "transparency" in b_raw.info) and (
+            b_rgba.getchannel("A").getextrema()[0] < 255
+        )
+        a_rgba_full = a_raw.convert("RGBA")
+        a_rgba = a_rgba_full.crop((0, ca, a_raw.width, a_raw.height)) if ca > 0 else a_rgba_full
+        a_has_alpha = ("A" in a_raw.getbands() or "transparency" in a_raw.info) and (
+            a_rgba.getchannel("A").getextrema()[0] < 255
+        )
+
+        b_rgb_full = b_raw.convert("RGB")
+        b_rgb = b_rgb_full.crop((0, cb, b_raw.width, b_raw.height)) if cb > 0 else b_rgb_full
+        before_corner = b_rgb.getpixel((0, 0))
+
+        a_rgb_full = a_raw.convert("RGB")
+        a_cropped = a_rgb_full.crop((0, ca, a_raw.width, a_raw.height)) if ca > 0 else a_rgb_full
+
+        if a_cropped.size != b_rgb.size:
+            a_rgb = fit_inside(a_cropped, b_rgb.size, bg=before_corner)
+            if a_has_alpha:
+                tw, th = b_rgb.size
+                scale = min(tw / max(a_cropped.width, 1), th / max(a_cropped.height, 1))
+                new_w = max(1, min(tw, round(a_cropped.width * scale)))
+                new_h = max(1, min(th, round(a_cropped.height * scale)))
+                a_ch = a_rgba.getchannel("A")
+                a_ch_fit = a_ch if (new_w, new_h) == a_ch.size else a_ch.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                a_alpha_ch = Image.new("L", (tw, th), 0)
+                a_alpha_ch.paste(a_ch_fit, ((tw - new_w) // 2, (th - new_h) // 2))
+            else:
+                a_alpha_ch = None
+        else:
+            a_rgb = a_cropped
+            a_alpha_ch = a_rgba.getchannel("A") if a_has_alpha else None
+
+        n_px = b_rgb.width * b_rgb.height
+        diff_im = ImageChops.difference(b_rgb, a_rgb)
+        rgb_l1 = round(sum(ImageStat.Stat(diff_im).sum) / (3.0 * 255.0 * n_px), 4) if n_px > 0 else 0.0
+
+        def _fg_mask(rgb_im, alpha_ch, corner):
+            if alpha_ch is not None:
+                return alpha_ch.point(lambda v: 255 if v > 127 else 0)
+            bg = Image.new("RGB", rgb_im.size, corner)
+            r, g, b = ImageChops.difference(rgb_im, bg).split()
+            max_c = ImageChops.lighter(ImageChops.lighter(r, g), b)
+            return max_c.point(lambda v: 255 if v > 15 else 0)
+
+        b_mask = _fg_mask(b_rgb, b_rgba.getchannel("A") if b_has_alpha else None, before_corner)
+        a_mask = _fg_mask(a_rgb, a_alpha_ch, a_rgb.getpixel((0, 0)))
+
+        inter = ImageChops.darker(b_mask, a_mask).histogram()[255]
+        union = ImageChops.lighter(b_mask, a_mask).histogram()[255]
+        mask_iou = 1.0 if union == 0 else round(inter / union, 4)
+
+    return {"rgb_l1": rgb_l1, "mask_iou": mask_iou}
+
+
 def compose_compare(
     render_path: Path,
     ref_path: Path,
     out_path: Path,
     blend: float = 0.5,
     stack: str = "auto",
+    crop_top: int = 0,
 ) -> Path:
     """Side-by-side or stacked comparison + optional aspect-safe overlay of a render against a reference image."""
     from PIL import Image, ImageDraw
@@ -321,6 +401,9 @@ def compose_compare(
         raise ValueError(f"unknown stack {stack!r}; allowed: auto, horizontal, vertical")
 
     ren = Image.open(render_path).convert("RGB")
+    ct = _validate_crop_top(crop_top, ren.height, "crop_top")
+    if ct > 0:
+        ren = ren.crop((0, ct, ren.width, ren.height))
     ref = Image.open(ref_path).convert("RGB")
     max_aspect = max(ref.width / max(ref.height, 1), ren.width / max(ren.height, 1))
     layout = "vertical" if (stack == "vertical" or (stack == "auto" and max_aspect >= 1.8)) else "horizontal"

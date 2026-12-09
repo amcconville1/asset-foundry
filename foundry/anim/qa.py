@@ -14,6 +14,7 @@ import math
 LOOP_POS_WARN_M = 0.025
 LOOP_ROT_WARN_DEG = 8.0
 FOOT_SLIDE_WARN_M = 0.045
+GROUND_DZ_MAX_M = 0.010
 FLOOR_PEN_WARN_M = 0.015
 POP_STEP_WARN_DEG = 60.0
 
@@ -70,7 +71,11 @@ def evaluate_clip_qa(samples: dict, loop: bool = False, *, in_place_cycle: bool 
         ground_thresh = max(0.03, low_z + 0.025)
         steps: list[tuple[int, float, float]] = []
         for i in range(1, len(fseq)):
-            if fseq[i - 1][2] <= ground_thresh and fseq[i][2] <= ground_thresh:
+            if (
+                fseq[i - 1][2] <= ground_thresh
+                and fseq[i][2] <= ground_thresh
+                and abs(fseq[i][2] - fseq[i - 1][2]) <= GROUND_DZ_MAX_M
+            ):
                 steps.append((i, fseq[i][0] - fseq[i - 1][0], fseq[i][1] - fseq[i - 1][1]))
         if not steps:
             continue

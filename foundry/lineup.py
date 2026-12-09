@@ -681,58 +681,7 @@ def _classify_diff_input(p: Path) -> str:
 
 
 def _compare_image_pair(before_path: Path, after_path: Path) -> dict:
-    from PIL import Image, ImageChops, ImageStat
-
-    with Image.open(before_path) as b_raw, Image.open(after_path) as a_raw:
-        b_rgba = b_raw.convert("RGBA")
-        b_has_alpha = ("A" in b_raw.getbands() or "transparency" in b_raw.info) and (
-            b_rgba.getchannel("A").getextrema()[0] < 255
-        )
-        a_rgba = a_raw.convert("RGBA")
-        a_has_alpha = ("A" in a_raw.getbands() or "transparency" in a_raw.info) and (
-            a_rgba.getchannel("A").getextrema()[0] < 255
-        )
-
-        b_rgb = b_raw.convert("RGB")
-        before_corner = b_rgb.getpixel((0, 0))
-
-        if a_raw.size != b_rgb.size:
-            a_rgb = sheet.fit_inside(a_raw, b_rgb.size, bg=before_corner)
-            if a_has_alpha:
-                tw, th = b_rgb.size
-                scale = min(tw / max(a_raw.width, 1), th / max(a_raw.height, 1))
-                new_w = max(1, min(tw, round(a_raw.width * scale)))
-                new_h = max(1, min(th, round(a_raw.height * scale)))
-                a_ch = a_rgba.getchannel("A")
-                a_ch_fit = a_ch if (new_w, new_h) == a_ch.size else a_ch.resize((new_w, new_h), Image.Resampling.LANCZOS)
-                a_alpha_ch = Image.new("L", (tw, th), 0)
-                a_alpha_ch.paste(a_ch_fit, ((tw - new_w) // 2, (th - new_h) // 2))
-            else:
-                a_alpha_ch = None
-        else:
-            a_rgb = a_raw.convert("RGB")
-            a_alpha_ch = a_rgba.getchannel("A") if a_has_alpha else None
-
-        n_px = b_rgb.width * b_rgb.height
-        diff_im = ImageChops.difference(b_rgb, a_rgb)
-        rgb_l1 = round(sum(ImageStat.Stat(diff_im).sum) / (3.0 * 255.0 * n_px), 4) if n_px > 0 else 0.0
-
-        def _fg_mask(rgb_im, alpha_ch, corner):
-            if alpha_ch is not None:
-                return alpha_ch.point(lambda v: 255 if v > 127 else 0)
-            bg = Image.new("RGB", rgb_im.size, corner)
-            r, g, b = ImageChops.difference(rgb_im, bg).split()
-            max_c = ImageChops.lighter(ImageChops.lighter(r, g), b)
-            return max_c.point(lambda v: 255 if v > 15 else 0)
-
-        b_mask = _fg_mask(b_rgb, b_rgba.getchannel("A") if b_has_alpha else None, before_corner)
-        a_mask = _fg_mask(a_rgb, a_alpha_ch, a_rgb.getpixel((0, 0)))
-
-        inter = ImageChops.darker(b_mask, a_mask).histogram()[255]
-        union = ImageChops.lighter(b_mask, a_mask).histogram()[255]
-        mask_iou = 1.0 if union == 0 else round(inter / union, 4)
-
-    return {"rgb_l1": rgb_l1, "mask_iou": mask_iou}
+    return sheet.compare_image_metrics(before_path, after_path)
 
 
 def diff_assets(

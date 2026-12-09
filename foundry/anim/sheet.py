@@ -21,6 +21,7 @@ ARC_ACTIVE = (96, 224, 136)
 ARC_RECOVER = (96, 168, 245)
 LABEL_H = 26
 FRAME_BAR_H = 18
+SHEET_HEADER_H = 34
 
 
 def _draw_arc_overlay(im, arc_uv: list[list[float]], contact_frac: float | None = None) -> None:
@@ -65,7 +66,7 @@ def compose_anim_sheet(out_dir: Path, report: dict, cell_px: int = 240) -> Path 
     strips_dir.mkdir(parents=True, exist_ok=True)
 
     pad = 8
-    header_h = 34
+    header_h = SHEET_HEADER_H
     per_clip_imgs = []
     max_w = 0
     total_h = header_h + pad
@@ -115,8 +116,10 @@ def compose_anim_sheet(out_dir: Path, report: dict, cell_px: int = 240) -> Path 
                 vtag = f"{vname} " if len(view_rows) > 1 else ""
                 sdraw.text((fx + 4, ry + cell_px + 2), safe_label(f"{vtag}f{finfo['frame']} ({finfo['time_s']:.2f}s)"), fill=DIM)
 
+        strip_rel = f"strips/{clip['name']}.png"
         strip_path = strips_dir / f"{clip['name']}.png"
         strip_img.save(strip_path, optimize=True)
+        clip["strip"] = strip_rel
         per_clip_imgs.append(strip_img)
         max_w = max(max_w, row_w)
         total_h += strip_h + pad

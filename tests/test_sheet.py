@@ -351,3 +351,122 @@ def test_all_sheet_composers_draw_strictly_ascii_labels(tmp_path, monkeypatch):
     assert len(recorded) >= 20
     assert all(txt.isascii() for txt in recorded), [t for t in recorded if not t.isascii()]
     assert any("Lantern - 2x3 45 deg" in txt for txt in recorded)
+
+
+def test_anim_strip_path_compare_image_metrics_crop_top_and_cli(tmp_path, capsys):
+    pytest.importorskip("PIL")
+    import json
+    from PIL import Image, ImageDraw
+    from foundry import lineup
+    from foundry.anim import sheet as anim_sheet
+
+    assert anim_sheet.SHEET_HEADER_H == 34
+
+    # 1. Build a real anim sheet with non-uniform foreground shapes inside frames
+    a_dir = tmp_path / "anim_out"
+    (a_dir / "renders").mkdir(parents=True)
+    for idx, x0 in enumerate((18, 36)):
+        im = Image.new("RGB", (64, 64), (38, 41, 46))
+        ImageDraw.Draw(im).rectangle([x0, 12, x0 + 18, 56], fill=(220, 180, 90))
+        im.save(a_dir / "renders" / f"Walk_f0{idx}.png")
+
+    anim_report = {
+        "name": "walk_pack",
+        "fps": 30,
+        "clips": [
+            {
+                "name": "Walk",
+                "kind": "cycle",
+                "loop": True,
+                "duration_s": 0.8,
+                "strip_frames": [
+                    {"view": "3/4", "frame": 0, "time_s": 0.0, "file": "renders/Walk_f00.png"},
+                    {"view": "3/4", "frame": 12, "time_s": 0.4, "file": "renders/Walk_f01.png"},
+                ],
+            }
+        ],
+    }
+    sheet_p = anim_sheet.compose_anim_sheet(a_dir, anim_report, cell_px=64)
+    assert sheet_p is not None and sheet_p.is_file()
+    assert anim_report["clips"][0]["strip"] == "strips/Walk.png"
+
+    strip_p = a_dir / "strips" / "Walk.png"
+    assert strip_p.is_file()
+    strip_im = Image.open(strip_p)
+    sheet_im = Image.open(sheet_p)
+    # anim_sheet.png includes SHEET_HEADER_H + top/bottom padding compared to the single strip
+    assert sheet_im.height == strip_im.height + anim_sheet.SHEET_HEADER_H + 16
+
+    # 2. SHEET_HEADER_H-padded render vs strip ref: uncropped IoU < 1.0, cropped recovers exact match
+    padded_render = tmp_path / "padded_render.png"
+    padded = Image.new("RGB", (strip_im.width, strip_im.height + anim_sheet.SHEET_HEADER_H), (30, 32, 36))
+    ImageDraw.Draw(padded).rectangle([8, 6, 120, 24], fill=(230, 230, 230))
+    padded.paste(strip_im, (0, anim_sheet.SHEET_HEADER_H))
+    padded.save(padded_render)
+
+    uncropped = sheet.compare_image_metrics(strip_p, padded_render)
+    assert uncropped["mask_iou"] < 1.0
+
+    cropped = sheet.compare_image_metrics(strip_p, padded_render, crop_top_after=anim_sheet.SHEET_HEADER_H)
+    assert cropped["mask_iou"] == 1.0
+    assert cropped["rgb_l1"] == 0.0
+    cropped_before = sheet.compare_image_metrics(padded_render, strip_p, crop_top_before=anim_sheet.SHEET_HEADER_H)
+    assert cropped_before["mask_iou"] == 1.0
+    assert cropped_before["rgb_l1"] == 0.0
+
+    # 3. compose_compare with stack="vertical" and crop_top=SHEET_HEADER_H yields exact 3*(LABEL_H+ref.height+10)
+    cmp_out = tmp_path / "cmp_v.png"
+    sheet.compose_compare(padded_render, strip_p, cmp_out, blend=0.5, stack="vertical", crop_top=anim_sheet.SHEET_HEADER_H)
+    cmp_im = Image.open(cmp_out)
+    assert cmp_im.height == 3 * (sheet.LABEL_H + strip_im.height + 10)
+
+    # Invalid crop_top values raise ValueError on both compose_compare and compare_image_metrics
+    for bad in (-1, True, padded.height, padded.height + 10):
+        with pytest.raises(ValueError, match="crop_top"):
+            sheet.compose_compare(padded_render, strip_p, tmp_path / "bad.png", crop_top=bad)
+        with pytest.raises(ValueError, match="crop_top"):
+            sheet.compare_image_metrics(strip_p, padded_render, crop_top_after=bad)
+
+    # 4. Regression check: lineup._compare_image_pair == sheet.compare_image_metrics on opaque & alpha PNGs
+    op_a = tmp_path / "op_a.png"
+    op_b = tmp_path / "op_b.png"
+    im_a = Image.new("RGB", (80, 60), (40, 40, 40))
+    ImageDraw.Draw(im_a).rectangle([15, 10, 50, 45], fill=(200, 120, 60))
+    im_a.save(op_a)
+    im_b = Image.new("RGB", (60, 60), (40, 40, 40))
+    ImageDraw.Draw(im_b).rectangle([10, 10, 45, 45], fill=(180, 120, 80))
+    im_b.save(op_b)
+    assert lineup._compare_image_pair(op_a, op_b) == sheet.compare_image_metrics(op_a, op_b)
+
+    al_a = tmp_path / "al_a.png"
+    al_b = tmp_path / "al_b.png"
+    rgba_a = Image.new("RGBA", (80, 60), (0, 0, 0, 0))
+    ImageDraw.Draw(rgba_a).rectangle([15, 10, 50, 45], fill=(200, 120, 60, 255))
+    rgba_a.save(al_a)
+    rgba_b = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+    ImageDraw.Draw(rgba_b).rectangle([10, 10, 45, 45], fill=(100, 160, 220, 255))
+    rgba_b.save(al_b)
+    assert lineup._compare_image_pair(al_a, al_b) == sheet.compare_image_metrics(al_a, al_b)
+
+    # 5. foundry compare CLI text & --json output + --crop-top
+    cli_out = tmp_path / "cli_cmp.png"
+    rc = cli.main([
+        "compare", str(padded_render), str(strip_p),
+        "--out", str(cli_out), "--crop-top", str(anim_sheet.SHEET_HEADER_H),
+    ])
+    assert rc == 0
+    txt = capsys.readouterr().out
+    assert "wrote comparison:" in txt
+    assert "mask_iou=1.0000" in txt
+    assert "rgb_l1=0.0000" in txt
+
+    rc_json = cli.main([
+        "compare", str(padded_render), str(strip_p),
+        "--out", str(cli_out), "--crop-top", str(anim_sheet.SHEET_HEADER_H), "--json",
+    ])
+    assert rc_json == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert set(payload.keys()) == {"out", "mask_iou", "rgb_l1"}
+    assert payload["out"] == str(cli_out)
+    assert payload["mask_iou"] == 1.0
+    assert payload["rgb_l1"] == 0.0

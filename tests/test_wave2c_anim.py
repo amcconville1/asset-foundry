@@ -417,6 +417,220 @@ def test_evaluate_clip_qa_foot_slide_attribution_raw_in_place_and_zero():
 
 
 # ---------------------------------------------------------------------------
+# 5b. T-024: cycle dense sampling, vertical-contact QA guard, resolved_cycle_params,
+#     and baker/CLI params + strip reporting
+# ---------------------------------------------------------------------------
+
+
+def _interp_cycle_foot_samples(keys: list[dict], frames: int) -> dict:
+    """Linearly interpolate expanded cycle keyframe foot trajectories across integer frames 0..frames."""
+    foot_l: list[list[float]] = []
+    foot_r: list[list[float]] = []
+    pelvis: list[list[float]] = []
+    hand_r: list[list[float]] = []
+    min_z: list[float] = []
+
+    def _lerp3(a: list[float], b: list[float], t: float) -> list[float]:
+        return [a[i] + (b[i] - a[i]) * t for i in range(3)]
+
+    ki = 0
+    for f in range(frames + 1):
+        while ki + 1 < len(keys) and keys[ki + 1]["f"] < f:
+            ki += 1
+        k0 = keys[ki]
+        k1 = keys[min(ki + 1, len(keys) - 1)]
+        if k1["f"] == k0["f"]:
+            t = 0.0
+        else:
+            t = (f - k0["f"]) / (k1["f"] - k0["f"])
+        fl = _lerp3(k0["step"]["L"], k1["step"]["L"], t)
+        fr = _lerp3(k0["step"]["R"], k1["step"]["R"], t)
+        hr = _lerp3(k0["hand_r"], k1["hand_r"], t)
+        drop = k0["drop"] + (k1["drop"] - k0["drop"]) * t
+        sh0 = k0.get("shift", [0.0, 0.0])
+        sh1 = k1.get("shift", [0.0, 0.0])
+        pelvis.append([sh0[0] + (sh1[0] - sh0[0]) * t, sh0[1] + (sh1[1] - sh0[1]) * t, 0.95 - drop])
+        foot_l.append(fl)
+        foot_r.append(fr)
+        hand_r.append(hr)
+        min_z.append(min(fl[2], fr[2]))
+
+    return {
+        "pelvis_pos": pelvis,
+        "foot_l_pos": foot_l,
+        "foot_r_pos": foot_r,
+        "hand_r_pos": hand_r,
+        "min_z": min_z,
+        "bone_quats": {},
+    }
+
+
+@pytest.mark.parametrize("frames", (20, 24, 28, 30, 32, 36, 48, 60))
+def test_expand_cycle_dense_sampling_and_zero_false_foot_slide_across_frame_counts(frames):
+    clip = {"name": "Walk", "kind": "cycle", "frames": frames, "loop": True}
+    keys = anim_spec.expand_cycle(clip)
+
+    assert len(keys) == min(frames, 48) + 1
+    assert keys[0]["f"] == 0
+    assert keys[-1]["f"] == frames
+
+    # Exact loop closure on all pose channels
+    for field in (
+        "drop", "shift", "pelvis_twist", "pelvis_roll", "bend", "twist", "lean",
+        "head_yaw", "head_pitch", "shoulder_drop", "step", "toes", "hand_r", "hand_l",
+    ):
+        assert keys[0][field] == keys[-1][field], f"loop closure mismatch on {field} for frames={frames}"
+
+    samples = _interp_cycle_foot_samples(keys, frames)
+    res = qa.evaluate_clip_qa(samples, loop=True, in_place_cycle=True)
+    assert res["foot_slide_m"] < qa.FOOT_SLIDE_WARN_M, (
+        f"false foot slide on default cycle frames={frames}: {res}"
+    )
+    assert res["qa_warnings"] == [], f"unexpected QA warnings on frames={frames}: {res['qa_warnings']}"
+
+
+def test_evaluate_clip_qa_vertical_contact_guard():
+    assert qa.GROUND_DZ_MAX_M == pytest.approx(0.010)
+
+    # Descending swing-landing step (|dz| = 0.025 > 0.010, horizontal step 0.09 m) is NOT stance slide
+    landing_samples = {
+        "pelvis_pos": [[0, 0, 0.95]] * 4,
+        "foot_l_pos": [
+            [0.1, 0.00, 0.08],
+            [0.1, 0.00, 0.025],
+            [0.1, 0.09, 0.00],  # |dz| = 0.025 > GROUND_DZ_MAX_M -> excluded
+            [0.1, 0.09, 0.00],  # flat stance, zero horizontal drift
+        ],
+        "foot_r_pos": [[-0.1, 0.0, 0.00]] * 4,
+        "hand_r_pos": [[0, 0, 1.1]] * 4,
+        "min_z": [0.0] * 4,
+        "bone_quats": {},
+    }
+    res_land = qa.evaluate_clip_qa(landing_samples, loop=False, in_place_cycle=False)
+    assert res_land["foot_slide_m"] == 0.0
+    assert res_land["qa_warnings"] == []
+
+    # Flat-ground slide (|dz| = 0.0 <= 0.010, horizontal step 0.09 m) MUST still be flagged
+    flat_slide_samples = {
+        "pelvis_pos": [[0, 0, 0.95]] * 4,
+        "foot_l_pos": [
+            [0.1, 0.00, 0.00],
+            [0.1, 0.00, 0.00],
+            [0.1, 0.09, 0.00],  # flat slide = 0.09 m
+            [0.1, 0.09, 0.00],
+        ],
+        "foot_r_pos": [[-0.1, 0.0, 0.00]] * 4,
+        "hand_r_pos": [[0, 0, 1.1]] * 4,
+        "min_z": [0.0] * 4,
+        "bone_quats": {},
+    }
+    res_flat = qa.evaluate_clip_qa(flat_slide_samples, loop=False, in_place_cycle=False)
+    assert res_flat["foot_slide_m"] == pytest.approx(0.09)
+    assert res_flat["foot_slide_foot"] == "foot_l"
+    assert res_flat["foot_slide_frame"] == 2
+    assert any("foot slide" in w for w in res_flat["qa_warnings"])
+
+
+def test_resolved_cycle_params_defaults_overrides_and_two_handed():
+    defaults = anim_spec.resolved_cycle_params({"name": "Walk", "kind": "cycle", "frames": 24})
+    expected_keys = {
+        "stride_length", "stride_width", "lift_height", "stance_duty",
+        "hip_drop", "hip_bob", "hip_sway", "torso_lean", "torso_twist", "torso_roll",
+        "pelvis_twist", "pelvis_roll", "arm_swing", "carry_bob_scale",
+        "carry_sway_r", "carry_sway_l", "carry_aim_sway_deg", "shoulder_bob",
+    }
+    assert set(defaults.keys()) == expected_keys
+    assert all(isinstance(v, float) for v in defaults.values())
+    assert defaults["stride_length"] == 0.72
+    assert defaults["stance_duty"] == 0.44
+    assert defaults["carry_sway_r"] == 0.11
+
+    two_h = anim_spec.resolved_cycle_params(
+        {"name": "Walk2H", "kind": "cycle", "frames": 24, "two_handed_grip": 0.20, "stride_length": 0.64}
+    )
+    assert two_h["carry_sway_r"] == 0.055
+    assert two_h["stride_length"] == 0.64
+
+    explicit = anim_spec.resolved_cycle_params(
+        {"name": "WalkCustom", "kind": "cycle", "frames": 24, "two_handed_grip": 0.20, "carry_sway_r": 0.09}
+    )
+    assert explicit["carry_sway_r"] == 0.09
+
+
+def test_bake_animations_and_cli_surface_cycle_params_and_strips(tmp_path, monkeypatch, capsys):
+    pil_img = pytest.importorskip("PIL.Image")
+    import subprocess
+
+    rig_glb = tmp_path / "rig.glb"
+    rig_glb.write_bytes(b"glTF")
+    spec_file = tmp_path / "anim.json"
+    spec_file.write_text(
+        json.dumps({
+            "name": "locomotion",
+            "rig": str(rig_glb),
+            "fps": 30,
+            "clips": [
+                {"name": "Walk", "kind": "cycle", "frames": 24, "stride_length": 0.68},
+                {"name": "Idle", "kind": "poses", "frames": 12, "keys": [{"f": 0, "drop": 0.04}, {"f": 12, "drop": 0.04}]},
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(blender_run, "find", lambda cfg=None: "fake-blender")
+
+    def fake_run(exe, script, args, timeout=600.0):
+        job = json.loads(Path(args[0]).read_text(encoding="utf-8"))
+        out_dir = Path(job["out_dir"])
+        rdir = out_dir / "renders"
+        rdir.mkdir(parents=True, exist_ok=True)
+        clips_res = []
+        for c in job["clips"]:
+            f0 = rdir / f"{c['name']}_f00.png"
+            pil_img.new("RGB", (64, 64), (70, 90, 110)).save(f0)
+            clips_res.append({
+                "name": c["name"],
+                "kind": c["kind"],
+                "loop": c["loop"],
+                "duration_s": round(c["frames"] / job["fps"], 2),
+                "reach_warnings": [],
+                "strip_frames": [{"frame": 0, "time_s": 0.0, "file": f"renders/{f0.name}", "view": "3/4"}],
+            })
+        (out_dir / "result.json").write_text(
+            json.dumps({"ok": True, "clips": clips_res, "files": ["animations.glb"]}),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess([], 0, "", None)
+
+    monkeypatch.setattr(blender_run, "run", fake_run)
+
+    out_dir = tmp_path / "out_anim"
+    rc = cli.main(["anim", str(spec_file), "--out", str(out_dir)])
+    assert rc == 0
+    stdout = capsys.readouterr().out
+
+    rep = json.loads((out_dir / "anim_report.json").read_text(encoding="utf-8"))
+    by_name = {c["name"]: c for c in rep["clips"]}
+
+    assert by_name["Walk"]["params"] == anim_spec.resolved_cycle_params(
+        {"name": "Walk", "kind": "cycle", "frames": 24, "stride_length": 0.68}
+    )
+    assert "params" not in by_name["Idle"]
+    assert by_name["Walk"]["strip"] == "strips/Walk.png"
+    assert by_name["Idle"]["strip"] == "strips/Idle.png"
+    assert "strips/Walk.png" in rep["files"]
+    assert "strips/Idle.png" in rep["files"]
+
+    look_line = f"  look: {out_dir / 'anim_sheet.png'}"
+    walk_strip_line = f"  strip: {out_dir / 'strips/Walk.png'}"
+    idle_strip_line = f"  strip: {out_dir / 'strips/Idle.png'}"
+    assert look_line in stdout
+    assert walk_strip_line in stdout
+    assert idle_strip_line in stdout
+    assert stdout.index(look_line) < stdout.index(walk_strip_line) < stdout.index(idle_strip_line)
+
+
+# ---------------------------------------------------------------------------
 # 6. Optional Blender integration check for all 3 visual fixes
 # ---------------------------------------------------------------------------
 

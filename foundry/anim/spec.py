@@ -336,27 +336,54 @@ def _gait_foot(phase: float, stride: float, lift: float, stance_duty: float) -> 
     return fwd, up, toe
 
 
+def resolved_cycle_params(clip: dict) -> dict[str, float]:
+    """Return effective numeric locomotion parameters for a `kind: "cycle"` clip (defaults merged with overrides)."""
+    return {
+        "stride_length": float(clip.get("stride_length", 0.72)),
+        "stride_width": float(clip.get("stride_width", 0.03)),
+        "lift_height": float(clip.get("lift_height", 0.16)),
+        "stance_duty": float(clip.get("stance_duty", 0.44)),
+        "hip_drop": float(clip.get("hip_drop", 0.07)),
+        "hip_bob": float(clip.get("hip_bob", 0.042)),
+        "hip_sway": float(clip.get("hip_sway", 0.028)),
+        "torso_lean": float(clip.get("torso_lean", 14.0)),
+        "torso_twist": float(clip.get("torso_twist", 14.0)),
+        "torso_roll": float(clip.get("torso_roll", 4.5)),
+        "pelvis_twist": float(clip.get("pelvis_twist", 8.0)),
+        "pelvis_roll": float(clip.get("pelvis_roll", 4.0)),
+        "arm_swing": float(clip.get("arm_swing", 0.28)),
+        "carry_bob_scale": float(clip.get("carry_bob_scale", 0.70)),
+        "carry_sway_r": float(
+            clip.get("carry_sway_r", 0.055 if clip.get("two_handed_grip") is not None else 0.11)
+        ),
+        "carry_sway_l": float(clip.get("carry_sway_l", 0.065)),
+        "carry_aim_sway_deg": float(clip.get("carry_aim_sway_deg", 10.0)),
+        "shoulder_bob": float(clip.get("shoulder_bob", 3.0)),
+    }
+
+
 def expand_cycle(clip: dict) -> list[dict]:
     """Expand a `kind: "cycle"` locomotion spec into dense, seamlessly looping biomechanical keyframes."""
     frames = int(clip["frames"])
-    stride = float(clip.get("stride_length", 0.72))
-    width = float(clip.get("stride_width", 0.03))
-    lift = float(clip.get("lift_height", 0.16))
-    stance_duty = float(clip.get("stance_duty", 0.44))
-    base_drop = float(clip.get("hip_drop", 0.07))
-    bob = float(clip.get("hip_bob", 0.042))
-    sway = float(clip.get("hip_sway", 0.028))
-    bend = float(clip.get("torso_lean", 14.0))
-    twist_amp = float(clip.get("torso_twist", 14.0))
-    lean_amp = float(clip.get("torso_roll", 4.5))
-    pelvis_twist_amp = float(clip.get("pelvis_twist", 8.0))
-    pelvis_roll_amp = float(clip.get("pelvis_roll", 4.0))
-    arm_swing = float(clip.get("arm_swing", 0.28))
-    carry_bob = float(clip.get("carry_bob_scale", 0.70))
-    carry_sway_r = float(clip.get("carry_sway_r", 0.055 if clip.get("two_handed_grip") is not None else 0.11))
-    carry_sway_l = float(clip.get("carry_sway_l", 0.065))
-    carry_aim_sway = float(clip.get("carry_aim_sway_deg", 10.0))
-    shoulder_bob = float(clip.get("shoulder_bob", 3.0))
+    params = resolved_cycle_params(clip)
+    stride = params["stride_length"]
+    width = params["stride_width"]
+    lift = params["lift_height"]
+    stance_duty = params["stance_duty"]
+    base_drop = params["hip_drop"]
+    bob = params["hip_bob"]
+    sway = params["hip_sway"]
+    bend = params["torso_lean"]
+    twist_amp = params["torso_twist"]
+    lean_amp = params["torso_roll"]
+    pelvis_twist_amp = params["pelvis_twist"]
+    pelvis_roll_amp = params["pelvis_roll"]
+    arm_swing = params["arm_swing"]
+    carry_bob = params["carry_bob_scale"]
+    carry_sway_r = params["carry_sway_r"]
+    carry_sway_l = params["carry_sway_l"]
+    carry_aim_sway = params["carry_aim_sway_deg"]
+    shoulder_bob = params["shoulder_bob"]
 
     carry_r = clip.get("carry_hand_r")
     carry_aim_r = clip.get("carry_aim_r")
@@ -365,8 +392,8 @@ def expand_cycle(clip: dict) -> list[dict]:
     two_hand = clip.get("two_handed_grip")
     elbow = clip.get("elbow")
 
-    # Dense sampling (at least 16 intervals, capped at frames so every frame is strictly increasing)
-    steps = min(frames, max(12, min(16, frames)))
+    # Dense per-frame sampling up to 48 intervals so standard loops (<= 48f) key every integer frame evenly
+    steps = min(frames, 48)
     keys: list[dict] = []
     for idx in range(steps + 1):
         phase = idx / steps

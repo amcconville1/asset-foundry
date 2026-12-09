@@ -10,7 +10,7 @@ from .. import blender_run
 from .check import strip_glb_animation_channels
 from .qa import evaluate_clip_qa
 from .sheet import compose_anim_sheet
-from .spec import validate_anim_spec
+from .spec import resolved_cycle_params, validate_anim_spec
 
 ANIM_JOB_SCRIPT = Path(__file__).resolve().parent.parent / "blender_side" / "anim_job.py"
 
@@ -104,9 +104,11 @@ def bake_animations(
     clips_out = res.get("clips", [])
     for crep in clips_out:
         crep["events"] = events_by_name.get(crep["name"], [])
+        cspec = spec_by_name.get(crep["name"], {})
+        if cspec.get("kind") == "cycle":
+            crep["params"] = resolved_cycle_params(cspec)
         qa_samples = crep.pop("qa_samples", None)
         if qa_samples is not None:
-            cspec = spec_by_name.get(crep["name"], {})
             crep["qa"] = evaluate_clip_qa(
                 qa_samples,
                 loop=bool(crep.get("loop", False)),
@@ -137,7 +139,12 @@ def bake_animations(
         sheet_p = compose_anim_sheet(out_dir, report)
         if sheet_p is not None:
             report["sheet"] = sheet_p.name
-            report["files"].append(sheet_p.name)
+            if sheet_p.name not in report["files"]:
+                report["files"].append(sheet_p.name)
+        for crep in report["clips"]:
+            strip_rel = crep.get("strip")
+            if strip_rel and strip_rel not in report["files"]:
+                report["files"].append(strip_rel)
 
     (out_dir / "anim_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     return report

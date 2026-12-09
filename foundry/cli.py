@@ -81,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     cmp_p.add_argument("--out", required=True, help="output comparison PNG path")
     cmp_p.add_argument("--blend", type=float, default=0.5, help="overlay blend factor 0..1 (0 disables overlay)")
     cmp_p.add_argument("--stack", default="auto", help="panel layout: auto, horizontal, vertical")
+    cmp_p.add_argument("--crop-top", type=int, default=0, help="crop N pixels from the top of render before comparing")
+    cmp_p.add_argument("--json", action="store_true", help="print JSON output")
 
     lu_p = sub.add_parser("lineup", parents=[sub_common], help="ground-align multiple .glb assets at 1:1 scale, print metrics, and render a 2x2 sheet")
     lu_p.add_argument("inputs", nargs="+", help=".glb files or build directories containing model.glb")
@@ -397,9 +399,22 @@ def cmd_guide(args, profile) -> int:
 
 def cmd_compare(args, profile) -> int:
     out = sheet_mod.compose_compare(
-        Path(args.render), Path(args.reference), Path(args.out), blend=args.blend, stack=args.stack
+        Path(args.render),
+        Path(args.reference),
+        Path(args.out),
+        blend=args.blend,
+        stack=args.stack,
+        crop_top=args.crop_top,
     )
-    print(f"wrote comparison: {out}")
+    m = sheet_mod.compare_image_metrics(
+        Path(args.reference),
+        Path(args.render),
+        crop_top_after=args.crop_top,
+    )
+    if args.json:
+        print(json.dumps({"out": str(out), "mask_iou": m["mask_iou"], "rgb_l1": m["rgb_l1"]}))
+    else:
+        print(f"wrote comparison: {out} (mask_iou={m['mask_iou']:.4f}, rgb_l1={m['rgb_l1']:.4f})")
     return 0
 
 
@@ -665,6 +680,9 @@ def cmd_anim(args, profile) -> int:
     print(f"  out: {out / 'animations.glb'}")
     if rep.get("sheet"):
         print(f"  look: {out / rep['sheet']}")
+    for c in rep.get("clips") or []:
+        if c.get("strip"):
+            print(f"  strip: {out / c['strip']}")
     return 0
 
 
