@@ -47,9 +47,9 @@ def main(argv: list[str] | None = None) -> int:
     sub_common.add_argument("--profile", default=argparse.SUPPRESS, help="profile .toml (or $FOUNDRY_PROFILE)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    b = sub.add_parser("build", parents=[sub_common], help="build one recipe: model, parts map, report, sheet")
-    b.add_argument("recipe")
-    b.add_argument("--out", help="output folder (default: <catalog>/scratch/<name>)")
+    b = sub.add_parser("build", parents=[sub_common], help="build one or more recipes: model, parts map, report, sheet")
+    b.add_argument("recipes", nargs="+", help="recipe JSON file(s) (multiple recipes build in parallel into subdirs)")
+    b.add_argument("--out", help="output folder (single recipe: directly here; multiple: parent folder for subdirs; default: <catalog>/scratch)")
     b.add_argument("--no-render", action="store_true", help="numbers only, no Blender")
     b.add_argument("--export-only", action="store_true", help="export model.glb natively without Blender (uses Blender only for bake/bevel/skinning), skip renders and parts.glb")
     b.add_argument("--mockup", action="store_true", help="also write a clean 2x2 full-res presentation mockup.png")
@@ -100,6 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     df_p.add_argument("after", help="after .glb, build directory, or image")
     df_p.add_argument("--out", default=None, help="optional output visual diff sheet PNG")
     df_p.add_argument("--blend", type=float, default=0.5, help="overlay blend factor 0..1 (0 disables overlay)")
+    df_p.add_argument("--engine", default="eevee", help="render engine when auto-rendering .glb inputs without existing renders/: eevee, cycles, workbench (default eevee)")
+    df_p.add_argument("--size", type=int, default=512, help="per-panel render size in pixels when auto-rendering .glb inputs without existing renders/ (default 512)")
+    df_p.add_argument("--front", default="+y", help="asset front axis when auto-rendering .glb inputs without existing renders/: +y, -y, plus-y, minus-y (default +y)")
     df_p.add_argument("--json", action="store_true", help="print JSON output")
 
     n = sub.add_parser("new", parents=[sub_common], help="start a collection: one asset you want, in rounds")
@@ -246,9 +249,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
+def unique_build_dirs(base: Path, items: list[tuple[dict, Path]]) -> list[Path]:
+    """Assign collision-safe, case-insensitively unique build subdirectories under `base`."""
+    return builder.unique_build_dirs(base, items)
+
+
 def cmd_build(args, profile) -> int:
-    recipe = rec.load(args.recipe)
-    out = Path(args.out) if args.out else profile.catalog / "scratch" / str(recipe.get("name", Path(args.recipe).stem))
     overrides = {
         "smooth": args.smooth,
         "smooth_angle": args.smooth_angle,
@@ -260,17 +266,50 @@ def cmd_build(args, profile) -> int:
         "skin_mode": args.skin_mode,
         "skin_bone": args.skin_bone,
     }
-    report = builder.build(
-        recipe,
-        out,
+    if len(args.recipes) == 1:
+        rp = Path(args.recipes[0])
+        recipe = rec.load(rp)
+        out = Path(args.out) if args.out else profile.catalog / "scratch" / str(recipe.get("name", rp.stem))
+        report = builder.build(
+            recipe,
+            out,
+            profile,
+            render=not args.no_render,
+            bake_overrides=overrides,
+            export_only=args.export_only,
+            mockup=args.mockup,
+        )
+        print(summary(report, out))
+        return 0 if report["ok"] else 1
+
+    loaded = [(rec.load(rp), Path(rp)) for rp in args.recipes]
+    base = Path(args.out) if args.out else profile.catalog / "scratch"
+    sub_dirs = unique_build_dirs(base, loaded)
+    jobs = [(recipe, sub_out) for (recipe, _), sub_out in zip(loaded, sub_dirs)]
+    reports = builder.build_many(
+        jobs,
         profile,
         render=not args.no_render,
         bake_overrides=overrides,
         export_only=args.export_only,
         mockup=args.mockup,
     )
-    print(summary(report, out))
-    return 0 if report["ok"] else 1
+    for rep, sub_out in zip(reports, sub_dirs):
+        print(summary(rep, sub_out))
+
+    total_n = len(reports)
+    ok_n = sum(1 for rep in reports if rep.get("ok"))
+    tpms = [
+        float(rep["stats"]["tris_per_m"])
+        for rep in reports
+        if rep.get("ok") and (rep.get("stats") or {}).get("tris_per_m", 0) > 0
+    ]
+    if tpms:
+        mean_tpm, cv = lineuper.tri_density_summary(tpms)
+        print(f"set summary: {total_n} assets | mean={mean_tpm:.1f}/m | tri_density_cv={cv:.4f} | passed: {ok_n}/{total_n}")
+    else:
+        print(f"set summary: {total_n} assets | mean=n/a | tri_density_cv=n/a | passed: {ok_n}/{total_n}")
+    return 0 if ok_n == total_n else 1
 
 
 def summary(report: dict, out: Path) -> str:
@@ -398,6 +437,10 @@ def cmd_diff(args, profile) -> int:
             Path(args.after),
             out_path=Path(args.out) if args.out else None,
             blend=args.blend,
+            engine=args.engine,
+            size=args.size,
+            front=args.front,
+            blender=profile.blender,
         )
     except RuntimeError as e:
         print(f"error: {e}")

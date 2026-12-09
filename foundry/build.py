@@ -216,8 +216,51 @@ def _finish(report: dict, out_dir: Path, started: float) -> dict:
     return report
 
 
-def build_many(jobs: list[tuple[dict, Path]], profile: Profile, render: bool = True) -> list[dict]:
+def unique_build_dirs(base: Path, items: list[tuple[dict, Path]]) -> list[Path]:
+    """Assign collision-safe, case-insensitively unique build subdirectories under `base`."""
+    base_dir = Path(base)
+    used_lower: set[str] = set()
+    out_dirs: list[Path] = []
+    for recipe, rp in items:
+        raw = str(recipe.get("name") or Path(rp).stem).strip()
+        if not raw or raw == "." or "/" in raw or "\\" in raw or ".." in raw or ":" in raw:
+            raise ValueError(
+                f"unsafe recipe name {raw!r}; use a simple folder-safe name without path separators or '..'"
+            )
+        cand = raw
+        k = 2
+        while cand.lower() in used_lower:
+            cand = f"{raw}_{k}"
+            k += 1
+        used_lower.add(cand.lower())
+        out_dirs.append(base_dir / cand)
+    return out_dirs
+
+
+def build_many(
+    jobs: list[tuple[dict, Path]],
+    profile: Profile,
+    render: bool = True,
+    *,
+    bake_overrides: dict | None = None,
+    export_only: bool = False,
+    mockup: bool = False,
+) -> list[dict]:
     """Builds variants in parallel, `profile.parallel` Blender processes at a time."""
-    exe = blender_run.find(profile.blender) if render else None
+    exe = blender_run.find(profile.blender) if (render and not export_only) else None
     with ThreadPoolExecutor(max_workers=max(1, profile.parallel)) as pool:
-        return list(pool.map(lambda j: build(j[0], j[1], profile, render, exe), jobs))
+        return list(
+            pool.map(
+                lambda j: build(
+                    j[0],
+                    j[1],
+                    profile,
+                    render=render,
+                    blender=exe,
+                    bake_overrides=bake_overrides,
+                    export_only=export_only,
+                    mockup=mockup,
+                ),
+                jobs,
+            )
+        )

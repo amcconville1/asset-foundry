@@ -448,16 +448,25 @@ def test_compute_lineup_layout_offsets_disambiguation_and_cv():
     assert layout["bounds_min"][2] == pytest.approx(0.0)
     assert layout["all_grounded"] is False
     # tris_per_m = [100, 300] -> mean=200, pop_std=100 -> cv=0.5
+    assert layout["mean_tris_per_m"] == pytest.approx(200.0)
     assert layout["tri_density_cv"] == pytest.approx(0.5)
 
     # Single item -> tri_density_cv == 0.0
     single = lineup.compute_lineup_layout([items[1]])
+    assert single["mean_tris_per_m"] == pytest.approx(300.0)
     assert single["tri_density_cv"] == 0.0
     assert single["all_grounded"] is True
 
     table = lineup.format_lineup_table(layout)
     assert "model" in table and "model_2" in table
+    assert "mean=200.0/m" in table
     assert "tri_density_cv" in table and "grounded: 1/2" in table
+
+    # Direct tri_density_summary checks
+    assert lineup.tri_density_summary([]) == (0.0, 0.0)
+    assert lineup.tri_density_summary([250.0]) == (250.0, 0.0)
+    assert lineup.tri_density_summary([0.0, 0.0]) == (0.0, 0.0)
+    assert lineup.tri_density_summary([100.0, 300.0]) == (200.0, 0.5)
 
 
 @pytest.mark.parametrize("front", ["+y", "-y"])
@@ -800,10 +809,17 @@ def test_missing_pillow_behavior_for_lineup_and_diff(tmp_path, monkeypatch, caps
     assert d_dnr["pillow_missing"] is False
     assert d_dnr["views"] == {}
 
-    # foundry diff dirNoRendersA dirNoRendersB --out -> fails BEFORE Pillow check
+    # foundry diff dirNoRendersA dirNoRendersB --out -> fails on Pillow BEFORE calling Blender
     rc_dnr_out = cli.main(["diff", str(dir_no_r_a), str(dir_no_r_b), "--out", str(tmp_path / "no_r.png")])
     assert rc_dnr_out == 1
-    assert "no comparable image pairs" in capsys.readouterr().out
+    assert "pip install pillow" in capsys.readouterr().out
+    assert blender_called == {"find": 0, "run": 0}
+
+    # foundry diff a.glb b.glb --out -> fails on Pillow BEFORE calling Blender
+    rc_glb_out = cli.main(["diff", str(a), str(b), "--out", str(tmp_path / "x.png")])
+    assert rc_glb_out == 1
+    assert "pip install pillow" in capsys.readouterr().out
+    assert blender_called == {"find": 0, "run": 0}
 
     # foundry diff dirWithRendersA dirWithRendersB (no --out) -> succeeds cleanly, pillow_missing is True
     rc_dr = cli.main(["diff", str(dir_r_a), str(dir_r_b), "--json"])
@@ -845,7 +861,7 @@ def test_diff_glb_pairs_and_validation(tmp_path, capsys):
     assert m["materials_added"] == ["metal"]
     assert m["materials_removed"] == []
 
-    # (dir, glb) pair works cleanly
+    # (dir, glb) pair works cleanly without --out (pure Python, no Blender)
     bdir = tmp_path / "build_dir"
     bdir.mkdir()
     _make_box_glb(bdir / "model.glb", size=(0.5, 0.5, 1.0), region="wood")
@@ -853,22 +869,170 @@ def test_diff_glb_pairs_and_validation(tmp_path, capsys):
     assert res_dg["metrics"]["tris_delta"] == bt
     assert res_dg["views"] == {}
     assert res_dg["pillow_missing"] is False
-    with pytest.raises(ValueError, match="no comparable image pairs"):
-        lineup.diff_assets(bdir, b, out_path=tmp_path / "dg.png")
 
-    # Passing --out on GLB pair fails BEFORE Pillow check with clear message
-    rc_out = cli.main(["diff", str(a), str(b), "--out", str(tmp_path / "x.png")])
-    assert rc_out == 1
-    assert "no comparable image pairs" in capsys.readouterr().out
-
-    # Disallowed mix (.glb vs .png) and invalid --blend
+    # Disallowed mix (.glb vs .png) and invalid --blend / --engine / --size / --front
     dummy_png = tmp_path / "pic.png"
     dummy_png.write_bytes(b"\x89PNG\r\n\x1a\n")
     assert cli.main(["diff", str(a), str(dummy_png)]) == 1
     assert "error:" in capsys.readouterr().out
 
-    assert cli.main(["diff", str(a), str(b), "--blend", "1.5"]) == 1
-    assert "blend" in capsys.readouterr().out
+    for argv, expected in (
+        (["diff", str(a), str(b), "--blend", "1.5"], "blend"),
+        (["diff", str(a), str(b), "--engine", "bogus"], "engine"),
+        (["diff", str(a), str(b), "--size", "0"], "size"),
+        (["diff", str(a), str(b), "--front", "bogus"], "front"),
+    ):
+        assert cli.main(argv) == 1, f"expected exit 1 for {argv}"
+        out = capsys.readouterr().out
+        assert "error:" in out and expected in out, f"unexpected output for {argv}: {out}"
+
+
+def test_diff_views_and_compute_diff_framing_preserves_registration():
+    v_plus = lineup.diff_views("+y")
+    assert v_plus == [
+        {"name": "front", "dir": [0.0, -1.0, 0.0]},
+        {"name": "three_quarter", "dir": [-0.55, -0.75, -0.35]},
+        {"name": "side", "dir": [-1.0, 0.0, 0.0]},
+    ]
+    v_minus = lineup.diff_views("-y")
+    assert v_minus == [
+        {"name": "front", "dir": [0.0, 1.0, 0.0]},
+        {"name": "three_quarter", "dir": [0.55, 0.75, -0.35]},
+        {"name": "side", "dir": [1.0, 0.0, 0.0]},
+    ]
+    assert lineup.diff_views("minus-y") == v_minus
+
+    # Asymmetric one-sided revision: body [-0.2..0.2] vs body + side handle extending to +0.5
+    st_before = {"bounds_min": [-0.2, -0.2, 0.0], "bounds_max": [0.2, 0.2, 1.0]}
+    st_after = {"bounds_min": [-0.2, -0.2, 0.05], "bounds_max": [0.5, 0.2, 1.0]}
+    framing = lineup.compute_diff_framing(st_before, st_after)
+    assert framing["before_offset"] == [0.0, 0.0, 0.0]
+    assert framing["after_offset"] == [0.0, 0.0, 0.0]
+    assert framing["bounds_min"] == pytest.approx([-0.2, -0.2, 0.0])
+    assert framing["bounds_max"] == pytest.approx([0.5, 0.2, 1.0])
+
+
+def test_diff_glb_auto_render_mocked_and_blender_missing(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw
+
+    a = _make_box_glb(tmp_path / "before.glb", size=(0.4, 0.4, 1.0), region="wood")
+    b = _make_box_glb(
+        tmp_path / "after.glb",
+        size=(0.4, 0.4, 1.0),
+        region="wood",
+        extra_part={
+            "id": "handle",
+            "part": "block",
+            "size": [0.3, 0.1, 0.2],
+            "at": "world",
+            "offset": [0.35, 0.0, 0.4],
+            "region": "metal",
+        },
+    )
+
+    captured_jobs: list[dict] = []
+    captured_workdirs: list[Path] = []
+    mode = {"rc": 0, "ok": True}
+
+    monkeypatch.setattr(blender_run, "find", lambda configured=None: "fake-blender")
+
+    def fake_run(exe, script, args, timeout=300.0):
+        assert exe == "fake-blender"
+        assert Path(script).name == "lineup_job.py"
+        job = json.loads(Path(args[0]).read_text(encoding="utf-8"))
+        captured_jobs.append(job)
+        work_dir = Path(job["out_dir"])
+        captured_workdirs.append(work_dir)
+        if mode["rc"] != 0:
+            return subprocess.CompletedProcess([], mode["rc"], "diff blender crash", None)
+        files = []
+        for view in job["views"]:
+            vname = view["name"]
+            im_b = Image.new("RGB", (64, 64), (50, 50, 50))
+            ImageDraw.Draw(im_b).rectangle([16, 16, 44, 52], fill=(200, 140, 60))
+            im_b.save(work_dir / f"before_{vname}.png")
+            files.append(f"before_{vname}.png")
+
+            im_a = Image.new("RGB", (64, 64), (50, 50, 50))
+            ImageDraw.Draw(im_a).rectangle([16, 16, 54, 52], fill=(200, 140, 60))
+            im_a.save(work_dir / f"after_{vname}.png")
+            files.append(f"after_{vname}.png")
+
+        res = {"ok": mode["ok"], "files": files, "error": None if mode["ok"] else "diff render error"}
+        (work_dir / "result.json").write_text(json.dumps(res), encoding="utf-8")
+        return subprocess.CompletedProcess([], 0, "ok", None)
+
+    monkeypatch.setattr(blender_run, "run", fake_run)
+
+    out_png = tmp_path / "sub" / "diff.png"
+    res = lineup.diff_assets(a, b, out_path=out_png, engine="workbench", size=256, front="-y")
+    assert out_png.is_file()
+    assert res["out"] == str(out_png)
+    assert set(res["views"].keys()) == {"front", "three_quarter", "side"}
+    for vname in ("front", "three_quarter", "side"):
+        assert 0.0 < res["views"][vname]["rgb_l1"] < 1.0
+        assert 0.0 < res["views"][vname]["mask_iou"] < 1.0
+
+    job = captured_jobs[-1]
+    assert job["mode"] == "diff"
+    assert job["out_dir"]
+    assert job["size"] == 256
+    assert job["engine"] == "workbench"
+    assert job["views"] == lineup.diff_views("-y")
+    assert [x["name"] for x in job["assets"]] == ["before", "after"]
+    assert job["assets"][0]["offset"] == [0.0, 0.0, 0.0]
+    assert job["assets"][1]["offset"] == [0.0, 0.0, 0.0]
+    assert job["bounds_min"] == pytest.approx([-0.2, -0.2, 0.0], abs=1e-4)
+    assert job["bounds_max"] == pytest.approx([0.5, 0.2, 1.0], abs=1e-4)
+    assert not captured_workdirs[-1].exists()
+
+    # Non-zero exit and ok=False return CLI exit 1
+    mode["ok"] = False
+    assert cli.main(["diff", str(a), str(b), "--out", str(out_png)]) == 1
+    assert "diff render error" in capsys.readouterr().out
+    mode["ok"] = True
+
+    mode["rc"] = 2
+    assert cli.main(["diff", str(a), str(b), "--out", str(out_png)]) == 1
+    assert "diff blender crash" in capsys.readouterr().out
+    mode["rc"] = 0
+
+    # BlenderMissing raises cleanly via CLI (exit 1)
+    def missing_blender(configured=None):
+        raise blender_run.BlenderMissing("Blender not found")
+
+    monkeypatch.setattr(blender_run, "find", missing_blender)
+    assert cli.main(["diff", str(a), str(b), "--out", str(out_png)]) == 1
+    out_msg = capsys.readouterr().out
+    assert "error:" in out_msg and "Blender not found" in out_msg
+
+
+def _has_blender() -> bool:
+    try:
+        blender_run.find()
+        return True
+    except blender_run.BlenderMissing:
+        return False
+
+
+@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+def test_diff_glb_auto_render_live_blender_smoke(tmp_path, capsys):
+    pytest.importorskip("PIL")
+
+    a = _make_box_glb(tmp_path / "small.glb", size=(0.4, 0.4, 0.8), region="wood")
+    b = _make_box_glb(tmp_path / "large.glb", size=(0.8, 0.8, 1.2), region="wood")
+    diff_png = tmp_path / "diff.png"
+
+    rc = cli.main(
+        ["diff", str(a), str(b), "--out", str(diff_png), "--engine", "workbench", "--size", "128", "--json"]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert diff_png.is_file()
+    assert set(payload["views"].keys()) == {"front", "three_quarter", "side"}
+    assert payload["views"]["three_quarter"]["mask_iou"] < 0.90
+    assert payload["views"]["three_quarter"]["rgb_l1"] > 0.0
 
 
 def test_diff_build_dirs_and_mismatched_images_with_pillow(tmp_path, capsys):

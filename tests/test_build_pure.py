@@ -1070,3 +1070,126 @@ def test_compose_round_creates_sheet_and_skips_when_pillow_missing(tmp_path, mon
         return real_import(name, *args, **kwargs)
     monkeypatch.setattr(builtins, "__import__", no_pil)
     assert sheet.compose_round(rdir, ["r1-A"]) is None
+
+
+# --- multi-recipe parallel build & unique_build_dirs ----------------------
+
+
+def test_unique_build_dirs_collision_case_stem_and_unsafe(tmp_path):
+    from foundry import build as builder
+
+    # Collision disambiguation: ["a", "a", "a_2"] -> 3 distinct dirs
+    dirs = builder.unique_build_dirs(
+        tmp_path,
+        [({"name": "a"}, Path("r1.json")), ({"name": "a"}, Path("r2.json")), ({"name": "a_2"}, Path("r3.json"))],
+    )
+    assert len({d.name.lower() for d in dirs}) == 3
+    assert dirs[0].name == "a"
+    assert dirs[1].name == "a_2"
+    assert dirs[2].name == "a_2_2"
+
+    # Case-only collision: ["Vase", "vase"] -> 2 case-insensitively distinct dirs
+    case_dirs = builder.unique_build_dirs(
+        tmp_path,
+        [({"name": "Vase"}, Path("v1.json")), ({"name": "vase"}, Path("v2.json"))],
+    )
+    assert len({d.name.lower() for d in case_dirs}) == 2
+    assert case_dirs[0].name == "Vase"
+    assert case_dirs[1].name == "vase_2"
+
+    # Empty name falls back to filename stem
+    stem_dirs = builder.unique_build_dirs(
+        tmp_path,
+        [({"name": ""}, Path("barrel.json")), ({}, Path("crate.json"))],
+    )
+    assert [d.name for d in stem_dirs] == ["barrel", "crate"]
+
+    # Unsafe names rejected with actionable ValueError
+    for bad in ("../escape", "sub/dir", "sub\\dir", "C:bad", ".", "   "):
+        with pytest.raises(ValueError, match="unsafe recipe name"):
+            builder.unique_build_dirs(tmp_path, [({"name": bad}, Path("x.json"))])
+
+
+def test_multi_recipe_build_export_only_and_no_render_without_blender(tmp_path, monkeypatch, capsys):
+    from foundry import blender_run
+
+    blender_called = {"find": 0, "run": 0}
+    monkeypatch.setattr(
+        blender_run,
+        "find",
+        lambda *a, **kw: blender_called.__setitem__("find", blender_called["find"] + 1) or "fake",
+    )
+    monkeypatch.setattr(
+        blender_run,
+        "run",
+        lambda *a, **kw: blender_called.__setitem__("run", blender_called["run"] + 1),
+    )
+
+    r1_data = {"family": "prop", "name": "crate", "parts": [{"id": "b", "part": "block", "size": [0.5, 0.5, 0.5]}]}
+    r2_data = {
+        "family": "prop",
+        "name": "pillar",
+        "parts": [{"id": "c", "part": "lathe", "sides": 16, "profile": [[0.0, 0.0], [0.2, 0.0], [0.2, 1.0], [0.0, 1.0]]}],
+    }
+    r1 = tmp_path / "r1.json"
+    r2 = tmp_path / "r2.json"
+    r1.write_text(json.dumps(r1_data), encoding="utf-8")
+    r2.write_text(json.dumps(r2_data), encoding="utf-8")
+
+    # (1) --export-only batch: exit 0, distinct subdirs with model.glb + report.json, zero Blender calls, set summary
+    out_exp = tmp_path / "out_export"
+    rc = cli.main(["build", str(r1), str(r2), "--out", str(out_exp), "--export-only"])
+    assert rc == 0
+    assert blender_called == {"find": 0, "run": 0}
+    out_txt = capsys.readouterr().out
+    assert "set summary: 2 assets | mean=" in out_txt
+    assert "tri_density_cv=" in out_txt
+    assert "passed: 2/2" in out_txt
+    for name in ("crate", "pillar"):
+        assert (out_exp / name / "model.glb").is_file()
+        assert (out_exp / name / "report.json").is_file()
+
+    # (2) One recipe fails a rule (tri_budget) -> exit 1 and passed: 1/2
+    prof_tight = tmp_path / "tight.toml"
+    prof_tight.write_text("[family.prop]\ntri_budget = 20\n", encoding="utf-8")
+    out_fail = tmp_path / "out_fail"
+    rc_fail = cli.main(["--profile", str(prof_tight), "build", str(r1), str(r2), "--out", str(out_fail), "--export-only"])
+    assert rc_fail == 1
+    assert blender_called == {"find": 0, "run": 0}
+    fail_txt = capsys.readouterr().out
+    assert "set summary: 2 assets | mean=" in fail_txt
+    assert "passed: 1/2" in fail_txt
+
+    # (3) --no-render batch: report.json + recipe.json (no model.glb), zero Blender calls, set summary
+    out_nr = tmp_path / "out_norender"
+    rc_nr = cli.main(["build", str(r1), str(r2), "--out", str(out_nr), "--no-render"])
+    assert rc_nr == 0
+    assert blender_called == {"find": 0, "run": 0}
+    nr_txt = capsys.readouterr().out
+    assert "set summary: 2 assets | mean=" in nr_txt
+    assert "tri_density_cv=" in nr_txt
+    assert "passed: 2/2" in nr_txt
+    for name in ("crate", "pillar"):
+        assert (out_nr / name / "report.json").is_file()
+        assert (out_nr / name / "recipe.json").is_file()
+        assert not (out_nr / name / "model.glb").exists()
+
+    # (4) All recipes fail rec.check -> mean=n/a | tri_density_cv=n/a without ZeroDivisionError, exit 1
+    bad1 = tmp_path / "bad1.json"
+    bad2 = tmp_path / "bad2.json"
+    bad1.write_text(json.dumps({"family": "prop", "name": "bad1", "parts": [{"id": "x", "part": "nope"}]}), encoding="utf-8")
+    bad2.write_text(json.dumps({"family": "prop", "name": "bad2", "parts": [{"id": "x", "part": "nope"}]}), encoding="utf-8")
+    out_all_bad = tmp_path / "out_all_bad"
+    rc_bad = cli.main(["build", str(bad1), str(bad2), "--out", str(out_all_bad), "--no-render"])
+    assert rc_bad == 1
+    assert blender_called == {"find": 0, "run": 0}
+    bad_txt = capsys.readouterr().out
+    assert "set summary: 2 assets | mean=n/a | tri_density_cv=n/a | passed: 0/2" in bad_txt
+
+    # (5) Unsafe recipe name via CLI -> exit 1 with actionable error
+    esc = tmp_path / "esc.json"
+    esc.write_text(json.dumps({"family": "prop", "name": "../escape", "parts": [{"id": "b", "part": "block"}]}), encoding="utf-8")
+    rc_esc = cli.main(["build", str(r1), str(esc), "--out", str(tmp_path / "out_esc"), "--no-render"])
+    assert rc_esc == 1
+    esc_txt = capsys.readouterr().out
+    assert "error:" in esc_txt and "unsafe recipe name" in esc_txt

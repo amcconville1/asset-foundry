@@ -170,6 +170,11 @@ def test_guide_documents_radial_repeat_turn_and_translucent_glass():
         assert "eevee" in text.lower()
         assert "workbench" in text.lower()
 
+    props_text = guide.render_guide(topic="props")
+    assert "wall_min_z" in props_text
+    assert "anchor `inner_base`" in props_text
+    assert "26..30" in props_text
+
 
 def test_guide_anim_skeletons_validate_and_omitted_from_all(tmp_path, capsys):
     all_text = guide.render_guide(topic="all")

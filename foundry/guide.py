@@ -22,12 +22,12 @@ _SEC_2_ALL = """\
 - `foundry doctor`  # verify Blender, profile, loaded parts
 - `foundry parts [--brief | name]`  # compact one-line list or full params, anchors, axes
 - `foundry check recipe.json`  # validate JSON keys, ranges, anchors (no Blender)
-- `foundry build recipe.json --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
+- `foundry build recipe.json... --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
 - `foundry build recipe.json --out dir --export-only`  # native GLB 2.0 without Blender (falls back for bake/bevel/skin)
 - `foundry build recipe.json --out dir --no-render`  # pure-Python stats/rules only (no Blender, no GLB)
 - `foundry compare render.png ref.png --out cmp.png [--stack auto|horizontal|vertical]`  # side-by-side + overlay diff against reference
 - `foundry lineup <a.glb...> --out sheet.png [--no-render]`  # 1:1 ground-aligned 2x2 sheet + metrics
-- `foundry diff <before> <after> [--out diff.png]`  # GLB/build/image geometry + visual delta
+- `foundry diff <before> <after> [--out diff.png]`  # GLB/build/image delta + auto-rendered visual diff
 - `foundry rig spec.json --out dir [--rom]`  # 29-bone humanoid rig.glb + turnaround.png
 - `foundry assemble manifest.json --out dir`  # parallel recipe builds + join rig/attachments -> model.glb
 - `foundry anim spec.json --out dir [--rig r.glb] [--still-frame N]`  # bake clips + optional EEVEE pose.png
@@ -39,12 +39,12 @@ _SEC_2_PROPS = """\
 - `foundry doctor`  # verify Blender, profile, loaded parts
 - `foundry parts --brief` / `foundry parts <name>`  # compact summary or full defaults/ranges/anchors/axes
 - `foundry check recipe.json`  # validate JSON keys, ranges, anchors (no Blender)
-- `foundry build recipe.json --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
+- `foundry build recipe.json... --out dir [--mockup]`  # model.glb, parts.glb, renders, sheet.png (+ 2x2 mockup.png)
 - `foundry build recipe.json --out dir --export-only`  # native GLB 2.0 without Blender (falls back for bake/bevel/skin)
 - `foundry build recipe.json --out dir --no-render`  # pure-Python stats/rules only (no Blender, no GLB)
 - `foundry compare render.png ref.png --out cmp.png [--stack auto|horizontal|vertical]`  # side-by-side + overlay diff against reference
 - `foundry lineup <a.glb...> --out sheet.png [--no-render]`  # 1:1 ground-aligned 2x2 sheet + metrics
-- `foundry diff <before> <after> [--out diff.png]`  # GLB/build/image geometry + visual delta"""
+- `foundry diff <before> <after> [--out diff.png]`  # GLB/build/image delta + auto-rendered visual diff"""
 
 _SEC_2_ANIM = """\
 ## 2. Commands
@@ -87,7 +87,7 @@ Inside `my_parts.py`:
   def my_part(p, ctx): ... return Built(mesh, {"base": IDENTITY, "top": Frame((0,0,h))}, {})
 - `Param(name, default, doc, kind="float", min=None, max=None)` — kinds: `float`, `int`, `bool`, `str`, `vec` (3 numbers), `points` (list of N-number lists; `[]` ok if default is `[]`).
 - `geom`: `Mesh(verts, faces, regions, colors=None, uvs=None)`, `mesh.add_vert/add_face/extend`, `sweep/sweep_closed(stations, region)`, `Station(frame, pts2d)`, `rect(w,d)`, `circle(r,n)`, `regular_polygon(r,n,flat_front,radius_mode)`.
-- Primitives: `block` (`chamfer`, `chamfer_ends`, `taper`), `lathe` (`wall`, `flat_front`, `radius_mode`), `ring` (`section`, `axis: "z"|"y"`, `flat_front`, `radius_mode`), organic `tube_spline`, `displaced_blob`.
+- Primitives: `block` (`chamfer`, `chamfer_ends`, `taper`), `lathe` (`wall`, `wall_min_z`, `flat_front`, `radius_mode`; anchor `inner_base`), `ring` (`section`, `axis: "z"|"y"`, `flat_front`, `radius_mode`), organic `tube_spline`, `displaced_blob`.
 - Optional `mesh.colors` (RGBA -> glTF `COLOR_0`) and `mesh.uvs` (`(u,v)` per vert). Multi-region faces: per-face strings in `mesh.regions`.
 - `vec`: `vec.add/sub/scale/dot/cross/length/norm`, `Frame(origin, x, y, z)`, `frame_from_z`."""
 
@@ -97,8 +97,8 @@ _SEC_5 = """\
 - `region_tints = { metal = [0.7, 0.72, 0.76], ... }` (optional when `region_materials.<reg>.base` is set; unlisted regions warn and fall back to grey).
 - `region_materials.<reg>` works on both plain export (`bake = false`) and `--bake`:
     `base`, `edge`, `tint` (multiplies `texture`), `metallic`, `roughness`, `rough_min`, `rough_max`, `coat_weight`, `alpha`, `alpha_mode` (`"OPAQUE"|"MASK"|"BLEND"`), `alpha_cutoff`, `double_sided` (`double_sided` or MASK/BLEND auto-exempts open cards), `emission` ([r,g,b]), `emission_strength`, `texture`, `normal_map`, `roughness_map`, `uv_scale` ([u, v]), `kind`, `bump_scale`, `bump_strength`.
-- Translucent glass: set `alpha` (e.g. `0.45`) + `alpha_mode = "BLEND"` with `render_engine = "eevee"` (workbench renders opaque).
-- Shading: `smooth = true`, `smooth_angle = 40.0` (sharp-by-angle EDGE_SPLIT), `bevel = 0.005`.
+- Translucent glass: set `alpha` (e.g. `0.42` for solid double-wall panes) + `alpha_mode = "BLEND"` with `render_engine = "eevee"` (workbench renders opaque).
+- Shading: `smooth = true`, `smooth_angle = 26..30` (sharp-by-angle EDGE_SPLIT), `bevel = 0.005`.
 - Views: `front = "-y" | "+y"`, `render_size = 512..2048`, `render_engine = "workbench"|"eevee"|"cycles"`, `sheet_cell = 300..800` (5 cols wide), `show_rig_body = true`."""
 
 _SEC_6 = """\

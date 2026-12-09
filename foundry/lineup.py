@@ -361,6 +361,47 @@ def lineup_views(front: str = "+y") -> list[dict]:
     ]
 
 
+def diff_views(front: str = "+y") -> list[dict]:
+    """Return the 3 orthographic camera views (`front`, `three_quarter`, `side`) for auto-rendered `foundry diff`."""
+    f = normalize_front(front)
+    if f == "+y":
+        return [
+            {"name": "front", "dir": [0.0, -1.0, 0.0]},
+            {"name": "three_quarter", "dir": [-0.55, -0.75, -0.35]},
+            {"name": "side", "dir": [-1.0, 0.0, 0.0]},
+        ]
+    return [
+        {"name": "front", "dir": [0.0, 1.0, 0.0]},
+        {"name": "three_quarter", "dir": [0.55, 0.75, -0.35]},
+        {"name": "side", "dir": [1.0, 0.0, 0.0]},
+    ]
+
+
+def compute_diff_framing(st_before: dict, st_after: dict) -> dict:
+    """Preserve exact world-space 1:1 registration for before/after GLBs inside their shared union AABB."""
+    b_lo, b_hi = st_before["bounds_min"], st_before["bounds_max"]
+    a_lo, a_hi = st_after["bounds_min"], st_after["bounds_max"]
+    return {
+        "before_offset": [0.0, 0.0, 0.0],
+        "after_offset": [0.0, 0.0, 0.0],
+        "bounds_min": [_clean(min(float(b_lo[i]), float(a_lo[i]))) for i in range(3)],
+        "bounds_max": [_clean(max(float(b_hi[i]), float(a_hi[i]))) for i in range(3)],
+    }
+
+
+def tri_density_summary(tpms: list[float]) -> tuple[float, float]:
+    """Return `(mean_tris_per_m, tri_density_cv)` for a list of `tris_per_m` values."""
+    if not tpms:
+        return 0.0, 0.0
+    vals = [float(x) for x in tpms]
+    mean_tpm = sum(vals) / len(vals)
+    mean_rounded = round(mean_tpm, 1)
+    if len(vals) < 2 or mean_tpm <= 1e-12:
+        return mean_rounded, 0.0
+    var = sum((x - mean_tpm) ** 2 for x in vals) / len(vals)
+    return mean_rounded, round(math.sqrt(var) / mean_tpm, 4)
+
+
 def compute_lineup_layout(
     items: list[dict],
     gap_frac: float = 0.25,
@@ -439,15 +480,7 @@ def compute_lineup_layout(
                     comb_hi[axis] = phi[axis]
 
     tpms = [float(it["tris_per_m"]) for it in placed]
-    if len(tpms) < 2:
-        tri_density_cv = 0.0
-    else:
-        mean_tpm = sum(tpms) / len(tpms)
-        if mean_tpm <= 1e-12:
-            tri_density_cv = 0.0
-        else:
-            var = sum((x - mean_tpm) ** 2 for x in tpms) / len(tpms)
-            tri_density_cv = round(math.sqrt(var) / mean_tpm, 4)
+    mean_tris_per_m, tri_density_cv = tri_density_summary(tpms)
 
     return {
         "items": placed,
@@ -458,6 +491,7 @@ def compute_lineup_layout(
         "rows": n_rows,
         "bounds_min": [_clean(v) for v in comb_lo],
         "bounds_max": [_clean(v) for v in comb_hi],
+        "mean_tris_per_m": mean_tris_per_m,
         "tri_density_cv": tri_density_cv,
         "all_grounded": all(bool(it["grounded"]) for it in placed),
     }
@@ -502,8 +536,10 @@ def format_lineup_table(layout: dict) -> str:
     lines.extend(_fmt_row(r) for r in rows)
     grounded_k = sum(1 for it in layout["items"] if it["grounded"])
     total_n = len(layout["items"])
+    mean_tpm = float(layout.get("mean_tris_per_m", 0.0))
     lines.append(
         f"summary: {total_n} asset{'s' if total_n != 1 else ''} | "
+        f"mean={mean_tpm:.1f}/m | "
         f"tri_density_cv={layout['tri_density_cv']:.4f} | grounded: {grounded_k}/{total_n}"
     )
     return "\n".join(lines)
@@ -704,10 +740,21 @@ def diff_assets(
     after: Path,
     out_path: Path | None = None,
     blend: float = 0.5,
+    *,
+    engine: str = "eevee",
+    size: int = 512,
+    front: str = "+y",
+    blender: str | None = None,
 ) -> dict:
     """Compare two build directories, `.glb` files, or render images quantitatively and visually."""
     if not (0.0 <= float(blend) <= 1.0):
         raise ValueError(f"blend: must be between 0.0 and 1.0, got {blend!r}")
+    eng = str(engine).strip().lower()
+    if eng not in _ALLOWED_ENGINES:
+        raise ValueError(f"engine: unknown {engine!r}; allowed: {', '.join(_ALLOWED_ENGINES)}")
+    if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+        raise ValueError(f"size: must be > 0, got {size!r}")
+    norm_front = normalize_front(front)
 
     p_before = Path(before)
     p_after = Path(after)
@@ -726,6 +773,10 @@ def diff_assets(
         )
 
     metrics: dict | None = None
+    glb_b: Path | None = None
+    glb_a: Path | None = None
+    st_b: dict | None = None
+    st_a: dict | None = None
     if (kb, ka) != ("image", "image"):
         glb_b = resolve_asset_path(p_before)
         glb_a = resolve_asset_path(p_after)
@@ -759,16 +810,66 @@ def diff_assets(
             if pb.is_file() and pa.is_file():
                 image_pairs.append((vname, pb, pa))
 
-    if out_path is not None and not image_pairs:
-        raise ValueError(
-            "no comparable image pairs found; --out requires image inputs or matching renders/ in both build directories"
-        )
-
     views: dict[str, dict] = {}
     written_out: str | None = None
     pillow_missing = False
 
-    if image_pairs:
+    if out_path is not None and not image_pairs and (kb, ka) != ("image", "image"):
+        try:
+            from PIL import Image, ImageDraw  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError("Pillow is required for image diff/sheets; install with: pip install pillow") from exc
+
+        exe = blender_run.find(blender)
+        assert glb_b is not None and glb_a is not None and st_b is not None and st_a is not None
+        dest = Path(out_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        work_dir = Path(tempfile.mkdtemp(prefix=".diff_tmp_", dir=dest.parent))
+        try:
+            framing = compute_diff_framing(st_b, st_a)
+            render_views = diff_views(norm_front)
+            job_data = {
+                "mode": "diff",
+                "out_dir": str(work_dir),
+                "assets": [
+                    {"name": "before", "path": str(glb_b.resolve()), "offset": framing["before_offset"]},
+                    {"name": "after", "path": str(glb_a.resolve()), "offset": framing["after_offset"]},
+                ],
+                "bounds_min": framing["bounds_min"],
+                "bounds_max": framing["bounds_max"],
+                "views": render_views,
+                "size": size,
+                "engine": eng,
+            }
+            job_json = work_dir / "job.json"
+            job_json.write_text(json.dumps(job_data, indent=1), encoding="utf-8")
+
+            proc = blender_run.run(exe, LINEUP_JOB, [str(job_json)])
+            if proc.returncode != 0:
+                tail = (proc.stdout or "").strip()[-600:]
+                raise RuntimeError(f"Blender diff render failed (exit {proc.returncode}): {tail}")
+
+            res_path = work_dir / "result.json"
+            if not res_path.is_file():
+                raise RuntimeError("Blender diff render did not write result.json")
+            res = json.loads(res_path.read_text(encoding="utf-8"))
+            if res.get("ok") is not True:
+                err = str(res.get("error") or "unknown Blender diff error").strip()[-600:]
+                raise RuntimeError(f"Blender diff render failed: {err}")
+
+            image_pairs = [
+                (v["name"], work_dir / f"before_{v['name']}.png", work_dir / f"after_{v['name']}.png")
+                for v in render_views
+            ]
+            for vname, pb, pa in image_pairs:
+                if not pb.is_file() or not pa.is_file():
+                    raise RuntimeError(f"Blender diff render missing view {vname!r} PNG(s)")
+            for vname, pb, pa in image_pairs:
+                views[vname] = _compare_image_pair(pb, pa)
+            written_out = str(sheet.compose_diff(image_pairs, dest, blend=float(blend)))
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+    elif image_pairs:
         try:
             from PIL import Image  # noqa: F401
         except ImportError as exc:

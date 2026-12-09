@@ -67,7 +67,9 @@ def main() -> None:
     result: dict = {"ok": False, "files": [], "actual_bounds": {}, "error": None}
     try:
         bpy.ops.wm.read_factory_settings(use_empty=True)
+        mode = str(job.get("mode", "lineup")).strip().lower()
         imported_meshes: list[bpy.types.Object] = []
+        asset_objects: list[tuple[str, list[bpy.types.Object]]] = []
 
         for asset in job["assets"]:
             objs = assemble_job._import_gltf_clean(asset["path"])
@@ -85,6 +87,7 @@ def main() -> None:
                 "bounds_max": [round(float(ahi.x), 6), round(float(ahi.y), 6), round(float(ahi.z), 6)],
             }
             imported_meshes.extend(asset_meshes)
+            asset_objects.append((asset["name"], objs))
 
         if not imported_meshes:
             raise ValueError("lineup contains no imported meshes")
@@ -93,7 +96,8 @@ def main() -> None:
         lo, hi = job_utils.bounds(imported_meshes)
         centre = (lo + hi) * 0.5
         raw_span = max(float(hi.x - lo.x), float(hi.y - lo.y), float(hi.z - lo.z))
-        _add_ground_plane(centre, raw_span)
+        if mode != "diff":
+            _add_ground_plane(centre, raw_span)
 
         scene = bpy.context.scene
         size = int(job.get("size", 768))
@@ -118,13 +122,29 @@ def main() -> None:
             job_utils._setup_studio_lights(centre, light_span)
 
         cam = job_utils.camera(light_span)
-        for view in job["views"]:
-            v_extent = job_utils.projected_extent(lo, hi, view["dir"], pad=1.15)
-            job_utils.aim(cam, centre, Vector(view["dir"]), v_extent)
-            fname = f"{view['name']}.png"
-            scene.render.filepath = os.path.join(out_dir, fname)
-            bpy.ops.render.render(write_still=True)
-            result["files"].append(fname)
+        if mode == "diff":
+            for idx, (asset_name, _) in enumerate(asset_objects):
+                for other_idx, (_, other_objs) in enumerate(asset_objects):
+                    hide = other_idx != idx
+                    for o in other_objs:
+                        o.hide_render = hide
+                        o.hide_viewport = hide
+                bpy.context.view_layer.update()
+                for view in job["views"]:
+                    v_extent = job_utils.projected_extent(lo, hi, view["dir"], pad=1.15)
+                    job_utils.aim(cam, centre, Vector(view["dir"]), v_extent)
+                    fname = f"{asset_name}_{view['name']}.png"
+                    scene.render.filepath = os.path.join(out_dir, fname)
+                    bpy.ops.render.render(write_still=True)
+                    result["files"].append(fname)
+        else:
+            for view in job["views"]:
+                v_extent = job_utils.projected_extent(lo, hi, view["dir"], pad=1.15)
+                job_utils.aim(cam, centre, Vector(view["dir"]), v_extent)
+                fname = f"{view['name']}.png"
+                scene.render.filepath = os.path.join(out_dir, fname)
+                bpy.ops.render.render(write_still=True)
+                result["files"].append(fname)
 
         result["ok"] = True
     except Exception:
