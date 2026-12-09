@@ -1,7 +1,9 @@
 # AGENTS.md — asset-foundry
 
-Rules for any agent working in this repo or using it. Read `README.md` first; people
-contributing follow the same rules in `CONTRIBUTING.md`.
+Rules for any agent working in this repo or using it. If modifying the foundry itself,
+read `README.md` first (people contributing follow the same rules in `CONTRIBUTING.md`);
+if only using the CLI to build assets, run `foundry guide <topic>` instead of reading
+repo docs or source.
 
 ## This repo is public: nothing from the project you came from
 
