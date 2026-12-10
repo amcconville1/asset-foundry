@@ -13,6 +13,7 @@ paths = [
     "harness.toml",
     "AGENTS.md",
     "tools/eval_recipes_probe.py",
+    "tools/eval_quality_probe.py",
 ]
 
 [loop]
@@ -56,6 +57,16 @@ runner = "agy"
 model = "gemini-4-neon-low"
 
 [[checks]]
+name = "ruff"
+command = "python -m ruff check foundry tests tools"
+timeout_s = 30
+
+[[checks]]
+name = "private-check"
+command = "python tools/check_private.py"
+timeout_s = 30
+
+[[checks]]
 name = "pytest"
 command = "python -m pytest -q"
 timeout_s = 180
@@ -73,3 +84,17 @@ specs_failed = { direction = "lower", tolerance = 0.0 }
 geometry_valid_rate = { direction = "higher", tolerance = 0.0 }
 guide_tokens = { direction = "lower", tolerance = 250.0 }
 guide_lines = { direction = "lower", tolerance = 15.0 }
+
+[[evals]]
+name = "code-quality"
+inline = true
+command = "python -B tools/eval_quality_probe.py"
+timeout_s = 120
+min_samples = 1
+
+[evals.metrics]
+line_coverage_pct = { direction = "higher", tolerance = 0.5 }
+crap_over_30 = { direction = "lower", tolerance = 0.0 }
+max_crap = { direction = "lower", tolerance = 1.0 }
+mean_crap = { direction = "lower", tolerance = 0.5 }
+cc_over_15 = { direction = "lower", tolerance = 0.0 }

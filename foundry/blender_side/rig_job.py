@@ -49,7 +49,8 @@ REGION_BONES: dict[int, set[str]] = {
 
 def main():
     job_path = sys.argv[sys.argv.index("--") + 1]
-    cfg = json.load(open(job_path, encoding="utf-8"))
+    with open(job_path, encoding="utf-8") as f:
+        cfg = json.load(f)
     out_dir = cfg["out_dir"]
     os.makedirs(os.path.join(out_dir, "renders"), exist_ok=True)
     result = {"ok": False, "files": []}
@@ -91,7 +92,8 @@ def main():
         result["ok"] = True
     except Exception:
         result["error"] = traceback.format_exc()
-    json.dump(result, open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8"), indent=1)
+    with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=1)
 
 
 def build_armature(joints: dict) -> bpy.types.Object:
@@ -117,9 +119,7 @@ def build_armature(joints: dict) -> bpy.types.Object:
             ebones[name].use_connect = bool(spec.get("connected", False))
 
     for name, eb in ebones.items():
-        if name.startswith("socket_"):
-            eb.align_roll(Vector((0.0, 0.0, 1.0)))
-        elif name in ("root", "foot_l", "foot_r", "toe_l", "toe_r"):
+        if name.startswith("socket_") or name in ("root", "foot_l", "foot_r", "toe_l", "toe_r"):
             eb.align_roll(Vector((0.0, 0.0, 1.0)))
         elif "hand" in name:
             eb.align_roll(Vector((0.0, -1.0, 0.0)))
@@ -505,7 +505,7 @@ def _add_head_and_hair(
         ]
         _add_sculpted_loft(bm, reg_layer, REG_HEAD, band_rings, idx["accent"], segs=16, smooth=smooth)
         # Short trailing bandana ties at back of head
-        for sign, dx in ((1.0, 0.024), (-1.0, -0.024)):
+        for _sign, dx in ((1.0, 0.024), (-1.0, -0.024)):
             _add_segment_loft(
                 bm, reg_layer, REG_HEAD,
                 Vector((dx, 0.098 * s, base_z + hh * 0.64)),
@@ -773,13 +773,7 @@ def build_sculpted_body(
         ht = Vector(joints[f"hand_{side}"]["tail"])
 
         up_mat = idx["skin"] if sleeve_style == "bare" else idx["tunic"]
-        if sleeve_style == "bare":
-            low_mat = idx["skin"]
-            hand_mat = idx["skin"]
-        elif sleeve_style == "short":
-            low_mat = idx["skin"]
-            hand_mat = idx["skin"]
-        elif sleeve_style == "rolled":
+        if sleeve_style in ("bare", "short", "rolled"):
             low_mat = idx["skin"]
             hand_mat = idx["skin"]
         elif sleeve_style == "fitted":

@@ -488,7 +488,7 @@ def test_cli_lineup_front_flags_no_render_and_json(tmp_path, capsys):
 
 
 def test_lineup_render_path_job_schema_drift_and_cli_errors(tmp_path, monkeypatch, capsys):
-    PIL = pytest.importorskip("PIL")
+    pytest.importorskip("PIL")
     from PIL import Image
 
     a = _make_box_glb(tmp_path / "sword.glb", size=(0.5, 0.2, 1.4))

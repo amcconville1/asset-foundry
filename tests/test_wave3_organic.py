@@ -132,7 +132,7 @@ def test_open_regions_exempt_cards_while_enforcing_closed_solids():
     mesh.add_face(c0, c2, c3, "leaf_card")
 
     asm = rec.Assembly("mixed", "prop", mesh, [
-        rec.PlacedPart("solid", "block", "wood", Frame((0, 0, 0)), range(0, 4), {}, {}, {}),
+        rec.PlacedPart("solid", "block", "wood", Frame((0, 0, 0)), range(4), {}, {}, {}),
         rec.PlacedPart("card", "block", "leaf_card", Frame((0, 0, 0)), range(4, 6), {}, {}, {}),
     ])
     # Without open_regions, open_edges == 4 (fails closed)

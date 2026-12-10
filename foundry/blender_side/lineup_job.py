@@ -61,7 +61,8 @@ def _configure_world_studio(world: bpy.types.World) -> None:
 
 def main() -> None:
     job_path = sys.argv[sys.argv.index("--") + 1]
-    job = json.load(open(job_path, encoding="utf-8"))
+    with open(job_path, encoding="utf-8") as f:
+        job = json.load(f)
     out_dir = job["out_dir"]
     os.makedirs(out_dir, exist_ok=True)
     result: dict = {"ok": False, "files": [], "actual_bounds": {}, "error": None}

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from foundry import anim, catalog as cat_mod, marks, rig, rounds
+from foundry import catalog as cat_mod, rig, rounds
 from foundry.anim import generators
 from foundry.bench import measure, suite as bench_suite
 from foundry.rig import archetypes

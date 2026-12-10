@@ -794,7 +794,7 @@ def test_welded_seam_exempts_open_regions():
         "prop",
         mesh,
         [
-            rec.PlacedPart("card_a", "block", "leaf", Frame(), range(0, 2), {}, {}, {}),
+            rec.PlacedPart("card_a", "block", "leaf", Frame(), range(2), {}, {}, {}),
             rec.PlacedPart("card_b", "block", "leaf", Frame(), range(2, 3), {}, {}, {}),
         ],
     )

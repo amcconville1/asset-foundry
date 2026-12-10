@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from _helpers import write_minimal_glb
 from foundry import cli, rig
 from foundry.anim import check as anim_check

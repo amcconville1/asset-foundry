@@ -124,7 +124,7 @@ def mesh_stats(asm: Assembly, open_regions: set[str] | None = None) -> dict:
         "verts": len(used),
         "bounds_min": [round(v, 4) for v in lo],
         "bounds_max": [round(v, 4) for v in hi],
-        "size": [round(h - l, 4) for l, h in zip(lo, hi)],
+        "size": [round(hi_v - lo_v, 4) for lo_v, hi_v in zip(lo, hi)],
         "regions": sorted(set(mesh.regions)),
         "region_area_share": area_share,
         "open_edges": sum(1 for n in solid_edges.values() if n == 1),

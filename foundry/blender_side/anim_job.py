@@ -270,7 +270,8 @@ def sample_clip_qa(rig: bpy.types.Object, bm: dict, action: bpy.types.Action, la
 
 def main():
     job_path = sys.argv[sys.argv.index("--") + 1]
-    cfg = json.load(open(job_path, encoding="utf-8"))
+    with open(job_path, encoding="utf-8") as f:
+        cfg = json.load(f)
     out_dir = cfg["out_dir"]
     os.makedirs(os.path.join(out_dir, "renders"), exist_ok=True)
     result = {"ok": False, "clips": [], "files": []}
@@ -351,7 +352,8 @@ def main():
         result["ok"] = True
     except Exception:
         result["error"] = traceback.format_exc()
-    json.dump(result, open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8"), indent=1)
+    with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=1)
 
 
 def import_rig(rig_path: str, bm: dict | None = None):

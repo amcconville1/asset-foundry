@@ -446,7 +446,7 @@ def compute_joints(props: dict[str, float], extensions: dict | None = None) -> d
         bones[f"toe_{suffix}"] = b(ball_pt, toe_pt, f"foot_{suffix}", True, True)
 
     # Weapon & equipment socket bones: clean local frames, non-deforming.
-    for suffix, sign in (("r", -1.0), ("l", 1.0)):
+    for suffix, _sign in (("r", -1.0), ("l", 1.0)):
         wh = bones[f"hand_{suffix}"]["head"]
         wt = bones[f"hand_{suffix}"]["tail"]
         palm = ((wh[0] + wt[0]) * 0.5, (wh[1] + wt[1]) * 0.5, (wh[2] + wt[2]) * 0.5)

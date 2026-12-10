@@ -352,7 +352,8 @@ def render_studio_views(body: bpy.types.Object, out_dir: str, size: int = 512) -
 
 def main() -> None:
     job_path = sys.argv[sys.argv.index("--") + 1]
-    cfg = json.load(open(job_path, encoding="utf-8"))
+    with open(job_path, encoding="utf-8") as f:
+        cfg = json.load(f)
     out_dir = cfg["out_dir"]
     os.makedirs(out_dir, exist_ok=True)
     result = {"ok": False, "files": []}
@@ -392,7 +393,8 @@ def main() -> None:
         result["bounds"] = {"lo": [round(c, 3) for c in lo], "hi": [round(c, 3) for c in hi]}
     except Exception:
         result["error"] = traceback.format_exc()
-    json.dump(result, open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8"), indent=2)
+    with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2)
 
 
 if __name__ == "__main__":

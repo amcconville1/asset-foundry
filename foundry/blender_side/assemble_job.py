@@ -194,7 +194,8 @@ def _render_turnaround(meshes: list[bpy.types.Object], out_dir: str, size: int) 
 
 def main():
     job_path = sys.argv[sys.argv.index("--") + 1]
-    cfg = json.load(open(job_path, encoding="utf-8"))
+    with open(job_path, encoding="utf-8") as f:
+        cfg = json.load(f)
     out_dir = cfg["out_dir"]
     os.makedirs(os.path.join(out_dir, "renders"), exist_ok=True)
     result = {"ok": False, "files": []}
@@ -298,7 +299,8 @@ def main():
         result["ok"] = True
     except Exception:
         result["error"] = traceback.format_exc()
-    json.dump(result, open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8"), indent=1)
+    with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=1)
 
 
 if __name__ == "__main__":

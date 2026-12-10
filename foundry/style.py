@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 
 from . import sheet
-from .catalog import Catalog, CatalogError, failed_rules, now, parse_round, read, write
+from .catalog import Catalog, CatalogError, failed_rules, now, read, write
 from .profile import Profile
 
 CONTRACT_SECTIONS = {"meta", "proportions", "palette", "anchors", "eval"}

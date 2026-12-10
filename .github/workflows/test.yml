@@ -22,6 +22,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
+      - run: python -m ruff check foundry tests tools
       - run: python -m pytest -q
       - run: python tools/check_private.py
       - run: foundry check examples/*/*.json

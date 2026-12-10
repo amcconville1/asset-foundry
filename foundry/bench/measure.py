@@ -242,8 +242,8 @@ def project_region(keep_region: list[float], bbox_min, bbox_max, az: float, el: 
     clamped to 0..1) it covers in the bench view turned `az` degrees round Z and `el` up,
     framed on those same bounds."""
     lo, hi = [float(v) for v in bbox_min], [float(v) for v in bbox_max]
-    size = [h - l for l, h in zip(lo, hi)]
-    centre = [(l + h) / 2 for l, h in zip(lo, hi)]
+    size = [hi_v - lo_v for lo_v, hi_v in zip(lo, hi)]
+    centre = [(lo_v + hi_v) / 2 for lo_v, hi_v in zip(lo, hi)]
     height = max(size) * FRAME_SPAN_PAD * FRAME_ORTHO_PAD
     width = height * FRAME_ASPECT
     a, e = math.radians(az), math.radians(el)

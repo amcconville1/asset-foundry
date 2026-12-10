@@ -6,12 +6,11 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
-from foundry import build as builder, cli, profile as prof, recipe as rec, rules, stats
+from foundry import cli, recipe as rec, rules, stats
 from foundry.anim.spec import validate_anim_spec
 
 
@@ -36,16 +35,10 @@ def test_no_degenerate_names_part_and_tri_budget_lists_heaviest_parts():
 
 
 def test_builder_failure_names_part_id(tmp_path):
-    r = {
-        "family": "prop",
-        "name": "broken",
-        "parts": [{"id": "zero_loft", "part": "loft", "sections": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]}],
-    }
     # Force a ValueError inside a builder by mocking spec.build
     from foundry import parts as registry
 
     specs = dict(registry.load())
-    orig_build = specs["block"].build
 
     def boom(params, ctx):
         raise ValueError("synthetic geometry error")

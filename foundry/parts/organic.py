@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 
 from .. import geom, vec
-from ..vec import IDENTITY, Frame, frame_from_z
+from ..vec import Frame, frame_from_z
 from . import Axis, Built, Ctx, Param, part
 
 
@@ -104,7 +104,7 @@ def tube_spline(p: dict, ctx: Ctx) -> Built:
     use_colors = c_base != [1.0, 1.0, 1.0] or c_tip != [1.0, 1.0, 1.0]
     mesh = geom.Mesh(uvs=[], colors=[] if use_colors else None)
     rings: list[list[int]] = []
-    for idx, (pt, fr, s_len) in enumerate(zip(pts, frames, arc_len)):
+    for _idx, (pt, fr, s_len) in enumerate(zip(pts, frames, arc_len)):
         r_base = pt[3]
         t_frac = s_len / total_len
         tw = twist_rad * t_frac
@@ -170,7 +170,7 @@ def _icosphere(detail: int) -> tuple[list[tuple[float, float, float]], list[tupl
     for _ in range(detail):
         mid_cache: dict[tuple[int, int], int] = {}
 
-        def midpoint(i: int, j: int) -> int:
+        def midpoint(i: int, j: int, mid_cache: dict[tuple[int, int], int] = mid_cache) -> int:
             key = (i, j) if i < j else (j, i)
             if key not in mid_cache:
                 m = vec.norm(vec.scale(vec.add(verts[i], verts[j]), 0.5))

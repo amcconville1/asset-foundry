@@ -19,7 +19,6 @@ import json
 import math
 import os
 import sys
-import time
 import traceback
 
 import bpy
@@ -31,12 +30,14 @@ import bake as pbr_bake
 
 def main():
     job_path = sys.argv[sys.argv.index("--") + 1]
-    job = json.load(open(job_path, encoding="utf-8"))
+    with open(job_path, encoding="utf-8") as f:
+        job = json.load(f)
     out = job["out_dir"]
     os.makedirs(os.path.join(out, "renders"), exist_ok=True)
     result = {"ok": False, "files": []}
     try:
-        data = json.load(open(job["mesh"], encoding="utf-8"))
+        with open(job["mesh"], encoding="utf-8") as f:
+            data = json.load(f)
         bpy.ops.wm.read_factory_settings(use_empty=True)
         do_bake = bool(job.get("bake", False))
         smooth_angle = job.get("smooth_angle")
@@ -88,7 +89,8 @@ def main():
         result["ok"] = True
     except Exception:
         result["error"] = traceback.format_exc()
-    json.dump(result, open(os.path.join(out, "result.json"), "w", encoding="utf-8"), indent=1)
+    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=1)
 
 
 def _wire_plain_textures(mat, bsdf, spec):

@@ -52,7 +52,7 @@ def test_a_round_gets_lettered_variants_with_lineage(cat):
 
 
 def test_submit_refuses_a_failing_or_unbuilt_variant(cat):
-    data = cat.new_round("swords", "b", [recipe("a"), recipe("b"), recipe("c")])
+    cat.new_round("swords", "b", [recipe("a"), recipe("b"), recipe("c")])
     fake_build(cat, "swords", "r1-A")
     fake_build(cat, "swords", "r1-B", ok=False)
     with pytest.raises(CatalogError) as e:
@@ -69,7 +69,7 @@ def test_next_round_waits_for_the_review(cat):
 
 
 def test_drop_only_before_submission(cat):
-    data = cat.new_round("swords", "b", [recipe("a"), recipe("b")])
+    cat.new_round("swords", "b", [recipe("a"), recipe("b")])
     assert cat.drop("swords", "r1-B")["variants"] == ["r1-A"]
     fake_build(cat, "swords", "r1-A")
     cat.submit("swords", 1)

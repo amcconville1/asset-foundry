@@ -16,7 +16,6 @@ import pytest
 from foundry import build as builder, cli, profile as prof, recipe as rec
 from foundry.anim import validate_anim_spec
 from foundry.rig import validate_features, validate_proportions
-from foundry.vec import Frame
 
 ROOT = Path(__file__).resolve().parent.parent
 
