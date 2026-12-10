@@ -73,7 +73,7 @@ timeout_s = 180
 
 [[evals]]
 name = "recipes-probe"
-inline = true
+inline = false
 command = "python -B tools/eval_recipes_probe.py"
 timeout_s = 120
 min_samples = 1
