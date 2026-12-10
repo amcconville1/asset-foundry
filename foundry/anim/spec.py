@@ -39,7 +39,7 @@ def auto_elbow_pole(
     fwd_y = float(hand_c[1])
     up_z = float(hand_c[2])
 
-    t_y = max(0.0, min(1.0, (fwd_y + 0.12) / 0.22))
+    t_y = max(0.0, min(1.0, (fwd_y + 0.05) / 0.22))
     t_x = (
         max(0.0, min(1.0, (inward_x + 0.24) / 0.50))
         if two_handed
@@ -74,7 +74,7 @@ def clamp_arm_hand_char(
     fwd_y = float(hand_c[1])
     t_over = max(0.0, min(1.0, (d - reach * 0.95) / (reach * 0.10)))
     t_cross = max(0.0, min(1.0, (inward_x + 0.04) / 0.24))
-    t_fwd = max(0.0, min(1.0, (fwd_y + 0.08) / 0.10))
+    t_fwd = max(0.0, min(1.0, (fwd_y + 0.05) / 0.15))
     w = t_over * t_cross * t_fwd
     lim = reach * (0.985 - 0.065 * w)
 
@@ -82,7 +82,7 @@ def clamp_arm_hand_char(
         return [round(float(c), 4) for c in hand_c]
 
     x_sign = -1.0 if side == "L" else 1.0
-    v_adj = [v[0] + x_sign * 0.14 * w, v[1] + 0.28 * w, v[2]]
+    v_adj = [v[0] + x_sign * 0.10 * w, v[1] + 0.28 * w, v[2]]
     d_adj = math.sqrt(v_adj[0] * v_adj[0] + v_adj[1] * v_adj[1] + v_adj[2] * v_adj[2])
     if d_adj <= 1e-6:
         return [round(float(c), 4) for c in hand_c]

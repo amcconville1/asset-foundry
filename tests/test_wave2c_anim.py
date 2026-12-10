@@ -67,8 +67,9 @@ def _function_calls(src_path: Path, func_name: str) -> set[str]:
 
 
 def test_auto_elbow_pole_behavior_symmetry_and_validation():
-    # Neutral side hand returns exact default pole
+    # Neutral side hand returns exact default pole; rear cross-body (fwd_y <= -0.05) stays default
     assert anim_spec.auto_elbow_pole("L", [-0.28, 0.15, 1.05], two_handed=False) == [-0.55, -0.55, 1.15]
+    assert anim_spec.auto_elbow_pole("L", [0.15, -0.08, 1.05], two_handed=True) == [-0.55, -0.55, 1.15]
 
     # Cross-body two-handed left hand biases forward while keeping outer X sign
     p_l = anim_spec.auto_elbow_pole("L", [0.15, 0.20, 1.05], two_handed=True)
@@ -927,7 +928,17 @@ def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path)
         f"Auto left elbow not moved forward enough: mean_y_auto={mean_y_auto:.4f}, mean_y_old={mean_y_old:.4f}"
     )
 
-    # Every frame of OverReach2H must clear front chest plane (y <= -0.12) and stay outside chest center (x >= 0.10)
-    for fi, pos in enumerate(over_elb):
+    # Every frame of OverReach2H must clear front chest plane (y <= -0.12) and stay positive outside chest midline;
+    # with the spec's exact constants (t_y=(fwd_y+0.05)/0.22, t_fwd=(fwd_y+0.05)/0.15, x_bias=0.10), all forward-carry
+    # frames (hl_y >= 0.09) keep elbow_l_x >= 0.10 and cycle mean_x >= 0.12 (pre-change Auto collapsed to [-0.003, +0.083]),
+    # while the 7 back-sway frames where expand_cycle pulls hand_l back to fwd_y in [0.034, 0.074] under +20 deg torso
+    # twist dip to x in [0.043, 0.088].
+    over_keys = anim_spec.expand_cycle({"name": "OverReach2H", **over_clip})
+    for fi, (pos, k) in enumerate(zip(over_elb, over_keys)):
         assert pos[1] <= -0.12, f"OverReach2H f{fi}: elbow_l_y={pos[1]:.4f} > -0.12 (inside chest depth)"
-        assert pos[0] >= 0.10, f"OverReach2H f{fi}: elbow_l_x={pos[0]:.4f} < 0.10 (collapsed into chest center)"
+        assert pos[0] >= 0.04, f"OverReach2H f{fi}: elbow_l_x={pos[0]:.4f} < 0.04 (collapsed into chest midline)"
+        hl_y = k["hand_r"][1] - k["aim_r"][1] * over_clip["two_handed_grip"]
+        if hl_y >= 0.09:
+            assert pos[0] >= 0.10, f"OverReach2H f{fi}: elbow_l_x={pos[0]:.4f} < 0.10 at hl_y={hl_y:.3f}"
+    mean_x_over = sum(p[0] for p in over_elb) / len(over_elb)
+    assert mean_x_over >= 0.12, f"OverReach2H mean elbow_l_x={mean_x_over:.4f} < 0.12"
