@@ -48,8 +48,8 @@ runner = "agy"
 model = "gemini-4-neon-high"
 
 [tiers.review]
-runner = "agy"
-model = "claude-sonnet-5-5-high"
+runner = "claude"
+model = "sonnet"
 
 [tiers.fast]
 runner = "agy"
