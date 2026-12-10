@@ -2,63 +2,19 @@
 
 from __future__ import annotations
 
-import builtins
 import io
-import json
 import math
-import struct
 from pathlib import Path
 
 import pytest
 
+from _helpers import parse_glb, read_glb_accessor
 from foundry import blender_run, build as builder, geom, glb, profile as prof, recipe as rec
 from foundry.anim.check import read_glb_json
 from foundry.recipe import Assembly
 from foundry.vec import Frame
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def _parse_glb(data: bytes) -> tuple[dict, bytes]:
-    assert len(data) >= 20
-    magic, version, total_len = struct.unpack_from("<III", data, 0)
-    assert magic == glb.GLB_MAGIC
-    assert version == 2
-    assert total_len == len(data)
-
-    json_len, json_type = struct.unpack_from("<II", data, 12)
-    assert json_type == glb.JSON_CHUNK
-    assert json_len % 4 == 0
-    json_end = 20 + json_len
-    doc = json.loads(data[20:json_end].decode("utf-8"))
-
-    bin_bytes = b""
-    if json_end < len(data):
-        bin_len, bin_type = struct.unpack_from("<II", data, json_end)
-        assert bin_type == glb.BIN_CHUNK
-        assert bin_len % 4 == 0
-        assert json_end + 8 + bin_len == len(data)
-        bin_bytes = data[json_end + 8 : json_end + 8 + bin_len]
-
-    return doc, bin_bytes
-
-
-def _read_accessor(doc: dict, bin_bytes: bytes, acc_idx: int) -> list:
-    acc = doc["accessors"][acc_idx]
-    bv = doc["bufferViews"][acc["bufferView"]]
-    offset = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    count = acc["count"]
-    ctype = acc["componentType"]
-    atype = acc["type"]
-    fmt_char = {5123: "H", 5125: "I", 5126: "f"}[ctype]
-    n_comp = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[atype]
-    stride = struct.calcsize(fmt_char) * n_comp
-    assert offset % 4 == 0
-    assert offset + count * stride <= len(bin_bytes)
-    vals = struct.unpack_from(f"<{count * n_comp}{fmt_char}", bin_bytes, offset)
-    if n_comp == 1:
-        return list(vals)
-    return [tuple(vals[i : i + n_comp]) for i in range(0, len(vals), n_comp)]
 
 
 def _quat_to_mat3(q: list[float]) -> tuple[tuple[float, float, float], ...]:
@@ -84,7 +40,7 @@ def test_all_example_recipes_export_valid_glb(recipe_path: Path, tmp_path: Path)
     glb.export_glb(asm, out_glb)
 
     raw = out_glb.read_bytes()
-    doc, bin_bytes = _parse_glb(raw)
+    doc, bin_bytes = parse_glb(raw)
     assert read_glb_json(out_glb) == doc
     assert doc["asset"]["version"] == "2.0"
     assert doc["scene"] == 0
@@ -101,10 +57,10 @@ def test_all_example_recipes_export_valid_glb(recipe_path: Path, tmp_path: Path)
     total_tris = 0
     for prim in prims:
         attrs = prim["attributes"]
-        pos = _read_accessor(doc, bin_bytes, attrs["POSITION"])
-        nrm = _read_accessor(doc, bin_bytes, attrs["NORMAL"])
-        uv = _read_accessor(doc, bin_bytes, attrs["TEXCOORD_0"])
-        idx = _read_accessor(doc, bin_bytes, prim["indices"])
+        pos = read_glb_accessor(doc, bin_bytes, attrs["POSITION"])
+        nrm = read_glb_accessor(doc, bin_bytes, attrs["NORMAL"])
+        uv = read_glb_accessor(doc, bin_bytes, attrs["TEXCOORD_0"])
+        idx = read_glb_accessor(doc, bin_bytes, prim["indices"])
         assert len(pos) == len(nrm) == len(uv)
         assert len(idx) % 3 == 0
         total_tris += len(idx) // 3
@@ -135,12 +91,12 @@ def test_yup_vertex_winding_and_socket_transforms():
         "tilted": Frame(origin=(-0.2, 0.4, 0.6)).rotated(35.0, -25.0, 50.0),
     }
     asm = Assembly(name="tri", family="prop", mesh=mesh, sockets=sockets)
-    doc, bin_bytes = _parse_glb(glb.write_glb(asm))
+    doc, bin_bytes = parse_glb(glb.write_glb(asm))
 
     prim = doc["meshes"][0]["primitives"][0]
-    pos = _read_accessor(doc, bin_bytes, prim["attributes"]["POSITION"])
-    nrm = _read_accessor(doc, bin_bytes, prim["attributes"]["NORMAL"])
-    idx = _read_accessor(doc, bin_bytes, prim["indices"])
+    pos = read_glb_accessor(doc, bin_bytes, prim["attributes"]["POSITION"])
+    nrm = read_glb_accessor(doc, bin_bytes, prim["attributes"]["NORMAL"])
+    idx = read_glb_accessor(doc, bin_bytes, prim["indices"])
 
     # Z-up (x, y, z) -> Y-up (x, z, -y)
     tri_pos = [pos[i] for i in idx]
@@ -207,16 +163,16 @@ def test_flat_smooth_and_smooth_angle_normals():
     )
     cube_asm = Assembly("cube", "prop", cube_mesh)
 
-    doc_flat, bin_flat = _parse_glb(glb.write_glb(cube_asm, smooth=False))
-    nrm_flat = _read_accessor(doc_flat, bin_flat, doc_flat["meshes"][0]["primitives"][0]["attributes"]["NORMAL"])
+    doc_flat, bin_flat = parse_glb(glb.write_glb(cube_asm, smooth=False))
+    nrm_flat = read_glb_accessor(doc_flat, bin_flat, doc_flat["meshes"][0]["primitives"][0]["attributes"]["NORMAL"])
     assert len(nrm_flat) == 24
     for nx, ny, nz in nrm_flat:
         assert sorted(abs(c) for c in (nx, ny, nz)) == pytest.approx([0.0, 0.0, 1.0], abs=1e-5)
 
-    doc_smooth, bin_smooth = _parse_glb(glb.write_glb(cube_asm, smooth=True))
+    doc_smooth, bin_smooth = parse_glb(glb.write_glb(cube_asm, smooth=True))
     prim_s = doc_smooth["meshes"][0]["primitives"][0]
-    pos_smooth = _read_accessor(doc_smooth, bin_smooth, prim_s["attributes"]["POSITION"])
-    nrm_smooth = _read_accessor(doc_smooth, bin_smooth, prim_s["attributes"]["NORMAL"])
+    pos_smooth = read_glb_accessor(doc_smooth, bin_smooth, prim_s["attributes"]["POSITION"])
+    nrm_smooth = read_glb_accessor(doc_smooth, bin_smooth, prim_s["attributes"]["NORMAL"])
     assert len(nrm_smooth) == 8
     inv_sqrt3 = 1.0 / math.sqrt(3.0)
     for (px, py, pz), (nx, ny, nz) in zip(pos_smooth, nrm_smooth):
@@ -227,8 +183,8 @@ def test_flat_smooth_and_smooth_angle_normals():
             assert (nx, ny, nz) == pytest.approx((-inv_sqrt3, -inv_sqrt3, inv_sqrt3), abs=1e-5)
 
     # smooth_angle=30 keeps 90-degree cube edges sharp (same as flat)
-    doc_ang30, bin_ang30 = _parse_glb(glb.write_glb(cube_asm, smooth_angle=30.0))
-    nrm_ang30 = _read_accessor(doc_ang30, bin_ang30, doc_ang30["meshes"][0]["primitives"][0]["attributes"]["NORMAL"])
+    doc_ang30, bin_ang30 = parse_glb(glb.write_glb(cube_asm, smooth_angle=30.0))
+    nrm_ang30 = read_glb_accessor(doc_ang30, bin_ang30, doc_ang30["meshes"][0]["primitives"][0]["attributes"]["NORMAL"])
     assert len(nrm_ang30) == 24
     for nx, ny, nz in nrm_ang30:
         assert sorted(abs(c) for c in (nx, ny, nz)) == pytest.approx([0.0, 0.0, 1.0], abs=1e-5)
@@ -241,8 +197,8 @@ def test_flat_smooth_and_smooth_angle_normals():
     }
     cyl_asm = rec.assemble(cyl_recipe)
     cyl_asm.mesh.uvs = [(0.5, 0.5)] * len(cyl_asm.mesh.verts)
-    doc_cyl, bin_cyl = _parse_glb(glb.write_glb(cyl_asm, smooth_angle=60.0))
-    nrm_cyl = _read_accessor(doc_cyl, bin_cyl, doc_cyl["meshes"][0]["primitives"][0]["attributes"]["NORMAL"])
+    doc_cyl, bin_cyl = parse_glb(glb.write_glb(cyl_asm, smooth_angle=60.0))
+    nrm_cyl = read_glb_accessor(doc_cyl, bin_cyl, doc_cyl["meshes"][0]["primitives"][0]["attributes"]["NORMAL"])
     cap_normals = [n for n in nrm_cyl if abs(n[1]) > 0.99]
     side_normals = [n for n in nrm_cyl if abs(n[1]) < 0.01]
     assert len(cap_normals) > 0
@@ -257,7 +213,7 @@ def test_vertex_colors_color0_present_and_omitted():
         regions=["base"],
     )
     asm_no_col = Assembly("plain", "prop", mesh)
-    doc_plain, _ = _parse_glb(glb.write_glb(asm_no_col))
+    doc_plain, _ = parse_glb(glb.write_glb(asm_no_col))
     assert "COLOR_0" not in doc_plain["meshes"][0]["primitives"][0]["attributes"]
 
     mesh_col = geom.Mesh(
@@ -266,11 +222,11 @@ def test_vertex_colors_color0_present_and_omitted():
         regions=list(mesh.regions),
         colors=[(1.0, 0.0, 0.0, 1.0), (0.0, 1.0, 0.0, 0.5), (0.0, 0.0, 1.0, 0.25)],
     )
-    doc_col, bin_col = _parse_glb(glb.write_glb(Assembly("colored", "prop", mesh_col)))
+    doc_col, bin_col = parse_glb(glb.write_glb(Assembly("colored", "prop", mesh_col)))
     prim = doc_col["meshes"][0]["primitives"][0]
     assert "COLOR_0" in prim["attributes"]
-    cols = _read_accessor(doc_col, bin_col, prim["attributes"]["COLOR_0"])
-    idx = _read_accessor(doc_col, bin_col, prim["indices"])
+    cols = read_glb_accessor(doc_col, bin_col, prim["attributes"]["COLOR_0"])
+    idx = read_glb_accessor(doc_col, bin_col, prim["indices"])
     assert [cols[i] for i in idx] == pytest.approx([
         (1.0, 0.0, 0.0, 1.0),
         (0.0, 1.0, 0.0, 0.5),
@@ -292,10 +248,10 @@ def test_explicit_vs_box_uvs_and_uv_scale_with_v_flip():
         region_materials={"stone": {"uv_scale": [2.0, 3.0]}},
         user_region_materials=["stone"],
     )
-    doc, bin_bytes = _parse_glb(raw)
+    doc, bin_bytes = parse_glb(raw)
     prim = doc["meshes"][0]["primitives"][0]
-    uvs = _read_accessor(doc, bin_bytes, prim["attributes"]["TEXCOORD_0"])
-    idx = _read_accessor(doc, bin_bytes, prim["indices"])
+    uvs = read_glb_accessor(doc, bin_bytes, prim["attributes"]["TEXCOORD_0"])
+    idx = read_glb_accessor(doc, bin_bytes, prim["indices"])
 
     # Face 0: explicit UVs scaled by (2, 3) and V flipped as (1.0 - v * sy)
     f0_uvs = [uvs[i] for i in idx[:3]]
@@ -369,7 +325,7 @@ def test_materials_default_vs_user_pbr_extensions_and_textures(tmp_path: Path):
         region_materials=rm,
         user_region_materials=["rune", "glass", "textured"],
     )
-    doc, bin_bytes = _parse_glb(raw)
+    doc, bin_bytes = parse_glb(raw)
     mats = {m["name"]: m for m in doc["materials"]}
 
     assert sorted(doc["extensionsUsed"]) == [
@@ -428,7 +384,7 @@ def test_indices_switch_from_u16_to_u32_at_65535_verts():
         "prop",
         geom.Mesh(verts=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)], faces=[(0, 1, 2)], regions=["base"]),
     )
-    doc_s, _ = _parse_glb(glb.write_glb(small))
+    doc_s, _ = parse_glb(glb.write_glb(small))
     idx_acc_s = doc_s["accessors"][doc_s["meshes"][0]["primitives"][0]["indices"]]
     assert idx_acc_s["componentType"] == glb.COMPONENT_UNSIGNED_SHORT
 
@@ -444,12 +400,12 @@ def test_indices_switch_from_u16_to_u32_at_65535_verts():
         verts.append((x, 0.5, 0.0))
         faces.append((b, b + 1, b + 2))
     large = Assembly("large", "prop", geom.Mesh(verts=verts, faces=faces, regions=["base"] * n_tris))
-    doc_l, bin_l = _parse_glb(glb.write_glb(large))
+    doc_l, bin_l = parse_glb(glb.write_glb(large))
     prim_l = doc_l["meshes"][0]["primitives"][0]
     idx_acc_l = doc_l["accessors"][prim_l["indices"]]
     assert idx_acc_l["componentType"] == glb.COMPONENT_UNSIGNED_INT
     assert idx_acc_l["count"] == 65535
-    decoded_idx = _read_accessor(doc_l, bin_l, prim_l["indices"])
+    decoded_idx = read_glb_accessor(doc_l, bin_l, prim_l["indices"])
     assert max(decoded_idx) == 65534
 
 
@@ -475,7 +431,7 @@ def test_fast_path_skips_blender_when_blender_missing(tmp_path: Path, monkeypatc
     assert doc["meshes"][0]["name"] == "box"
 
 
-def test_can_fast_export_and_blender_fallbacks(tmp_path: Path, monkeypatch):
+def test_can_fast_export_and_blender_fallbacks(tmp_path: Path, block_pil, mock_blender_job):
     r = {"family": "prop", "name": "box", "parts": [{"id": "b", "part": "block"}]}
     p = prof.Profile(root=tmp_path, catalog=tmp_path / "cat")
     asm = rec.assemble(r)
@@ -496,16 +452,8 @@ def test_can_fast_export_and_blender_fallbacks(tmp_path: Path, monkeypatch):
         "region_materials": {**base_fam["region_materials"], "base": {"roughness_map": str(rgh_file)}},
         "_user_region_materials": ["base"],
     }
-    real_import = builtins.__import__
-
-    def block_pil(name, *args, **kwargs):
-        if name == "PIL" or name.startswith("PIL."):
-            raise ImportError("Pillow blocked for test")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", block_pil)
-    assert builder.can_fast_export(asm, fam_rgh, export_only=True) is False
-    monkeypatch.setattr(builtins, "__import__", real_import)
+    with block_pil():
+        assert builder.can_fast_export(asm, fam_rgh, export_only=True) is False
 
     # Verify build() actually routes bake/bevel/rig/skin_mode through Blender
     fake_rig = tmp_path / "rig.glb"
@@ -517,24 +465,12 @@ def test_can_fast_export_and_blender_fallbacks(tmp_path: Path, monkeypatch):
         {"rig": str(fake_rig), "skin_mode": "transfer"},
     ]
     for i, overrides in enumerate(cases):
-        called = []
-
-        def fake_run_job(exe, job_path):
-            job = json.loads(Path(job_path).read_text(encoding="utf-8"))
-            called.append(job)
-            (Path(job["out_dir"]) / "result.json").write_text(
-                json.dumps({"ok": True, "files": ["model.glb"], "uv_layers": 1}),
-                encoding="utf-8",
-            )
-            return type("P", (), {"stdout": "", "returncode": 0})()
-
-        monkeypatch.setattr(builder.blender_run, "find", lambda _: "blender")
-        monkeypatch.setattr(builder.blender_run, "run_job", fake_run_job)
+        mock_blender_job.clear()
         rep = builder.build(r, tmp_path / f"fb_{i}", p, render=True, bake_overrides=overrides, export_only=True)
         assert rep["ok"] is True
-        assert len(called) == 1
-        assert called[0]["export_only"] is True
-        assert called[0]["views"] == []
+        assert len(mock_blender_job) == 1
+        assert mock_blender_job[0]["export_only"] is True
+        assert mock_blender_job[0]["views"] == []
 
 
 def test_empty_mesh_raises():

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -69,22 +68,14 @@ def test_profile_rejects_invalid_bake_values(tmp_path):
         prof.load(p2)
 
 
-def test_build_job_payload_carries_bake_flags_and_cli_override(tmp_path, monkeypatch):
-    captured_job = {}
-
-    def fake_run_job(exe, job_path):
-        captured_job.update(json.loads(Path(job_path).read_text(encoding="utf-8")))
-        out_dir = Path(captured_job["out_dir"])
-        (out_dir / "result.json").write_text(json.dumps({"ok": True, "files": ["model.glb"], "uv_layers": 1}), encoding="utf-8")
-        return subprocess.CompletedProcess([], 0, "", "")
-
-    monkeypatch.setattr(builder.blender_run, "find", lambda _: "fake-blender")
-    monkeypatch.setattr(builder.blender_run, "run_job", fake_run_job)
+def test_build_job_payload_carries_bake_flags_and_cli_override(tmp_path, monkeypatch, mock_blender_job):
     monkeypatch.setattr(builder.sheet, "compose", lambda *a, **kw: None)
 
     out = tmp_path / "baked"
     rc = cli.main(["build", str(EXAMPLE), "--out", str(out), "--bake", "--bake-size", "512", "--bevel", "0.005"])
     assert rc == 0
+    assert len(mock_blender_job) == 1
+    captured_job = mock_blender_job[0]
     assert captured_job["bake"] is True
     assert captured_job["smooth"] is True
     assert captured_job["bake_size"] == 512

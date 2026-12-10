@@ -6,11 +6,11 @@ from __future__ import annotations
 import ast
 import json
 import math
-import struct
 from pathlib import Path
 
 import pytest
 
+from _helpers import parse_glb, read_glb_accessor
 from foundry import blender_run, cli
 from foundry.anim import qa, spec as anim_spec
 from foundry.rig import humanoid
@@ -770,46 +770,7 @@ def test_bake_animations_and_cli_surface_cycle_params_and_strips(tmp_path, monke
 # ---------------------------------------------------------------------------
 
 
-def _has_blender() -> bool:
-    try:
-        blender_run.find()
-        return True
-    except blender_run.BlenderMissing:
-        return False
-
-
-def _read_glb_accessor(doc: dict, bin_data: bytes, acc_idx: int) -> list[tuple]:
-    acc = doc["accessors"][acc_idx]
-    bv = doc["bufferViews"][acc["bufferView"]]
-    offset = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    count = acc["count"]
-    ctype = acc["componentType"]
-    fmt_map = {5126: ("f", 4), 5123: ("H", 2), 5121: ("B", 1), 5125: ("I", 4)}
-    fmt, csize = fmt_map[ctype]
-    ncomp = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[acc["type"]]
-    stride = bv.get("byteStride") or (ncomp * csize)
-    out = []
-    for i in range(count):
-        vals = struct.unpack_from(f"<{ncomp}{fmt}", bin_data, offset + i * stride)
-        if acc.get("normalized"):
-            scale = 255.0 if ctype == 5121 else (65535.0 if ctype == 5123 else 1.0)
-            vals = tuple(v / scale for v in vals)
-        out.append(vals)
-    return out
-
-
-def _parse_glb(path: Path) -> tuple[dict, bytes]:
-    data = path.read_bytes()
-    _magic, _ver, _total = struct.unpack_from("<III", data, 0)
-    json_len, _jtype = struct.unpack_from("<II", data, 12)
-    doc = json.loads(data[20 : 20 + json_len].decode("utf-8"))
-    bin_off = 20 + json_len
-    bin_len, _btype = struct.unpack_from("<II", data, bin_off)
-    bin_data = data[bin_off + 8 : bin_off + 8 + bin_len]
-    return doc, bin_data
-
-
-@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+@pytest.mark.blender
 def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path):
     rig_dir = tmp_path / "rig"
     rig_spec = tmp_path / "rig.json"
@@ -823,7 +784,7 @@ def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path)
     assert rig_rep["skin_qa"]["over_4_verts"] == 0
 
     hip_z = float(rig_rep["proportions"]["hip_height"])
-    doc, bin_data = _parse_glb(rig_dir / "rig.glb")
+    doc, bin_data = parse_glb(rig_dir / "rig.glb")
     nodes = doc["nodes"]
     skin_joints = [nodes[j]["name"] for j in doc["skins"][0]["joints"]]
     thigh_l_idx = skin_joints.index("thigh_l")
@@ -839,9 +800,9 @@ def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path)
                 break
     assert tunic_prim is not None, "tunic primitive not found in exported rig.glb"
 
-    positions = _read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["POSITION"])
-    joints0 = _read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["JOINTS_0"])
-    weights0 = _read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["WEIGHTS_0"])
+    positions = read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["POSITION"])
+    joints0 = read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["JOINTS_0"])
+    weights0 = read_glb_accessor(doc, bin_data, tunic_prim["attributes"]["WEIGHTS_0"])
 
     left_checked = 0
     right_checked = 0

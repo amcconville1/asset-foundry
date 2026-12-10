@@ -47,3 +47,7 @@ include = ["foundry*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  "blender: end-to-end tests that launch headless Blender (opt-in via --run-blender or -m blender)",
+  "slow: slow pure-Python tests (e.g. full software rasterization)",
+]

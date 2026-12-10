@@ -61,6 +61,7 @@ def test_tube_spline_watertight_uvs_and_anchors():
     asm = rec.assemble(r)
     st = stats.mesh_stats(asm)
     assert st["tris"] > 100
+    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0
     assert st["degenerate_tris"] == 0
     assert st["inside_out_parts"] == []
     assert asm.mesh.uvs is not None and len(asm.mesh.uvs) == len(asm.mesh.verts)
@@ -88,6 +89,7 @@ def test_displaced_blob_watertight_and_vertex_colors():
     asm = rec.assemble(r)
     st = stats.mesh_stats(asm)
     assert st["tris"] == 320  # icosphere detail 2 = 20 * 4^2 = 320 tris
+    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0
     assert st["degenerate_tris"] == 0
     assert st["inside_out_parts"] == []
     assert asm.mesh.colors is not None and len(asm.mesh.colors) == len(asm.mesh.verts)

@@ -89,8 +89,9 @@ def test_load_foundry_worktree_isolation(tmp_path, monkeypatch):
     assert str(Path(foundry_mod.__file__).resolve()) in msg
 
 
-def test_evaluate_geometry_handles_broken_recipe(tmp_path):
+def test_evaluate_geometry_handles_broken_recipe(tmp_path, monkeypatch):
     probe = _load_probe_module()
+    monkeypatch.setattr(sys, "path", list(sys.path))
     _, recipe_mod, stats_mod, _ = probe._load_foundry(REPO_ROOT)
 
     valid_recipe = REPO_ROOT / "examples" / "weapon" / "greatsword.json"
@@ -114,6 +115,7 @@ def test_evaluate_geometry_handles_broken_recipe(tmp_path):
 
 def test_evaluate_geometry_detects_mesh_stat_failure(tmp_path, monkeypatch):
     probe = _load_probe_module()
+    monkeypatch.setattr(sys, "path", list(sys.path))
     foundry_mod, recipe_mod, stats_mod, _ = probe._load_foundry(REPO_ROOT)
 
     valid_a = REPO_ROOT / "examples" / "weapon" / "greatsword.json"

@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import ast
-import builtins
 import json
-import math
 import struct
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
+from _helpers import camera_basis, pack_glb
 from foundry import blender_run, cli, glb, guide, lineup, parts as parts_reg, recipe as rec, sheet
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -51,28 +49,6 @@ def _block_tris() -> int:
     specs = parts_reg.load()
     asm = rec.assemble({"family": "prop", "name": "b", "parts": [{"id": "b", "part": "block", "size": [1, 1, 1]}]}, specs)
     return len(asm.mesh.faces)
-
-
-def _pack_glb(doc: dict, bin_data: bytes | None) -> bytes:
-    json_bytes = json.dumps(doc, separators=(",", ":")).encode("utf-8")
-    jpad = (4 - (len(json_bytes) & 3)) & 3
-    json_bytes += b" " * jpad
-    parts = []
-    if bin_data is not None:
-        bpad = (4 - (len(bin_data) & 3)) & 3
-        bin_padded = bin_data + (b"\x00" * bpad)
-        total = 12 + 8 + len(json_bytes) + 8 + len(bin_padded)
-        parts.append(struct.pack("<III", glb.GLB_MAGIC, glb.GLB_VERSION, total))
-        parts.append(struct.pack("<II", len(json_bytes), glb.JSON_CHUNK))
-        parts.append(json_bytes)
-        parts.append(struct.pack("<II", len(bin_padded), glb.BIN_CHUNK))
-        parts.append(bin_padded)
-    else:
-        total = 12 + 8 + len(json_bytes)
-        parts.append(struct.pack("<III", glb.GLB_MAGIC, glb.GLB_VERSION, total))
-        parts.append(struct.pack("<II", len(json_bytes), glb.JSON_CHUNK))
-        parts.append(json_bytes)
-    return b"".join(parts)
 
 
 def _minimal_tri_doc(
@@ -164,33 +140,7 @@ def _minimal_tri_doc(
     if top_extensions_required is not None:
         doc["extensionsRequired"] = top_extensions_required
 
-    return _pack_glb(doc, bytes(bin_buf) if include_bin else None)
-
-
-def _camera_basis(direction: list[float]) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    dx, dy, dz = (float(direction[0]), float(direction[1]), float(direction[2]))
-    n = math.sqrt(dx * dx + dy * dy + dz * dz)
-    d = (dx / n, dy / n, dz / n)
-    up = (0.0, 1.0, 0.0) if abs(d[2]) > 0.99 else (0.0, 0.0, 1.0)
-    rx = d[1] * up[2] - d[2] * up[1]
-    ry = d[2] * up[0] - d[0] * up[2]
-    rz = d[0] * up[1] - d[1] * up[0]
-    rn = math.sqrt(rx * rx + ry * ry + rz * rz)
-    return (rx / rn, ry / rn, rz / rn), d
-
-
-def _block_pil_import(monkeypatch):
-    real_import = builtins.__import__
-
-    def guarded(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "PIL" or name.startswith("PIL."):
-            raise ImportError("No module named 'PIL'")
-        return real_import(name, globals, locals, fromlist, level)
-
-    for key in list(sys.modules):
-        if key == "PIL" or key.startswith("PIL."):
-            monkeypatch.delitem(sys.modules, key, raising=False)
-    monkeypatch.setattr(builtins, "__import__", guarded)
+    return pack_glb(doc, bytes(bin_buf) if include_bin else None)
 
 
 # ---------------------------------------------------------------------------
@@ -325,7 +275,7 @@ def test_inspect_glb_custom_nodes_instancing_skin_stride_and_unnamed_material(tm
         "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(pos_raw)}],
         "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
     }
-    p_mat.write_bytes(_pack_glb(doc_mat, pos_raw))
+    p_mat.write_bytes(pack_glb(doc_mat, pos_raw))
     m_info = lineup.inspect_glb(p_mat)
     # x scaled by 2 + 1 -> [1, 3]; y in Y-up [0.5, 2.5] -> Z-up z=[0.5, 2.5]; z in Y-up -2 -> Z-up y=+2
     assert m_info["bounds_min"] == pytest.approx([1.0, 2.0, 0.5], abs=1e-5)
@@ -492,7 +442,7 @@ def test_compute_lineup_layout_8_items_left_to_right_and_front_to_back(front):
     assert layout["cols"] == 4
 
     front_view = next(v for v in lineup.lineup_views(front) if v["name"] == "front")
-    right, depth_dir = _camera_basis(front_view["dir"])
+    right, _, depth_dir = camera_basis(front_view["dir"])
 
     for row_idx in range(2):
         row = layout["items"][row_idx * 4 : (row_idx + 1) * 4]
@@ -742,7 +692,7 @@ def test_lineup_validation_errors(tmp_path, capsys):
 # ---------------------------------------------------------------------------
 
 
-def test_missing_pillow_behavior_for_lineup_and_diff(tmp_path, monkeypatch, capsys):
+def test_missing_pillow_behavior_for_lineup_and_diff(tmp_path, monkeypatch, capsys, block_pil):
     a = _make_box_glb(tmp_path / "a.glb", size=(0.4, 0.4, 1.0))
     b = _make_box_glb(tmp_path / "b.glb", size=(0.5, 0.4, 1.2))
 
@@ -771,62 +721,61 @@ def test_missing_pillow_behavior_for_lineup_and_diff(tmp_path, monkeypatch, caps
     monkeypatch.setattr(blender_run, "find", lambda *a, **kw: blender_called.__setitem__("find", blender_called["find"] + 1) or "x")
     monkeypatch.setattr(blender_run, "run", lambda *a, **kw: blender_called.__setitem__("run", blender_called["run"] + 1))
 
-    _block_pil_import(monkeypatch)
+    with block_pil():
+        with pytest.raises(RuntimeError, match="pip install pillow"):
+            sheet.compose_lineup(tmp_path, tmp_path / "out.png", "Title")
 
-    with pytest.raises(RuntimeError, match="pip install pillow"):
-        sheet.compose_lineup(tmp_path, tmp_path / "out.png", "Title")
+        with pytest.raises(RuntimeError, match="pip install pillow"):
+            sheet.compose_diff([("image", img_a, img_b)], tmp_path / "diff.png")
 
-    with pytest.raises(RuntimeError, match="pip install pillow"):
-        sheet.compose_diff([("image", img_a, img_b)], tmp_path / "diff.png")
+        # foundry lineup --out fails BEFORE touching Blender
+        rc_lu = cli.main(["lineup", str(a), str(b), "--out", str(tmp_path / "lu.png")])
+        assert rc_lu == 1
+        assert "pip install pillow" in capsys.readouterr().out
+        assert blender_called == {"find": 0, "run": 0}
 
-    # foundry lineup --out fails BEFORE touching Blender
-    rc_lu = cli.main(["lineup", str(a), str(b), "--out", str(tmp_path / "lu.png")])
-    assert rc_lu == 1
-    assert "pip install pillow" in capsys.readouterr().out
-    assert blender_called == {"find": 0, "run": 0}
+        # foundry diff imgA.png imgB.png -> exit 1 naming pip install pillow
+        rc_img = cli.main(["diff", str(img_a), str(img_b)])
+        assert rc_img == 1
+        assert "pip install pillow" in capsys.readouterr().out
 
-    # foundry diff imgA.png imgB.png -> exit 1 naming pip install pillow
-    rc_img = cli.main(["diff", str(img_a), str(img_b)])
-    assert rc_img == 1
-    assert "pip install pillow" in capsys.readouterr().out
+        # foundry diff dirWithRendersA dirWithRendersB --out diff.png -> exit 1 naming pip install pillow
+        rc_dir_out = cli.main(["diff", str(dir_r_a), str(dir_r_b), "--out", str(tmp_path / "d.png")])
+        assert rc_dir_out == 1
+        assert "pip install pillow" in capsys.readouterr().out
 
-    # foundry diff dirWithRendersA dirWithRendersB --out diff.png -> exit 1 naming pip install pillow
-    rc_dir_out = cli.main(["diff", str(dir_r_a), str(dir_r_b), "--out", str(tmp_path / "d.png")])
-    assert rc_dir_out == 1
-    assert "pip install pillow" in capsys.readouterr().out
+        # foundry diff a.glb b.glb -> succeeds cleanly, pillow_missing is False
+        rc_glb = cli.main(["diff", str(a), str(b), "--json"])
+        assert rc_glb == 0
+        d_glb = json.loads(capsys.readouterr().out)
+        assert d_glb["pillow_missing"] is False
+        assert d_glb["metrics"] is not None
 
-    # foundry diff a.glb b.glb -> succeeds cleanly, pillow_missing is False
-    rc_glb = cli.main(["diff", str(a), str(b), "--json"])
-    assert rc_glb == 0
-    d_glb = json.loads(capsys.readouterr().out)
-    assert d_glb["pillow_missing"] is False
-    assert d_glb["metrics"] is not None
+        # foundry diff dirNoRendersA dirNoRendersB -> succeeds cleanly, pillow_missing is False
+        rc_dnr = cli.main(["diff", str(dir_no_r_a), str(dir_no_r_b), "--json"])
+        assert rc_dnr == 0
+        d_dnr = json.loads(capsys.readouterr().out)
+        assert d_dnr["pillow_missing"] is False
+        assert d_dnr["views"] == {}
 
-    # foundry diff dirNoRendersA dirNoRendersB -> succeeds cleanly, pillow_missing is False
-    rc_dnr = cli.main(["diff", str(dir_no_r_a), str(dir_no_r_b), "--json"])
-    assert rc_dnr == 0
-    d_dnr = json.loads(capsys.readouterr().out)
-    assert d_dnr["pillow_missing"] is False
-    assert d_dnr["views"] == {}
+        # foundry diff dirNoRendersA dirNoRendersB --out -> fails on Pillow BEFORE calling Blender
+        rc_dnr_out = cli.main(["diff", str(dir_no_r_a), str(dir_no_r_b), "--out", str(tmp_path / "no_r.png")])
+        assert rc_dnr_out == 1
+        assert "pip install pillow" in capsys.readouterr().out
+        assert blender_called == {"find": 0, "run": 0}
 
-    # foundry diff dirNoRendersA dirNoRendersB --out -> fails on Pillow BEFORE calling Blender
-    rc_dnr_out = cli.main(["diff", str(dir_no_r_a), str(dir_no_r_b), "--out", str(tmp_path / "no_r.png")])
-    assert rc_dnr_out == 1
-    assert "pip install pillow" in capsys.readouterr().out
-    assert blender_called == {"find": 0, "run": 0}
+        # foundry diff a.glb b.glb --out -> fails on Pillow BEFORE calling Blender
+        rc_glb_out = cli.main(["diff", str(a), str(b), "--out", str(tmp_path / "x.png")])
+        assert rc_glb_out == 1
+        assert "pip install pillow" in capsys.readouterr().out
+        assert blender_called == {"find": 0, "run": 0}
 
-    # foundry diff a.glb b.glb --out -> fails on Pillow BEFORE calling Blender
-    rc_glb_out = cli.main(["diff", str(a), str(b), "--out", str(tmp_path / "x.png")])
-    assert rc_glb_out == 1
-    assert "pip install pillow" in capsys.readouterr().out
-    assert blender_called == {"find": 0, "run": 0}
-
-    # foundry diff dirWithRendersA dirWithRendersB (no --out) -> succeeds cleanly, pillow_missing is True
-    rc_dr = cli.main(["diff", str(dir_r_a), str(dir_r_b), "--json"])
-    assert rc_dr == 0
-    d_dr = json.loads(capsys.readouterr().out)
-    assert d_dr["pillow_missing"] is True
-    assert d_dr["views"] == {}
+        # foundry diff dirWithRendersA dirWithRendersB (no --out) -> succeeds cleanly, pillow_missing is True
+        rc_dr = cli.main(["diff", str(dir_r_a), str(dir_r_b), "--json"])
+        assert rc_dr == 0
+        d_dr = json.loads(capsys.readouterr().out)
+        assert d_dr["pillow_missing"] is True
+        assert d_dr["views"] == {}
 
 
 # ---------------------------------------------------------------------------
@@ -1008,15 +957,7 @@ def test_diff_glb_auto_render_mocked_and_blender_missing(tmp_path, monkeypatch, 
     assert "error:" in out_msg and "Blender not found" in out_msg
 
 
-def _has_blender() -> bool:
-    try:
-        blender_run.find()
-        return True
-    except blender_run.BlenderMissing:
-        return False
-
-
-@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+@pytest.mark.blender
 def test_diff_glb_auto_render_live_blender_smoke(tmp_path, capsys):
     pytest.importorskip("PIL")
 

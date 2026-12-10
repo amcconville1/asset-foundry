@@ -47,8 +47,9 @@ recipes, checks and tests run without it).
 ```bash
 git clone <this repo> && cd asset-foundry
 pip install -e ".[dev]"
-foundry doctor            # finds Blender, lists parts and families
-python -m pytest          # the tests, no Blender needed
+foundry doctor               # finds Blender, lists parts and families
+python -m pytest             # fast pure-Python suite (skips Blender tests by default)
+python -m pytest -m blender  # opt-in live-Blender suite (or --run-blender for all)
 ```
 
 Blender is found from the profile's `[foundry] blender`, then `$BLENDER`, then `PATH`, then
@@ -192,8 +193,10 @@ Collections live under the profile's `catalog` as plain files.
 
 ## Contributing
 
-See `CONTRIBUTING.md` (people) and `AGENTS.md` (AI agents). The short version: tests pass
-without Blender, errors say how to fix, and nothing from your own projects comes into this
+See `CONTRIBUTING.md` (people) and `AGENTS.md` (AI agents). The short version: `python -m pytest`
+runs the fast Blender-free pure-Python suite by default (contributors changing `foundry/blender_side/`
+should also run `python -m pytest -m blender` or `python -m pytest --run-blender` when Blender is
+installed), errors say how to fix, and nothing from your own projects comes into this
 repo (a pre-commit check helps: `git config core.hooksPath tools/hooks`).
 
 ## Benchmarks

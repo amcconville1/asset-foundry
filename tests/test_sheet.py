@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from _helpers import camera_basis
 from foundry import cli, sheet
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -31,24 +32,6 @@ TEST_DIRS = [
 ]
 
 
-def _camera_basis(direction):
-    dx, dy, dz = (float(direction[0]), float(direction[1]), float(direction[2]))
-    n = math.sqrt(dx * dx + dy * dy + dz * dz)
-    d = (dx / n, dy / n, dz / n)
-    up = (0.0, 1.0, 0.0) if abs(d[2]) > 0.99 else (0.0, 0.0, 1.0)
-    rx = d[1] * up[2] - d[2] * up[1]
-    ry = d[2] * up[0] - d[0] * up[2]
-    rz = d[0] * up[1] - d[1] * up[0]
-    rn = math.sqrt(rx * rx + ry * ry + rz * rz)
-    right = (rx / rn, ry / rn, rz / rn)
-    ux = right[1] * d[2] - right[2] * d[1]
-    uy = right[2] * d[0] - right[0] * d[2]
-    uz = right[0] * d[1] - right[1] * d[0]
-    un = math.sqrt(ux * ux + uy * uy + uz * uz)
-    true_up = (ux / un, uy / un, uz / un)
-    return right, true_up
-
-
 def _extract_job_framing_helpers():
     """Extract `projected_extent` and `view_extent` from `job.py` without importing `bpy`."""
     tree = ast.parse(JOB_PY.read_text(encoding="utf-8"), filename=str(JOB_PY))
@@ -67,7 +50,7 @@ def _extract_job_framing_helpers():
 def test_projected_extent_contains_all_aabb_corners(box_name, lo, hi, dir_name, direction):
     pad = 1.15
     span = sheet.projected_extent(lo, hi, direction, pad=pad)
-    right, true_up = _camera_basis(direction)
+    right, true_up, _ = camera_basis(direction)
     centre = tuple((lo[i] + hi[i]) * 0.5 for i in range(3))
     limit = span / (2.0 * pad) + 1e-9
 

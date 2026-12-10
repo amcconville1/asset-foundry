@@ -124,7 +124,7 @@ def test_bad_names_are_refused(cat):
 def server(cat):
     ready_round(cat)
     srv = serve(cat, Profile(root=cat.root), 0, "ana")
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t.start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()

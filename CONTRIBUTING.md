@@ -8,8 +8,9 @@ open an issue first so we can agree the shape before you build it.
 ```bash
 pip install -e ".[dev]"
 git config core.hooksPath tools/hooks   # the private-data check runs on every commit
-python -m pytest        # must pass; needs no Blender
-foundry doctor          # Blender 5.1+ for builds and renders
+python -m pytest                        # fast pure-Python suite (skips Blender tests by default)
+python -m pytest -m blender             # opt-in live-Blender suite (or --run-blender for all)
+foundry doctor                          # Blender 5.1+ for builds and renders
 ```
 
 ## Keep your projects out of this repo
@@ -45,8 +46,11 @@ check on what you stage, and CI runs it on every push (without anyone's private 
 3. **Deterministic.** The same recipe and seed must give the same `mesh_hash`. Randomness
    comes only from the `ctx.rng` a builder is given.
 4. **Tests first.** Anything that does maths, checks a rule or changes state gets a test;
-   a behaviour change gets a test that fails without it. Tests build their own data and
-   run without Blender.
+   a behaviour change gets a test that fails without it. `python -m pytest` runs the fast
+   Blender-free pure-Python suite by default (use `-m "not slow"` to skip slow pure-Python
+   tests during rapid iteration); contributors modifying `foundry/blender_side/` should
+   also run `python -m pytest -m blender` (or `python -m pytest --run-blender`) when Blender
+   is installed.
 5. **Errors say how to fix.** A message a user or an agent can hit names what was wrong and
    what is allowed (valid keys, parts, anchors, ranges). Nothing unknown is ignored silently.
 6. **Look at what you changed.** If a change affects a mesh or a render, build an example

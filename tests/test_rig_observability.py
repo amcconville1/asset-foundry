@@ -2,25 +2,11 @@
 
 from __future__ import annotations
 
-import json
-import struct
-from pathlib import Path
-
 import pytest
 
+from _helpers import write_minimal_glb
 from foundry import cli, rig
 from foundry.anim import check as anim_check
-
-
-def _write_minimal_glb(path: Path, gltf_dict: dict) -> Path:
-    body = json.dumps(gltf_dict, separators=(",", ":")).encode("utf-8")
-    pad = (4 - (len(body) % 4)) % 4
-    body += b" " * pad
-    total_len = 12 + 8 + len(body)
-    header = struct.pack("<III", 0x46546C67, 2, total_len)
-    chunk = struct.pack("<II", len(body), 0x4E4F534A) + body
-    path.write_bytes(header + chunk)
-    return path
 
 
 def test_skeleton_fingerprint_is_deterministic_and_sensitive_to_changes():
@@ -39,7 +25,7 @@ def test_skeleton_fingerprint_is_deterministic_and_sensitive_to_changes():
 
 
 def test_anim_check_passes_clean_compatible_glb(tmp_path):
-    rig_glb = _write_minimal_glb(
+    rig_glb = write_minimal_glb(
         tmp_path / "rig.glb",
         {
             "asset": {"version": "2.0"},
@@ -47,7 +33,7 @@ def test_anim_check_passes_clean_compatible_glb(tmp_path):
             "skins": [{"joints": [0, 1, 2, 3]}],
         },
     )
-    anim_glb = _write_minimal_glb(
+    anim_glb = write_minimal_glb(
         tmp_path / "animations.glb",
         {
             "asset": {"version": "2.0"},
@@ -73,7 +59,7 @@ def test_anim_check_passes_clean_compatible_glb(tmp_path):
 
 
 def test_anim_check_catches_missing_bones_scale_and_non_pelvis_translation(tmp_path):
-    rig_glb = _write_minimal_glb(
+    rig_glb = write_minimal_glb(
         tmp_path / "rig.glb",
         {
             "asset": {"version": "2.0"},
@@ -81,7 +67,7 @@ def test_anim_check_catches_missing_bones_scale_and_non_pelvis_translation(tmp_p
             "skins": [{"joints": [0, 1, 2]}],
         },
     )
-    anim_glb = _write_minimal_glb(
+    anim_glb = write_minimal_glb(
         tmp_path / "bad_anims.glb",
         {
             "asset": {"version": "2.0"},
@@ -107,11 +93,11 @@ def test_anim_check_catches_missing_bones_scale_and_non_pelvis_translation(tmp_p
 
 
 def test_cli_anim_check_command(tmp_path, capsys):
-    rig_glb = _write_minimal_glb(
+    rig_glb = write_minimal_glb(
         tmp_path / "rig.glb",
         {"asset": {"version": "2.0"}, "nodes": [{"name": "pelvis"}], "skins": [{"joints": [0]}]},
     )
-    anim_glb = _write_minimal_glb(
+    anim_glb = write_minimal_glb(
         tmp_path / "anims.glb",
         {
             "asset": {"version": "2.0"},
@@ -128,7 +114,7 @@ def test_cli_anim_check_command(tmp_path, capsys):
 
 
 def test_strip_glb_animation_channels_removes_scale_and_limb_translation(tmp_path):
-    rig_glb = _write_minimal_glb(
+    rig_glb = write_minimal_glb(
         tmp_path / "rig.glb",
         {
             "asset": {"version": "2.0"},
@@ -136,7 +122,7 @@ def test_strip_glb_animation_channels_removes_scale_and_limb_translation(tmp_pat
             "skins": [{"joints": [0, 1, 2]}],
         },
     )
-    anim_glb = _write_minimal_glb(
+    anim_glb = write_minimal_glb(
         tmp_path / "noisy.glb",
         {
             "asset": {"version": "2.0"},

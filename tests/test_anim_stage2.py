@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from foundry import anim, blender_run, cli
+from foundry import anim, cli
 from foundry.anim import spec as anim_spec
 
 
@@ -86,15 +86,7 @@ def test_time_warp_evaluation():
     assert anim_spec.eval_time_warp(0.4, None) == pytest.approx(0.4)
 
 
-def _has_blender() -> bool:
-    try:
-        blender_run.find()
-        return True
-    except blender_run.BlenderMissing:
-        return False
-
-
-@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+@pytest.mark.blender
 def test_end_to_end_stage1_stage2_and_anim_check_in_blender(tmp_path):
     # 1. Build rig with --rom stress sheet
     rig_dir = tmp_path / "rig"

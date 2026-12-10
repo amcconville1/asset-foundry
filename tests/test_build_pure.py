@@ -28,7 +28,7 @@ def failing(recipe: dict, family: dict = WEAPON) -> list[str]:
 
 # --- shapes ---------------------------------------------------------------
 
-@pytest.mark.parametrize("name", ["lathe", "block", "loft", "ring", "blade", "guard", "grip"])
+@pytest.mark.parametrize("name", sorted(parts.load()))
 def test_every_builder_makes_a_closed_outward_mesh_from_its_defaults(name):
     spec = parts.load()[name]
     out = spec.build(spec.defaults(), parts.Ctx(__import__("random").Random(0), spec.region))
@@ -36,6 +36,7 @@ def test_every_builder_makes_a_closed_outward_mesh_from_its_defaults(name):
     st = stats.mesh_stats(asm)
     assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0
     assert st["inside_out_parts"] == [] and st["degenerate_tris"] == 0
+    assert st["tris"] > 0
 
 
 def test_a_section_shrunk_to_a_point_is_a_tip_not_a_cap():
@@ -1041,7 +1042,7 @@ def test_profile_syncs_explicit_material_base_into_region_tints(tmp_path):
 
 # --- round contact sheet --------------------------------------------------
 
-def test_compose_round_creates_sheet_and_skips_when_pillow_missing(tmp_path, monkeypatch):
+def test_compose_round_creates_sheet_and_skips_when_pillow_missing(tmp_path, block_pil):
     from PIL import Image
 
     rdir = tmp_path / "round-1"
@@ -1062,14 +1063,8 @@ def test_compose_round_creates_sheet_and_skips_when_pillow_missing(tmp_path, mon
     assert sheet.compose_round(empty, ["r2-A"]) is None
 
     # Pillow unavailable -> returns None gracefully
-    import builtins
-    real_import = builtins.__import__
-    def no_pil(name, *args, **kwargs):
-        if name == "PIL" or name.startswith("PIL."):
-            raise ImportError("no PIL")
-        return real_import(name, *args, **kwargs)
-    monkeypatch.setattr(builtins, "__import__", no_pil)
-    assert sheet.compose_round(rdir, ["r1-A"]) is None
+    with block_pil():
+        assert sheet.compose_round(rdir, ["r1-A"]) is None
 
 
 # --- multi-recipe parallel build & unique_build_dirs ----------------------

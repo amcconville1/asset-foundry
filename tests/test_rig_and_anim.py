@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from foundry import anim, blender_run, cli, profile as prof, rig
+from foundry import anim, cli, profile as prof, rig
 from foundry.catalog import Catalog
 from foundry.review.server import serve
 
@@ -124,7 +124,7 @@ def test_direct_review_server_serves_anim_bundle(tmp_path):
     port = server.server_address[1]
     import threading
 
-    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t.start()
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/direct") as resp:
@@ -140,15 +140,7 @@ def test_direct_review_server_serves_anim_bundle(tmp_path):
         server.server_close()
 
 
-def _has_blender() -> bool:
-    try:
-        blender_run.find()
-        return True
-    except blender_run.BlenderMissing:
-        return False
-
-
-@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+@pytest.mark.blender
 def test_end_to_end_rig_and_anim_baker_in_blender(tmp_path):
     rig_dir = tmp_path / "rig"
     rig_spec = tmp_path / "rig.json"
@@ -222,7 +214,7 @@ def test_concept_rig_spec_validation_pure():
         rig.validate_concept_spec({"mesh": "a.glb", "erode_edge": 99})
 
 
-@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+@pytest.mark.blender
 def test_end_to_end_concept_rig_from_mesh_and_rgba_in_blender(tmp_path):
     from PIL import Image
 

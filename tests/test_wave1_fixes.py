@@ -100,32 +100,23 @@ def test_no_render_with_rig_emits_warning(tmp_path):
     assert any("export-only" in w.lower() for w in rep.get("warnings", []))
 
 
-def test_export_only_flag_passes_empty_views_to_blender(tmp_path, monkeypatch):
+def test_export_only_flag_passes_empty_views_to_blender(tmp_path, mock_blender_job):
     r = {"family": "prop", "name": "box", "parts": [{"id": "b", "part": "block"}]}
     p = prof.Profile(root=tmp_path, catalog=tmp_path / "cat")
-    captured = {}
-
-    def fake_run_job(exe, job_path):
-        captured["job"] = json.loads(Path(job_path).read_text(encoding="utf-8"))
-        out = Path(captured["job"]["out_dir"])
-        (out / "result.json").write_text(json.dumps({"ok": True, "files": ["model.glb"], "uv_layers": 1}), encoding="utf-8")
-        return type("P", (), {"stdout": "", "returncode": 0})()
-
-    monkeypatch.setattr(builder.blender_run, "find", lambda _: "blender")
-    monkeypatch.setattr(builder.blender_run, "run_job", fake_run_job)
 
     # Plain export-only writes model.glb natively and skips Blender
     rep_fast = builder.build(r, tmp_path / "out_fast", p, render=True, export_only=True)
     assert rep_fast["ok"]
-    assert "job" not in captured
+    assert mock_blender_job == []
     assert (tmp_path / "out_fast" / "model.glb").is_file()
     assert "sheet" not in rep_fast
 
     # Bevel requires Blender fallback and passes export_only=True with empty views
     rep = builder.build(r, tmp_path / "out", p, render=True, bake_overrides={"bevel": 0.01}, export_only=True)
     assert rep["ok"]
-    assert captured["job"]["export_only"] is True
-    assert captured["job"]["views"] == []
+    assert len(mock_blender_job) == 1
+    assert mock_blender_job[0]["export_only"] is True
+    assert mock_blender_job[0]["views"] == []
     assert "sheet" not in rep
 
 

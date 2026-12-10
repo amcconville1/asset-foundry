@@ -3,29 +3,11 @@
 from __future__ import annotations
 
 import json
-import random
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from foundry import build as builder, cli, parts, profile as prof, recipe as rec, stats
-from foundry.vec import Frame
-
-NEW_PARTS = ["shell_lame", "masonry_wall", "arch_voussoirs", "pleated_cloth"]
-
-
-@pytest.mark.parametrize("name", NEW_PARTS)
-def test_new_parts_build_closed_outward_meshes_from_defaults(name):
-    specs = parts.load()
-    assert name in specs, f"missing part {name}"
-    spec = specs[name]
-    out = spec.build(spec.defaults(), parts.Ctx(random.Random(7), spec.region))
-    asm = rec.Assembly("t", "any", out.mesh, [rec.PlacedPart("p", name, spec.region, Frame(), range(len(out.mesh.faces)), {}, {}, {})])
-    st = stats.mesh_stats(asm)
-    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0
-    assert st["inside_out_parts"] == [] and st["degenerate_tris"] == 0
-    assert st["tris"] > 0
 
 
 def test_arch_voussoirs_supports_pointed_and_round_arches():
@@ -90,17 +72,7 @@ skin_bone = "DEF-head"
         prof.load(missing_bone)
 
 
-def test_cli_forwards_rig_and_skin_flags_into_job(tmp_path, monkeypatch):
-    captured = {}
-
-    def fake_run_job(exe, job_path):
-        captured.update(json.loads(Path(job_path).read_text(encoding="utf-8")))
-        out_dir = Path(captured["out_dir"])
-        (out_dir / "result.json").write_text(json.dumps({"ok": True, "files": ["model.glb"], "uv_layers": 1}), encoding="utf-8")
-        return subprocess.CompletedProcess([], 0, "", "")
-
-    monkeypatch.setattr(builder.blender_run, "find", lambda _: "fake-blender")
-    monkeypatch.setattr(builder.blender_run, "run_job", fake_run_job)
+def test_cli_forwards_rig_and_skin_flags_into_job(tmp_path, monkeypatch, mock_blender_job):
     monkeypatch.setattr(builder.sheet, "compose", lambda *a, **kw: None)
 
     rig = tmp_path / "char.glb"
@@ -113,5 +85,7 @@ def test_cli_forwards_rig_and_skin_flags_into_job(tmp_path, monkeypatch):
     out = tmp_path / "out"
     rc = cli.main(["build", str(recipe_p), "--out", str(out), "--rig", str(rig), "--skin-mode", "transfer"])
     assert rc == 0
+    assert len(mock_blender_job) == 1
+    captured = mock_blender_job[0]
     assert Path(captured["rig"]) == rig.resolve()
     assert captured["skin_mode"] == "transfer"

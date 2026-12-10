@@ -162,7 +162,7 @@ def test_runner_stops_a_run_at_its_timeout(tmp_path):
     run_dir = tmp_path / "runs" / "slow"
     run_dir.mkdir(parents=True)
     cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
-    t = runner.run_one(cmd, run_dir, tmp_path / "logs", "slow", timeout_s=1.0)
+    t = runner.run_one(cmd, run_dir, tmp_path / "logs", "slow", timeout_s=0.25)
     assert t["timed_out"] and t["exit"] == -1 and t["seconds"] < 15
 
 
@@ -431,7 +431,7 @@ def test_json_stats_usage_reads_tokens_and_tool_counts(tmp_path):
     assert usage.parse("json-stats", tmp_path / "bad.jsonl")["tokens"]["total"] == 0
 
 
-def test_score_leaves_out_runs_not_launched_and_rejudges_when_the_board_changes(tmp_path):
+def test_score_leaves_out_runs_not_launched_and_rejudges_when_the_board_changes(tmp_path, monkeypatch):
     judge_script = tmp_path / "count_judge.py"
     judge_script.write_text(
         "import json, sys, pathlib\n"
@@ -461,20 +461,18 @@ def test_score_leaves_out_runs_not_launched_and_rejudges_when_the_board_changes(
             row["stats"], row["limits_ok"] = {"tris": 10}, True
         return row
 
-    real_score, bench_cli.score_run = bench_cli.score_run, fake_score
-    try:
-        deliver("sword-foundry-small-r1")
-        assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
-        rows = json.loads((out / "results.json").read_text())["rows"]
-        assert [r["id"] for r in rows] == ["sword-foundry-small-r1"] and rows[0]["judged"]["quality"] == 5.0
-        assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
-        assert calls.read_text() == "x"            # same board: the verdict was kept
-        deliver("sword-baseline-other-r1")
-        assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
-        assert calls.read_text() == "xx"           # a new candidate: judged again
-        assert len(json.loads((out / "results.json").read_text())["rows"]) == 2
-    finally:
-        bench_cli.score_run = real_score
+    real_score = bench_cli.score_run
+    monkeypatch.setattr(bench_cli, "score_run", fake_score)
+    deliver("sword-foundry-small-r1")
+    assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
+    rows = json.loads((out / "results.json").read_text())["rows"]
+    assert [r["id"] for r in rows] == ["sword-foundry-small-r1"] and rows[0]["judged"]["quality"] == 5.0
+    assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
+    assert calls.read_text() == "x"            # same board: the verdict was kept
+    deliver("sword-baseline-other-r1")
+    assert bench_cli.main([str(path), "score", "--out", str(out), "--no-render"]) == 0
+    assert calls.read_text() == "xx"           # a new candidate: judged again
+    assert len(json.loads((out / "results.json").read_text())["rows"]) == 2
 
 
 def test_forbidden_text_in_an_agents_own_notes_is_not_a_forbidden_call(tmp_path):
@@ -693,21 +691,12 @@ def write_glb(path: Path, parts, empties=()) -> Path:
     return path
 
 
-def _has_blender() -> bool:
-    from foundry import blender_run
-    try:
-        blender_run.find()
-        return True
-    except blender_run.BlenderMissing:
-        return False
-
-
 def test_bench_job_compiles():
     import py_compile
     py_compile.compile(str(measure.JOB), doraise=True)
 
 
-@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+@pytest.mark.blender
 def test_bench_job_mesh_checks_on_real_glbs(tmp_path):
     from foundry import blender_run
     blender = blender_run.find()
@@ -1044,7 +1033,7 @@ def test_report_revision_costs_with_partial_and_zero_round_one(tmp_path):
     assert "## Revision" not in report.markdown("demo", [row("x", "foundry", 1.0, 100, 60, 7.0)], None)
 
 
-@pytest.mark.skipif(not _has_blender(), reason="Blender not installed")
+@pytest.mark.blender
 def test_bench_job_frames_on_round_one_bounds(tmp_path):
     from foundry import blender_run
     blender = blender_run.find()
@@ -1123,6 +1112,7 @@ def _iou(a: bytes, b: bytes) -> float:
     return both / either if either else 1.0
 
 
+@pytest.mark.slow
 def test_public_generator_is_deterministic_and_matches_the_committed_images(tmp_path):
     pytest.importorskip("PIL")
     import subprocess
