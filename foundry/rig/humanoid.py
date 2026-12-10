@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 
 from .. import blender_run
+from ..sheet import safe_label
 
 RIG_JOB_SCRIPT = Path(__file__).resolve().parent.parent / "blender_side" / "rig_job.py"
 
@@ -535,12 +536,12 @@ def _compose_turnaround(out_dir: Path, title: str, subtitle: str) -> Path | None
     sheet_h = header_h + h + label_h + pad
     sheet = Image.new("RGB", (sheet_w, sheet_h), (24, 28, 36))
     draw = ImageDraw.Draw(sheet)
-    draw.text((pad + 4, 8), title, fill=(238, 242, 248))
-    draw.text((pad + 4, 30), subtitle, fill=(156, 170, 192))
+    draw.text((pad + 4, 8), safe_label(title), fill=(238, 242, 248))
+    draw.text((pad + 4, 30), safe_label(subtitle), fill=(156, 170, 192))
     for i, (label, im) in enumerate(loaded):
         x = pad + i * (w + pad)
         sheet.paste(im, (x, header_h))
-        draw.text((x + 6, header_h + h + 5), label, fill=(205, 214, 226))
+        draw.text((x + 6, header_h + h + 5), safe_label(label), fill=(205, 214, 226))
     out_path = out_dir / "turnaround.png"
     sheet.save(out_path)
     return out_path
@@ -573,14 +574,14 @@ def _compose_rom_sheet(out_dir: Path, title: str, subtitle: str) -> Path | None:
     sheet_h = header_h + rows * (h + label_h + pad) + pad
     sheet = Image.new("RGB", (sheet_w, sheet_h), (24, 28, 36))
     draw = ImageDraw.Draw(sheet)
-    draw.text((pad + 4, 8), f"{title} — ROM Skinning Stress Test", fill=(238, 242, 248))
-    draw.text((pad + 4, 30), subtitle, fill=(156, 170, 192))
+    draw.text((pad + 4, 8), safe_label(f"{title} — ROM Skinning Stress Test"), fill=(238, 242, 248))
+    draw.text((pad + 4, 30), safe_label(subtitle), fill=(156, 170, 192))
     for i, (label, im) in enumerate(loaded):
         r, c = divmod(i, cols)
         x = pad + c * (w + pad)
         y = header_h + r * (h + label_h + pad)
         sheet.paste(im, (x, y))
-        draw.text((x + 6, y + h + 4), label, fill=(205, 214, 226))
+        draw.text((x + 6, y + h + 4), safe_label(label), fill=(205, 214, 226))
     out_path = out_dir / "rom_sheet.png"
     sheet.save(out_path, optimize=True)
     return out_path

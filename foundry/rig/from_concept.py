@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from .. import blender_run
+from ..sheet import safe_label
 from .humanoid import compute_joints, validate_proportions
 
 CONCEPT_RIG_SCRIPT = Path(__file__).resolve().parent.parent / "blender_side" / "concept_rig_job.py"
@@ -192,8 +193,8 @@ def compose_concept_turnaround(
     pad, header_h, label_h = 10, 54, 26
     sheet = Image.new("RGB", (pad + len(panels) * (w + pad), header_h + h + label_h + pad), (20, 24, 31))
     draw = ImageDraw.Draw(sheet)
-    draw.text((pad + 4, 8), title, fill=(240, 244, 250))
-    draw.text((pad + 4, 30), subtitle, fill=(154, 170, 192))
+    draw.text((pad + 4, 8), safe_label(title), fill=(240, 244, 250))
+    draw.text((pad + 4, 30), safe_label(subtitle), fill=(154, 170, 192))
     for i, (label, im) in enumerate(panels):
         x = pad + i * (w + pad)
         tile = Image.new("RGB", (w, h), (38, 44, 54))
@@ -201,7 +202,7 @@ def compose_concept_turnaround(
         copy.thumbnail((w, h), Image.LANCZOS)
         tile.paste(copy, ((w - copy.width) // 2, (h - copy.height) // 2))
         sheet.paste(tile, (x, header_h))
-        draw.text((x + 6, header_h + h + 5), label, fill=(212, 220, 232))
+        draw.text((x + 6, header_h + h + 5), safe_label(label), fill=(212, 220, 232))
 
     out_path = out_dir / "turnaround.png"
     sheet.save(out_path)
