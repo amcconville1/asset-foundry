@@ -1,4 +1,4 @@
-"""Pure-Python unit tests for `foundry.assemble.assemble_character` orchestration."""
+"""Character assembly manifest validation, bone filters/maps, and `assemble_character` orchestration."""
 
 from __future__ import annotations
 
@@ -19,6 +19,97 @@ def _write_recipe(path: Path, name: str) -> Path:
     }
     path.write_text(json.dumps(recipe), encoding="utf-8")
     return path
+
+
+def test_validate_assemble_manifest(tmp_path):
+    rig = tmp_path / "rig.glb"
+    mesh = tmp_path / "armor.glb"
+    rig.write_bytes(b"glb")
+    mesh.write_bytes(b"glb")
+
+    manifest = {
+        "name": "assembled_hero",
+        "rig": "rig.glb",
+        "keep_body": True,
+        "attachments": [
+            {"id": "cuirass", "mesh": "armor.glb", "skin_mode": "transfer"},
+            {"id": "pauldron", "mesh": "armor.glb", "skin_mode": "bone", "bone": "upper_arm_l", "mirror_bone": "upper_arm_r"},
+            {"id": "sword", "mesh": "armor.glb", "skin_mode": "bone", "bone": "hand_r",
+             "snap_socket": "socket_hand_r", "from_socket": "socket_grip", "rotate": [0.0, 0.0, 90.0]},
+        ],
+    }
+    out = assemble.validate_manifest(manifest, base_dir=tmp_path)
+    assert out["name"] == "assembled_hero"
+    assert len(out["attachments"]) == 3
+    assert Path(out["rig"]).resolve() == rig.resolve()
+
+    bad = dict(manifest, attachments=[{"id": "x", "mesh": "armor.glb", "skin_mode": "bone"}])
+    with pytest.raises(ValueError, match="bone"):
+        assemble.validate_manifest(bad, base_dir=tmp_path)
+
+
+def test_assemble_accepts_recipe_and_bone_filters(tmp_path):
+    rig = tmp_path / "rig.glb"
+    recipe = tmp_path / "pauldron.json"
+    rig.write_bytes(b"glb")
+    recipe.write_text('{"family": "weapon", "name": "p", "parts": []}', encoding="utf-8")
+
+    manifest = {
+        "name": "hero",
+        "rig": "rig.glb",
+        "attachments": [
+            {
+                "id": "cape",
+                "recipe": "pauldron.json",
+                "skin_mode": "transfer",
+                "exclude_bones": ["upper_arm_r", "upper_arm_l"],
+            },
+            {
+                "id": "collar",
+                "recipe": "pauldron.json",
+                "skin_mode": "transfer",
+                "transfer_bones": ["spine_03", "neck"],
+            },
+        ],
+    }
+    cfg = assemble.validate_manifest(manifest, base_dir=tmp_path)
+    assert Path(cfg["attachments"][0]["recipe"]).resolve() == recipe.resolve()
+    assert cfg["attachments"][0]["mesh"] is None
+    assert cfg["attachments"][0]["exclude_bones"] == ["upper_arm_r", "upper_arm_l"]
+    assert cfg["attachments"][1]["transfer_bones"] == ["spine_03", "neck"]
+
+    # Reject neither mesh nor recipe, or both
+    with pytest.raises(ValueError, match="mesh.*recipe"):
+        assemble.validate_manifest({"name": "x", "rig": "rig.glb", "attachments": [{"id": "a"}]}, base_dir=tmp_path)
+    with pytest.raises(ValueError, match="both"):
+        assemble.validate_manifest(
+            {"name": "x", "rig": "rig.glb", "attachments": [{"id": "a", "mesh": "rig.glb", "recipe": "pauldron.json"}]},
+            base_dir=tmp_path,
+        )
+
+
+def test_assemble_validates_bone_map(tmp_path):
+    rig = tmp_path / "rig.glb"
+    mesh = tmp_path / "armor.glb"
+    rig.write_bytes(b"glb")
+    mesh.write_bytes(b"glb")
+
+    cfg = assemble.validate_manifest(
+        {
+            "name": "hero",
+            "rig": "rig.glb",
+            "bone_map": {"pelvis": "hips", "spine_01": "spine"},
+            "attachments": [{"id": "a", "mesh": "armor.glb", "skin_mode": "bone", "bone": "pelvis"}],
+        },
+        base_dir=tmp_path,
+    )
+    assert cfg["bone_map"] == {"pelvis": "hips", "spine_01": "spine"}
+
+    with pytest.raises(ValueError, match="bone_map"):
+        assemble.validate_manifest(
+            {"name": "hero", "rig": "rig.glb", "bone_map": ["not_a_dict"], "attachments": []},
+            base_dir=tmp_path,
+        )
 
 
 def test_assemble_character_parallel_recipes_direct_glb_and_render(tmp_path, monkeypatch):

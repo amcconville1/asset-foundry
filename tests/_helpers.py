@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import math
@@ -138,3 +139,43 @@ def camera_basis(
     un = math.sqrt(ux * ux + uy * uy + uz * uz)
     true_up = (ux / un, uy / un, uz / un)
     return right, true_up, forward
+
+
+def exec_ast_defs(src_path: Path, names: set[str], extra_globals: dict | None = None) -> dict:
+    """Extract and exec top-level assignments/functions from a Blender script without importing bpy."""
+    source = src_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(src_path))
+    selected = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            selected.append(node)
+        elif isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if any(t in names for t in targets):
+                selected.append(node)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in names:
+            selected.append(node)
+    mod = ast.Module(body=selected, type_ignores=[])
+    ast.fix_missing_locations(mod)
+    ns: dict = {"math": math}
+    if extra_globals:
+        ns.update(extra_globals)
+    exec(compile(mod, str(src_path), "exec"), ns)
+    return ns
+
+
+def function_calls(src_path: Path, func_name: str) -> set[str]:
+    """Return the set of function/method names called directly inside top-level `func_name`."""
+    source = src_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(src_path))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == func_name:
+            called: set[str] = set()
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Name):
+                        called.add(sub.func.id)
+                    elif isinstance(sub.func, ast.Attribute):
+                        called.add(sub.func.attr)
+            return called
+    raise AssertionError(f"function {func_name!r} not found in {src_path}")

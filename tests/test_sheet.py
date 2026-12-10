@@ -453,3 +453,72 @@ def test_anim_strip_path_compare_image_metrics_crop_top_and_cli(tmp_path, capsys
     assert payload["out"] == str(cli_out)
     assert payload["mask_iou"] == 1.0
     assert payload["rgb_l1"] == 0.0
+
+
+def test_screen_pixels_matches_the_pinhole_formula():
+    # 2.65 m at 30 m, 70 degree vertical fov, 1080 p
+    assert sheet.screen_pixels(2.65, 30, 70, 1080) == pytest.approx(2.65 * 1080 / (60 * math.tan(math.radians(35))))
+
+
+def test_silhouette_scale_halves_with_twice_the_distance():
+    a = sheet.silhouette_scale(3.0, 512, 8, 70, 1080)
+    b = sheet.silhouette_scale(3.0, 512, 16, 70, 1080)
+    assert a == pytest.approx(2 * b)
+
+
+def test_compose_round_creates_sheet_and_skips_when_pillow_missing(tmp_path, block_pil):
+    import json
+
+    rdir = tmp_path / "round-1"
+    for vid, ok, tris in (("r1-A", True, 120), ("r1-B", False, 650)):
+        vdir = rdir / vid
+        (vdir / "renders").mkdir(parents=True)
+        (vdir / "report.json").write_text(json.dumps({"ok": ok, "stats": {"tris": tris}}), encoding="utf-8")
+        Image.new("RGB", (64, 64), (100, 120, 140)).save(vdir / "renders" / "three_quarter.png")
+        Image.new("RGB", (64, 64), (255, 255, 255)).save(vdir / "renders" / "silhouette.png")
+    out = sheet.compose_round(rdir, ["r1-A", "r1-B"])
+    assert out is not None and out.is_file()
+    with Image.open(out) as im:
+        assert im.width > 0 and im.height > 0
+
+    # No renders -> returns None cleanly
+    empty = tmp_path / "round-2"
+    (empty / "r2-A").mkdir(parents=True)
+    assert sheet.compose_round(empty, ["r2-A"]) is None
+
+    # Pillow unavailable -> returns None gracefully
+    with block_pil():
+        assert sheet.compose_round(rdir, ["r1-A"]) is None
+
+
+def test_compose_mockup_2x2_full_resolution(tmp_path):
+    renders = tmp_path / "renders"
+    renders.mkdir()
+    for name, color in (
+        ("front", (180, 60, 60)),
+        ("three_quarter", (60, 180, 60)),
+        ("side", (60, 60, 180)),
+        ("back", (180, 180, 60)),
+    ):
+        Image.new("RGB", (512, 512), color).save(renders / f"{name}.png")
+
+    out = sheet.compose_mockup(tmp_path, "Test Asset", "1200 tris | 1.85 m")
+    assert out is not None and out.is_file() and out.name == "mockup.png"
+    im = Image.open(out)
+    # 2x2 of 512px panels + header/padding -> > 1024px wide and tall
+    assert im.width >= 1024 and im.height >= 1024
+
+
+def test_compose_compare_and_cli(tmp_path):
+    ren = tmp_path / "render.png"
+    ref = tmp_path / "ref.png"
+    out = tmp_path / "compare.png"
+    Image.new("RGB", (400, 500), (80, 120, 200)).save(ren)
+    Image.new("RGB", (600, 500), (200, 120, 80)).save(ref)
+
+    rc = cli.main(["compare", str(ren), str(ref), "--out", str(out), "--blend", "0.5"])
+    assert rc == 0
+    assert out.is_file()
+    im = Image.open(out)
+    # 3 panels side-by-side (ref, render, blend) -> width > 1200
+    assert im.width > 1200 and im.height >= 500

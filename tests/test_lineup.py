@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from _helpers import camera_basis, pack_glb
-from foundry import blender_run, cli, glb, guide, lineup, parts as parts_reg, recipe as rec, sheet
+from foundry import blender_run, cli, glb, lineup, parts as parts_reg, recipe as rec, sheet
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BLENDER_SIDE = REPO_ROOT / "foundry" / "blender_side"
@@ -1060,18 +1060,63 @@ def test_diff_build_dirs_and_mismatched_images_with_pillow(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# 8. Guide documentation & caps
+# 8. Diff summary formatting
 # ---------------------------------------------------------------------------
 
 
-def test_guide_mentions_lineup_and_diff_within_caps():
-    all_text = guide.render_guide(topic="all")
-    props_text = guide.render_guide(topic="props")
+def test_format_diff_summary_full_partial_and_minimal():
+    full_diff = {
+        "metrics": {
+            "tris_before": 1000,
+            "tris_after": 1250,
+            "tris_delta": 250,
+            "tris_per_m_before": 500.0,
+            "tris_per_m_after": 625.0,
+            "size_before": [0.40, 0.20, 2.00],
+            "size_after": [0.42, 0.20, 2.00],
+            "glb_changed": True,
+            "hash_source": "sha256",
+            "materials_added": ["gold", "trim"],
+            "materials_removed": ["rust"],
+        },
+        "views": {
+            "front": {"rgb_l1": 0.0125, "mask_iou": 0.9812},
+            "side": {"rgb_l1": 0.0050, "mask_iou": 0.9950},
+        },
+        "pillow_missing": True,
+        "out": "out/diff.png",
+    }
+    txt = lineup.format_diff_summary(full_diff)
+    assert "tris: 1000 -> 1250 (+250) | tris/m: 500.0 -> 625.0" in txt
+    assert "size: 0.40x0.20x2.00 -> 0.42x0.20x2.00 m | glb_changed=True (sha256)" in txt
+    assert "materials: +gold, trim | -rust" in txt
+    assert "view front: rgb_l1=0.0125, mask_iou=0.9812" in txt
+    assert "view side: rgb_l1=0.0050, mask_iou=0.9950" in txt
+    assert "Pillow not installed" in txt
+    assert "wrote diff sheet: out/diff.png" in txt
 
-    for text in (all_text, props_text):
-        assert "foundry lineup" in text
-        assert "foundry diff" in text
+    # Only additions, no removals, no views, no pillow_missing, no out
+    only_add = {
+        "metrics": {
+            **full_diff["metrics"],
+            "tris_delta": -50,
+            "tris_after": 950,
+            "materials_added": ["leather"],
+            "materials_removed": [],
+        },
+        "views": {},
+        "pillow_missing": False,
+        "out": None,
+    }
+    txt2 = lineup.format_diff_summary(only_add)
+    assert "materials: +leather | --" in txt2
+    assert "Pillow" not in txt2
+    assert "wrote diff sheet" not in txt2
 
-    assert len(all_text.splitlines()) <= 118
-    assert len(all_text) <= 10_500
-    assert len(props_text) <= 6_500
+    # No material delta and no metrics
+    assert lineup.format_diff_summary({"metrics": None, "views": {}, "pillow_missing": False, "out": None}) == ""
+    no_mat = {
+        "metrics": {**full_diff["metrics"], "materials_added": [], "materials_removed": []},
+        "views": {},
+    }
+    assert "materials:" not in lineup.format_diff_summary(no_mat)

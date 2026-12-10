@@ -1,13 +1,14 @@
 """Catalog, rounds, feedback and the review server, on a throwaway catalog (no Blender)."""
 
 import json
+from pathlib import Path
 import threading
 import urllib.error
 import urllib.request
 
 import pytest
 
-from foundry import cli, rounds
+from foundry import cli, profile as prof, rounds
 from foundry.catalog import Catalog, CatalogError, letters, read, write
 from foundry.profile import Profile
 from foundry.review.server import DEFAULT_PORT, serve
@@ -415,3 +416,198 @@ def test_review_ui_static_assets_have_toggles_disposal_and_escaping(server):
     assert "lin.parents.map(escapeHtml)" in js
     assert 'window.addEventListener("focus"' in js
     assert js.count("let saving = Promise.resolve()") == 1
+
+
+def test_direct_review_server_serves_anim_bundle(tmp_path):
+    (tmp_path / "preview.glb").write_bytes(b"glTF")
+    (tmp_path / "anim_sheet.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "anim_report.json").write_text(
+        json.dumps({"name": "demo_anim", "clips": [{"name": "Idle", "duration_s": 1.0}]}),
+        encoding="utf-8",
+    )
+
+    srv = serve(Catalog(tmp_path / "cat"), prof.load(None), port=0, direct_dir=tmp_path)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/direct") as resp:
+            info = json.loads(resp.read().decode())
+        assert info["active"] is True
+        assert info["name"] == "demo_anim"
+        assert info["glb"] == "/direct/preview.glb"
+        assert info["sheet"] == "/direct/anim_sheet.png"
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/direct/preview.glb") as resp:
+            assert resp.read() == b"glTF"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_b1_animation_round_frame_marks_feedback_and_export(tmp_path):
+    cat = Catalog(tmp_path / "catalog")
+    cat.create("sword_moves", "animation", "snappy two-handed slashes")
+    r_data = cat.new_round(
+        "sword_moves",
+        "two timing takes",
+        [
+            {
+                "name": "fast_slash",
+                "brief": "fast windup",
+                "rig": "hero.glb",
+                "clips": [{"name": "Slash", "kind": "swing", "frames": 20}],
+            },
+            {
+                "name": "heavy_slash",
+                "brief": "heavy windup",
+                "rig": "hero.glb",
+                "clips": [{"name": "Slash", "kind": "swing", "frames": 30}],
+            },
+        ],
+    )
+    assert r_data["variants"] == ["r1-A", "r1-B"]
+
+    # Simulate built artifacts + frame-pinned mark (no parts.json needed!)
+    for vid in r_data["variants"]:
+        vdir = cat.variant_dir("sword_moves", vid)
+        (vdir / "animations.glb").write_bytes(b"glTF")
+        (vdir / "events.json").write_text(json.dumps({"clips": {"Slash": []}}), encoding="utf-8")
+        (vdir / "sheet.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (vdir / "report.json").write_text(json.dumps({"ok": True, "kind": "animation", "stats": {"clips": 1}}), encoding="utf-8")
+    cat.set_status("sword_moves", 1, "built")
+    cat.submit("sword_moves", 1)
+
+    cat.set_verdict(
+        "sword_moves",
+        "r1-A",
+        "ana",
+        "use",
+        comment="good snap",
+        marks=[{"kind": "frame", "n": 1, "clip": "Slash", "frame": 12, "note": "hold peak 1 frame longer"}],
+    )
+    cat.set_status("sword_moves", 1, "reviewed")
+
+    fb = rounds.feedback(cat, "sword_moves", 1)
+    txt = rounds.feedback_text(fb)
+    assert "Slash @ f12" in txt
+    assert "hold peak 1 frame longer" in txt
+
+    exp_dir = tmp_path / "export"
+    manifest = cat.export("sword_moves", exp_dir, close=True)
+    assert len(manifest["variants"]) == 1
+    assert "animations.glb" in manifest["variants"][0]["files"]
+    assert "events.json" in manifest["variants"][0]["files"]
+    assert (exp_dir / "r1-A" / "animations.glb").is_file()
+
+
+def test_rounds_status_text_mixed_verdicts_and_failing_variants(tmp_path):
+    cat = Catalog(tmp_path / "catalog")
+    cat.create("swords", "weapon", "heavy two-handers")
+
+    # Round 1: reviewed with mixed verdicts (use, like, cut + empty/unknown verdict)
+    r1 = cat.new_round(
+        "swords",
+        "first pass",
+        [
+            {"family": "weapon", "name": "a", "parts": [{"id": "b", "part": "block"}]},
+            {"family": "weapon", "name": "b", "parts": [{"id": "b", "part": "block"}]},
+            {"family": "weapon", "name": "c", "parts": [{"id": "b", "part": "block"}]},
+        ],
+    )
+    for vid in r1["variants"]:
+        d = cat.variant_dir("swords", vid)
+        write(d / "report.json", {"ok": True, "stats": {"tris": 12}, "rules": []})
+        (d / "sheet.png").write_bytes(b"\x89PNG fake")
+    cat.submit("swords", 1)
+    cat.set_verdict("swords", "r1-A", "ana", "use", "great")
+    cat.set_verdict("swords", "r1-B", "ana", "like", "nice")
+    cat.set_verdict("swords", "r1-B", "sam", "cut", "too thin")
+    write(cat.variant_dir("swords", "r1-C") / "verdicts.json", {"sam": {"verdict": ""}})
+    cat.mark_reviewed("swords", 1)
+
+    # Round 2: building with two failing variants (failed_rules vs error) and one passing
+    cat.new_round(
+        "swords",
+        "second pass",
+        [
+            {"family": "weapon", "name": "d", "parts": [{"id": "b", "part": "block"}]},
+            {"family": "weapon", "name": "e", "parts": [{"id": "b", "part": "block"}]},
+            {"family": "weapon", "name": "f", "parts": [{"id": "b", "part": "block"}]},
+        ],
+    )
+    write(
+        cat.variant_dir("swords", "r2-A") / "report.json",
+        {"ok": False, "rules": [{"rule": "tri_budget", "ok": False}, {"rule": "closed", "ok": False}]},
+    )
+    write(
+        cat.variant_dir("swords", "r2-B") / "report.json",
+        {"ok": False, "rules": [], "errors": ["boom"]},
+    )
+    write(cat.variant_dir("swords", "r2-C") / "report.json", {"ok": True, "rules": []})
+
+    txt = rounds.status_text(cat, "swords")
+    lines = txt.splitlines()
+    assert lines[0] == "swords (weapon, open): heavy two-handers"
+    assert "round 1: reviewed, 3 variants; use 1, like 1, cut 1" in lines[1]
+    assert "failing:" not in lines[1]
+    assert "round 2: building, 3 variants; failing: r2-A (tri_budget, closed); r2-B (error)" in lines[2]
+
+
+def test_rounds_build_round_animation_bake_one_success_and_error(tmp_path, monkeypatch):
+    cat = Catalog(tmp_path / "catalog")
+    cat.create("locomotion", "animation", "walk and run cycles")
+    profile = prof.load(None)
+
+    cat.new_round(
+        "locomotion",
+        "round 1",
+        [
+            {"name": "walk_good", "rig": "rig.glb", "clips": [{"name": "Walk", "kind": "cycle"}]},
+            {"name": "walk_bad", "rig": "rig.glb", "clips": [{"name": "Run", "kind": "cycle"}]},
+        ],
+    )
+
+    def fake_bake(spec_d, vdir, profile=None, base_dir=None, render=True):
+        if spec_d["name"] == "walk_bad":
+            raise RuntimeError("missing bone pelvis")
+        (Path(vdir) / "anim_sheet.png").write_bytes(b"\x89PNG-anim-sheet")
+        return {
+            "ok": True,
+            "name": spec_d["name"],
+            "clips": [
+                {
+                    "name": "Walk",
+                    "reach_warnings": ["hand_r overshoot"],
+                    "qa": {"qa_warnings": ["foot_slide", "pop_frame"]},
+                }
+            ],
+        }
+
+    compose_calls: list[tuple[Path, list[str]]] = []
+    monkeypatch.setattr(rounds.animator, "bake_animations", fake_bake)
+    monkeypatch.setattr(
+        rounds.sheet,
+        "compose_round",
+        lambda rdir, vids: compose_calls.append((Path(rdir), list(vids))),
+    )
+
+    results = rounds.build_round(cat, profile, "locomotion", 1, render=True)
+    by_id = {r["id"]: r for r in results}
+
+    # Variant A succeeded: anim_sheet.png copied -> sheet.png and warnings summed (1 reach + 2 QA = 3)
+    assert by_id["r1-A"]["ok"] is True
+    assert by_id["r1-A"]["kind"] == "animation"
+    assert by_id["r1-A"]["stats"] == {"clips": 1, "warnings": 3}
+    vdir_a = cat.variant_dir("locomotion", "r1-A")
+    assert (vdir_a / "sheet.png").read_bytes() == b"\x89PNG-anim-sheet"
+    assert read(vdir_a / "report.json")["stats"] == {"clips": 1, "warnings": 3}
+
+    # Variant B raised: exception captured into ok=False report
+    assert by_id["r1-B"]["ok"] is False
+    assert by_id["r1-B"]["kind"] == "animation"
+    assert by_id["r1-B"]["errors"] == ["missing bone pelvis"]
+    assert read(cat.variant_dir("locomotion", "r1-B") / "report.json")["ok"] is False
+
+    # Round transitioned to built and compose_round was invoked
+    assert cat.round("locomotion", 1)["status"] == "built"
+    assert compose_calls == [(cat.round_dir("locomotion", 1), ["r1-A", "r1-B"])]

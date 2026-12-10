@@ -209,7 +209,7 @@ tokens, cost, geometry/rig deform checks, and reshuffled blind multi-judge quali
 ## Status
 
 Active and used for weapons, props, architecture, vehicles, organic assets, and rigged
-characters (227 unit tests, zero Blender dependency for core logic). Not built yet: an MCP
+characters (unit tests, zero Blender dependency for core logic). Not built yet: an MCP
 server for agents (the CLI covers the same ground today) and parent marks redrawn on child
 variants. See `CONTRIBUTING.md`.
 

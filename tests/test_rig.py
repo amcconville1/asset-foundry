@@ -1,4 +1,4 @@
-"""Pure-Python unit tests for humanoid rig, concept-rig orchestration, and sheet sanitization."""
+"""Humanoid rigs, archetypes, skeleton fingerprints, hem skinning, concept-rig, and rig sheets."""
 
 from __future__ import annotations
 
@@ -11,8 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from foundry import blender_run, cli
-from foundry.rig import from_concept, humanoid
+from _helpers import exec_ast_defs, function_calls
+from foundry import blender_run, cli, rig
+from foundry.anim import validate_anim_spec
+from foundry.rig import archetypes, from_concept, humanoid
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _write_png(
@@ -35,8 +39,301 @@ def _write_png(
     return path
 
 
+def _default_deform_bones():
+    joints = humanoid.compute_joints(humanoid.DEFAULT_PROPORTIONS)
+    hip_z = float(joints["pelvis"]["head"][2])
+    deform = [
+        (name, tuple(float(c) for c in spec["head"]), tuple(float(c) for c in spec["tail"]))
+        for name, spec in joints.items()
+        if spec.get("deform", True)
+    ]
+    return deform, hip_z
+
+
 # ---------------------------------------------------------------------------
-# 1. Sheet composers & strictly-ASCII ImageDraw.text spy
+# 1. Humanoid proportions, features, extensions, archetypes & fingerprint
+# ---------------------------------------------------------------------------
+
+
+def test_humanoid_proportions_and_joints_pure():
+    props = rig.validate_proportions({"height": 1.86, "shoulder_width": 0.46})
+    joints = rig.compute_joints(props)
+    assert set(joints.keys()) == set(rig.BONE_NAMES)
+    for sock in rig.SOCKET_BONES:
+        assert sock in joints
+        assert joints[sock]["deform"] is False
+    # Symmetry check on shoulders & hips
+    assert joints["upper_arm_l"]["head"][0] == pytest.approx(-joints["upper_arm_r"]["head"][0])
+    assert joints["thigh_l"]["head"][0] == pytest.approx(-joints["thigh_r"]["head"][0])
+    assert joints["head"]["tail"][2] == pytest.approx(1.86)
+
+
+def test_humanoid_proportions_rejects_invalid():
+    with pytest.raises(ValueError, match="unknown rig proportion"):
+        rig.validate_proportions({"wingspan": 2.0})
+    with pytest.raises(ValueError, match="foot_height < hip_height"):
+        rig.validate_proportions({"hip_height": 1.6, "shoulder_height": 1.4})
+
+
+def test_humanoid_features_validation():
+    feats = rig.validate_features({"shading": "faceted", "head_style": "hooded", "chest_scale": 1.15})
+    assert feats["shading"] == "faceted"
+    assert feats["head_style"] == "hooded"
+    assert feats["chest_scale"] == pytest.approx(1.15)
+    with pytest.raises(ValueError, match="unknown rig feature"):
+        rig.validate_features({"cape_magic": True})
+    with pytest.raises(ValueError, match="not in"):
+        rig.validate_features({"shading": "cel_neon"})
+
+
+def test_rig_hide_regions_validation():
+    feats = humanoid.validate_features({"hide_regions": ["head", "feet"]})
+    assert feats["hide_regions"] == ["head", "feet"]
+    assert humanoid.validate_features({})["hide_regions"] == []
+    with pytest.raises(ValueError, match="hide_regions"):
+        humanoid.validate_features({"hide_regions": ["wings"]})
+
+
+def test_example_rig_and_anim_specs_exist_and_validate():
+    rig_path = REPO_ROOT / "examples" / "rig_hero.json"
+    anim_path = REPO_ROOT / "examples" / "anim_basic.json"
+    assert rig_path.is_file(), "examples/rig_hero.json missing"
+    assert anim_path.is_file(), "examples/anim_basic.json missing"
+    rig_spec = json.loads(rig_path.read_text(encoding="utf-8"))
+    anim_spec = json.loads(anim_path.read_text(encoding="utf-8"))
+    assert rig_spec["name"]
+    rig.validate_proportions(rig_spec.get("proportions"))
+    rig.validate_features(rig_spec.get("features"))
+    validated_anim = validate_anim_spec(anim_spec)
+    assert validated_anim["clips"]
+
+
+def test_b2_rig_twist_bones_and_cloth_chains_preserve_core_bones():
+    props = rig.validate_proportions({})
+    joints = rig.compute_joints(
+        props,
+        extensions={"forearm_twist": True, "cloth_chains": ["cape", "hair"]},
+    )
+    # All 29 universal bones still intact
+    assert set(rig.BONE_NAMES).issubset(set(joints.keys()))
+    assert "forearm_twist_l" in joints and joints["forearm_twist_l"]["parent"] == "lower_arm_l"
+    assert "forearm_twist_r" in joints and joints["forearm_twist_r"]["parent"] == "lower_arm_r"
+    assert "cape_01" in joints and joints["cape_01"]["parent"] == "spine_03"
+    assert "cape_03" in joints and joints["cape_03"]["parent"] == "cape_02"
+    assert "hair_02" in joints and joints["hair_02"]["parent"] == "hair_01"
+
+    with pytest.raises(ValueError, match="unknown cloth chain preset"):
+        rig.validate_extensions({"cloth_chains": ["wings_magic"]})
+
+
+def test_validate_extensions_all_branches():
+    assert humanoid.validate_extensions(None) == {"forearm_twist": False, "cloth_chains": []}
+    assert humanoid.validate_extensions({}) == {"forearm_twist": False, "cloth_chains": []}
+
+    with pytest.raises(ValueError, match="JSON object"):
+        humanoid.validate_extensions(["cape"])  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="unknown rig extension key"):
+        humanoid.validate_extensions({"wings": True})
+
+    with pytest.raises(ValueError, match="unknown cloth chain preset"):
+        humanoid.validate_extensions({"cloth_chains": ["banner"]})
+
+    # Preset + custom dict + forearm_twist bool coercion
+    ext = humanoid.validate_extensions(
+        {
+            "forearm_twist": 1,
+            "cloth_chains": [
+                "cape",
+                {"name": "ribbon", "parent": "head", "segments": 4, "offset": [0, 0.1, 0], "step": [0, 0.02, -0.1]},
+            ],
+        }
+    )
+    assert ext["forearm_twist"] is True
+    assert len(ext["cloth_chains"]) == 2
+    assert ext["cloth_chains"][0]["name"] == "cape"
+    assert ext["cloth_chains"][1]["name"] == "ribbon"
+    assert ext["cloth_chains"][1]["segments"] == 4
+    assert ext["cloth_chains"][1]["offset"] == (0.0, 0.1, 0.0)
+    assert ext["cloth_chains"][1]["step"] == (0.0, 0.02, -0.1)
+
+    assert humanoid.validate_extensions({"forearm_twist": 0})["forearm_twist"] is False
+
+    # Invalid custom dict chains
+    with pytest.raises(ValueError, match="missing non-empty 'name'"):
+        humanoid.validate_extensions({"cloth_chains": [{"name": "  ", "parent": "spine_03"}]})
+    with pytest.raises(ValueError, match="unknown parent bone"):
+        humanoid.validate_extensions({"cloth_chains": [{"name": "sash", "parent": "wing_01"}]})
+    with pytest.raises(ValueError, match="segments must be in"):
+        humanoid.validate_extensions({"cloth_chains": [{"name": "sash", "parent": "pelvis", "segments": 0}]})
+    with pytest.raises(ValueError, match="segments must be in"):
+        humanoid.validate_extensions({"cloth_chains": [{"name": "sash", "parent": "pelvis", "segments": 9}]})
+    with pytest.raises(ValueError, match="preset name or JSON object"):
+        humanoid.validate_extensions({"cloth_chains": [123]})
+
+
+def test_b5_non_humanoid_rig_archetypes():
+    h = archetypes.get_archetype("humanoid")
+    assert h.root_bone == "root" and len(h.ik_chains) == 4
+    q = archetypes.get_archetype("quadruped")
+    assert "front_paw_l" in q.ground_bones and "tail_03" in q.bones
+    w = archetypes.get_archetype("winged")
+    assert "wing_tip_r" in w.bones
+    p = archetypes.get_archetype("articulated_prop")
+    assert "turret_yaw" in p.bones
+    with pytest.raises(ValueError, match="unknown rig archetype"):
+        archetypes.get_archetype("centaur")
+
+
+def test_skeleton_fingerprint_is_deterministic_and_sensitive_to_changes():
+    j1 = rig.compute_joints(rig.validate_proportions({"height": 1.82}))
+    j2 = rig.compute_joints(rig.validate_proportions({"height": 1.82}))
+    j3 = rig.compute_joints(rig.validate_proportions({"height": 1.95}))
+
+    h1 = rig.skeleton_fingerprint(j1)
+    h2 = rig.skeleton_fingerprint(j2)
+    h3 = rig.skeleton_fingerprint(j3)
+    assert len(h1) == 16
+    assert h1 == h2
+    assert h1 != h3
+    assert set(rig.BONE_MASKS["upper_body"]).issubset(set(rig.BONE_NAMES))
+    assert set(rig.BONE_MASKS["lower_body"]).issubset(set(rig.BONE_NAMES))
+
+
+# ---------------------------------------------------------------------------
+# 2. Tunic hem skinning & rig_job AST parity
+# ---------------------------------------------------------------------------
+
+
+def test_compute_region_weights_hem_isolation_and_vertical_profile():
+    deform, hip_z = _default_deform_bones()
+
+    # Left lower front skirt: isolated to thigh_l, strictly zero thigh_r
+    wl = dict(humanoid.compute_region_weights((0.12, -0.14, hip_z - 0.18), humanoid.REG_HEM, deform, hip_z))
+    assert len(wl) <= 4
+    assert sum(wl.values()) == pytest.approx(1.0, abs=1e-6)
+    assert wl.get("thigh_r", 0.0) == 0.0
+    assert wl.get("thigh_l", 0.0) > 0.85
+    assert wl.get("thigh_l", 0.0) > wl.get("pelvis", 0.0) + wl.get("spine_01", 0.0)
+
+    # Right lower front skirt: isolated to thigh_r, strictly zero thigh_l
+    wr = dict(humanoid.compute_region_weights((-0.12, -0.14, hip_z - 0.18), humanoid.REG_HEM, deform, hip_z))
+    assert wr.get("thigh_l", 0.0) == 0.0
+    assert wr.get("thigh_r", 0.0) > 0.85
+
+    # Center lower hem: symmetric thigh_l / thigh_r blend
+    wc = dict(humanoid.compute_region_weights((0.0, -0.14, hip_z - 0.18), humanoid.REG_HEM, deform, hip_z))
+    assert abs(wc.get("thigh_l", 0.0) - wc.get("thigh_r", 0.0)) < 1e-6
+    assert wc.get("thigh_l", 0.0) + wc.get("thigh_r", 0.0) > 0.80
+
+    # Center upper hem: anchored to pelvis + spine_01
+    wu = dict(humanoid.compute_region_weights((0.0, -0.12, hip_z + 0.02), humanoid.REG_HEM, deform, hip_z))
+    torso_w = wu.get("pelvis", 0.0) + wu.get("spine_01", 0.0)
+    thigh_w = wu.get("thigh_l", 0.0) + wu.get("thigh_r", 0.0)
+    assert torso_w > thigh_w
+    assert torso_w > 0.65
+
+
+def test_isolate_hem_weights_post_smoothing_guard():
+    # Strips contralateral thigh_r on left side and re-normalizes to 1.0
+    res = humanoid.isolate_hem_weights({"thigh_l": 0.6, "pelvis": 0.2, "thigh_r": 0.2}, 0.08, humanoid.REG_HEM)
+    assert "thigh_r" not in res
+    assert sum(res.values()) == pytest.approx(1.0, abs=1e-6)
+    assert res["thigh_l"] == pytest.approx(0.75, abs=1e-6)
+    assert res["pelvis"] == pytest.approx(0.25, abs=1e-6)
+
+    # Falls back to {"pelvis": 1.0} if only contralateral thigh was present
+    fallback = humanoid.isolate_hem_weights({"thigh_r": 1.0}, 0.08, humanoid.REG_HEM)
+    assert fallback == {"pelvis": 1.0}
+
+    # Preserves midline vertices (|x| <= 0.02)
+    mid_in = {"thigh_l": 0.45, "thigh_r": 0.45, "pelvis": 0.10}
+    assert humanoid.isolate_hem_weights(mid_in, 0.01, humanoid.REG_HEM) == mid_in
+
+    # Preserves non-hem vertices
+    assert humanoid.isolate_hem_weights(mid_in, 0.08, humanoid.REG_TORSO) == mid_in
+
+
+def test_hem_loft_rings_front_clearance_and_unchanged_open_styles():
+    hip_z = 0.95
+    hx, hy = 0.22, 0.14
+
+    short_rings = humanoid.hem_loft_rings("short", hip_z, hx, hy)
+    assert len(short_rings) == 3
+    assert short_rings[0][0][1] == pytest.approx(-0.012)
+    assert short_rings[0][0][1] < 0.0
+    assert short_rings[0][2] == pytest.approx(hy * 1.22)
+
+    skirt_rings = humanoid.hem_loft_rings("belted_skirt", hip_z, hx, hy)
+    assert len(skirt_rings) == 3
+    assert skirt_rings[0][0][1] == pytest.approx(-0.014)
+    assert skirt_rings[0][0][1] < 0.0
+    assert skirt_rings[0][2] == pytest.approx(hy * 1.28)
+
+    split_rings = humanoid.hem_loft_rings("split_coat", hip_z, hx, hy)
+    assert split_rings == [
+        ((0.0, 0.014, hip_z - 0.38), hx * 1.30, hy * 1.24, {"square": 0.30}),
+        ((0.0, 0.010, hip_z - 0.18), hx * 1.15, hy * 1.12, {"square": 0.32}),
+        ((0.0, 0.004, hip_z + 0.03), hx * 1.01, hy * 1.00, {"square": 0.34}),
+    ]
+
+    sash_rings = humanoid.hem_loft_rings("asym_sash", hip_z, hx, hy)
+    assert sash_rings == [
+        ((0.025, 0.008, hip_z - 0.25), hx * 1.16, hy * 1.12, {"square": 0.28}),
+        ((0.010, 0.006, hip_z - 0.10), hx * 1.08, hy * 1.06, {"square": 0.30}),
+        ((0.000, 0.004, hip_z + 0.02), hx * 1.00, hy * 0.99, {"square": 0.32}),
+    ]
+
+    assert humanoid.hem_loft_rings("tucked", hip_z, hx, hy) == []
+
+
+def test_rig_job_hem_helpers_parity_and_wiring():
+    rig_job_path = REPO_ROOT / "foundry" / "blender_side" / "rig_job.py"
+    ns = exec_ast_defs(
+        rig_job_path,
+        {
+            "REG_TORSO",
+            "REG_HEAD",
+            "REG_ARM_L",
+            "REG_ARM_R",
+            "REG_LEG_L",
+            "REG_LEG_R",
+            "REG_HEM",
+            "REGION_BONES",
+            "_point_seg_dist3",
+            "compute_region_weights",
+            "isolate_hem_weights",
+            "hem_loft_rings",
+        },
+    )
+    deform, hip_z = _default_deform_bones()
+
+    for pt in (
+        (0.12, -0.14, hip_z - 0.18),
+        (-0.12, -0.14, hip_z - 0.18),
+        (0.0, -0.14, hip_z - 0.18),
+        (0.0, -0.12, hip_z + 0.02),
+    ):
+        assert ns["compute_region_weights"](pt, humanoid.REG_HEM, deform, hip_z) == humanoid.compute_region_weights(
+            pt, humanoid.REG_HEM, deform, hip_z
+        )
+
+    assert ns["isolate_hem_weights"]({"thigh_l": 0.6, "thigh_r": 0.4}, 0.08, humanoid.REG_HEM) == (
+        humanoid.isolate_hem_weights({"thigh_l": 0.6, "thigh_r": 0.4}, 0.08, humanoid.REG_HEM)
+    )
+    for style in ("tucked", "short", "belted_skirt", "split_coat", "asym_sash"):
+        assert ns["hem_loft_rings"](style, hip_z, 0.22, 0.14) == humanoid.hem_loft_rings(style, hip_z, 0.22, 0.14)
+
+    skin_calls = function_calls(rig_job_path, "skin_body_to_armature")
+    assert "compute_region_weights" in skin_calls
+    assert "isolate_hem_weights" in skin_calls
+
+    body_calls = function_calls(rig_job_path, "build_sculpted_body")
+    assert "hem_loft_rings" in body_calls
+
+
+# ---------------------------------------------------------------------------
+# 3. Sheet composers & ASCII sanitization
 # ---------------------------------------------------------------------------
 
 
@@ -111,8 +408,21 @@ def test_sheet_composers_return_none_when_empty_or_pillow_missing(tmp_path, bloc
 
 
 # ---------------------------------------------------------------------------
-# 2. from_concept.build_from_concept orchestration
+# 4. build_rig, concept-rig validation, orchestration & CLI
 # ---------------------------------------------------------------------------
+
+
+def test_concept_rig_spec_validation_pure():
+    cfg = rig.validate_concept_spec({"image": "hero.png", "target_tris": 6000, "proportions": {"height": 1.85}})
+    assert cfg["name"] == "hero"
+    assert cfg["target_tris"] == 6000
+    assert cfg["proportions"]["height"] == pytest.approx(1.85)
+    with pytest.raises(ValueError, match="at least one of"):
+        rig.validate_concept_spec({})
+    with pytest.raises(ValueError, match="target_tris"):
+        rig.validate_concept_spec({"mesh": "a.glb", "target_tris": 100})
+    with pytest.raises(ValueError, match="erode_edge"):
+        rig.validate_concept_spec({"mesh": "a.glb", "erode_edge": 99})
 
 
 def test_build_from_concept_mesh_and_rgba_and_render(tmp_path, monkeypatch, block_pil):
@@ -279,11 +589,6 @@ def test_build_from_concept_missing_files_and_gpu_worker_and_blender_errors(tmp_
         from_concept.build_from_concept({"image": str(jpg_p)}, tmp_path / "out_oom", render=False)
 
 
-# ---------------------------------------------------------------------------
-# 3. cli.cmd_concept_rig argument forwarding and PASS output
-# ---------------------------------------------------------------------------
-
-
 def test_cli_cmd_concept_rig_forwarding_and_output(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("FOUNDRY_GPU_PYTHON", raising=False)
 
@@ -363,11 +668,6 @@ def test_cli_cmd_concept_rig_forwarding_and_output(tmp_path, monkeypatch, capsys
     assert calls[-1]["render"] is True
 
 
-# ---------------------------------------------------------------------------
-# 4. humanoid.build_rig orchestration and validate_extensions
-# ---------------------------------------------------------------------------
-
-
 def test_build_rig_render_rom_cloth_masks_and_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(blender_run, "find", lambda cfg=None: "fake-blender")
 
@@ -444,47 +744,50 @@ def test_build_rig_render_rom_cloth_masks_and_failures(tmp_path, monkeypatch):
         humanoid.build_rig({"name": "bad"}, tmp_path / "fail_notok", render=False)
 
 
-def test_validate_extensions_all_branches():
-    assert humanoid.validate_extensions(None) == {"forearm_twist": False, "cloth_chains": []}
-    assert humanoid.validate_extensions({}) == {"forearm_twist": False, "cloth_chains": []}
+# ---------------------------------------------------------------------------
+# 5. Live Blender integration test
+# ---------------------------------------------------------------------------
 
-    with pytest.raises(ValueError, match="JSON object"):
-        humanoid.validate_extensions(["cape"])  # type: ignore[arg-type]
 
-    with pytest.raises(ValueError, match="unknown rig extension key"):
-        humanoid.validate_extensions({"wings": True})
+@pytest.mark.blender
+def test_end_to_end_concept_rig_from_mesh_and_rgba_in_blender(tmp_path):
+    from PIL import Image
 
-    with pytest.raises(ValueError, match="unknown cloth chain preset"):
-        humanoid.validate_extensions({"cloth_chains": ["banner"]})
+    # First generate a clean raw mesh .glb using the procedural rig builder
+    src_dir = tmp_path / "src_mesh"
+    src_spec = tmp_path / "src.json"
+    src_spec.write_text(json.dumps({"name": "raw_sculpt"}), encoding="utf-8")
+    assert cli.main(["rig", str(src_spec), "--out", str(src_dir), "--no-render"]) == 0
+    raw_glb = src_dir / "rig.glb"
 
-    # Preset + custom dict + forearm_twist bool coercion
-    ext = humanoid.validate_extensions(
-        {
-            "forearm_twist": 1,
-            "cloth_chains": [
-                "cape",
-                {"name": "ribbon", "parent": "head", "segments": 4, "offset": [0, 0.1, 0], "step": [0, 0.02, -0.1]},
-            ],
-        }
-    )
-    assert ext["forearm_twist"] is True
-    assert len(ext["cloth_chains"]) == 2
-    assert ext["cloth_chains"][0]["name"] == "cape"
-    assert ext["cloth_chains"][1]["name"] == "ribbon"
-    assert ext["cloth_chains"][1]["segments"] == 4
-    assert ext["cloth_chains"][1]["offset"] == (0.0, 0.1, 0.0)
-    assert ext["cloth_chains"][1]["step"] == (0.0, 0.02, -0.1)
+    # Synthesize a tiny transparent-background RGBA concept image (zero ML deps required!)
+    rgba_path = tmp_path / "concept_rgba.png"
+    im = Image.new("RGBA", (64, 128), (0, 0, 0, 0))
+    for y in range(12, 116):
+        for x in range(18, 46):
+            color = (70, 50, 35, 255) if y < 28 else (160, 125, 85, 255)
+            im.putpixel((x, y), color)
+    im.save(rgba_path)
 
-    assert humanoid.validate_extensions({"forearm_twist": 0})["forearm_twist"] is False
-
-    # Invalid custom dict chains
-    with pytest.raises(ValueError, match="missing non-empty 'name'"):
-        humanoid.validate_extensions({"cloth_chains": [{"name": "  ", "parent": "spine_03"}]})
-    with pytest.raises(ValueError, match="unknown parent bone"):
-        humanoid.validate_extensions({"cloth_chains": [{"name": "sash", "parent": "wing_01"}]})
-    with pytest.raises(ValueError, match="segments must be in"):
-        humanoid.validate_extensions({"cloth_chains": [{"name": "sash", "parent": "pelvis", "segments": 0}]})
-    with pytest.raises(ValueError, match="segments must be in"):
-        humanoid.validate_extensions({"cloth_chains": [{"name": "sash", "parent": "pelvis", "segments": 9}]})
-    with pytest.raises(ValueError, match="preset name or JSON object"):
-        humanoid.validate_extensions({"cloth_chains": [123]})
+    out_dir = tmp_path / "concept_out"
+    rc = cli.main([
+        "concept-rig",
+        str(rgba_path),
+        "--mesh",
+        str(raw_glb),
+        "--out",
+        str(out_dir),
+        "--target-tris",
+        "1200",
+        "--height",
+        "1.84",
+        "--no-render",
+    ])
+    assert rc == 0
+    assert (out_dir / "rig.glb").is_file() and (out_dir / "rig.glb").stat().st_size > 4000
+    assert (out_dir / "albedo.png").is_file()
+    rep = json.loads((out_dir / "rig_report.json").read_text(encoding="utf-8"))
+    assert rep["ok"] is True
+    assert rep["bone_count"] == len(rig.BONE_NAMES)
+    assert rep["tris"] <= 1300
+    assert rep["bounds"]["hi"][2] == pytest.approx(1.84, abs=0.03)

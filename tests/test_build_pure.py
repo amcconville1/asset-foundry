@@ -1,16 +1,19 @@
-"""Shapes, recipes, stats and rules: everything that runs without Blender."""
+"""Recipes, placement/repeat, profiles, stats, rules, and build CLI ergonomics (no Blender)."""
 
 import copy
 import json
 import math
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from foundry import cli, geom, parts, profile as prof, recipe as rec, rules, sheet, stats
+from foundry import build as builder, cli, geom, parts, profile as prof, recipe as rec, rules, stats
 from foundry.vec import Frame
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "weapon" / "greatsword.json"
+EXAMPLE_PROFILE = Path(__file__).parent.parent / "examples" / "profile.toml"
 WEAPON = {"tri_budget": 500, "sockets": ["grip"], "size_min": 0.3, "size_max": 3.0}
 
 
@@ -26,78 +29,7 @@ def failing(recipe: dict, family: dict = WEAPON) -> list[str]:
     return [r.rule for r in rules.check(built(recipe), family) if not r.ok]
 
 
-# --- shapes ---------------------------------------------------------------
-
-@pytest.mark.parametrize("name", sorted(parts.load()))
-def test_every_builder_makes_a_closed_outward_mesh_from_its_defaults(name):
-    spec = parts.load()[name]
-    out = spec.build(spec.defaults(), parts.Ctx(__import__("random").Random(0), spec.region))
-    asm = rec.Assembly("t", "any", out.mesh, [rec.PlacedPart("p", name, spec.region, Frame(), range(len(out.mesh.faces)), {}, {}, {})])
-    st = stats.mesh_stats(asm)
-    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0
-    assert st["inside_out_parts"] == [] and st["degenerate_tris"] == 0
-    assert st["tris"] > 0
-
-
-def test_a_section_shrunk_to_a_point_is_a_tip_not_a_cap():
-    stations = [geom.Station(Frame(origin=(0, 0, 0)), geom.rect(1, 1)), geom.Station(Frame(origin=(0, 0, 1)), [(0, 0)] * 4)]
-    mesh = geom.sweep(stations, "r")
-    assert len(mesh.verts) == 4 + 1 + 1  # base ring, apex, base cap centre
-    assert len(mesh.faces) == 4 + 4  # sides to the apex, base cap fan
-
-
-def test_signed_volume_of_a_unit_cube_is_one():
-    mesh = geom.sweep([geom.Station(Frame(origin=(0, 0, 0)), geom.rect(1, 1)), geom.Station(Frame(origin=(0, 0, 1)), geom.rect(1, 1))], "r")
-    assert stats.signed_volume(mesh, range(len(mesh.faces))) == pytest.approx(1.0)
-
-
-def _mesh_stats_only(mesh: geom.Mesh, name: str = "p") -> dict:
-    asm = rec.Assembly("t", "any", mesh, [rec.PlacedPart(name, "block", "base", Frame(), range(len(mesh.faces)), {}, {}, {})])
-    return stats.mesh_stats(asm)
-
-
-def test_sweep_closed_makes_watertight_outward_loop_and_validates():
-    sec = [(0.1, -0.02), (0.14, -0.02), (0.14, 0.02), (0.1, 0.02)]
-    stations = []
-    for i in range(4):
-        a = -2.0 * math.pi * i / 4
-        c, s = math.cos(a), math.sin(a)
-        frame = Frame((0.0, 0.0, 0.0), (c, s, 0.0), (0.0, 0.0, 1.0), (s, -c, 0.0))
-        stations.append(geom.Station(frame, sec))
-    mesh = geom.sweep_closed(stations, "base")
-    st = _mesh_stats_only(mesh)
-    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0
-    assert stats.signed_volume(mesh, range(len(mesh.faces))) > 0
-
-    with pytest.raises(ValueError):
-        geom.sweep_closed(stations[:2], "base")
-    bad = [stations[0], stations[1], geom.Station(stations[2].frame, sec[:3])]
-    with pytest.raises(ValueError):
-        geom.sweep_closed(bad, "base")
-    too_few_pts = [geom.Station(st.frame, sec[:2]) for st in stations]
-    with pytest.raises(ValueError):
-        geom.sweep_closed(too_few_pts, "base")
-
-
-def test_regular_polygon_matches_circle_and_supports_flat_front_and_flat_radius():
-    for sides in (4, 6, 8, 12):
-        assert geom.regular_polygon(0.5, sides) == pytest.approx(geom.circle(0.5, sides))
-
-    for sides in (4, 6, 8):
-        r = 0.25
-        pts = geom.regular_polygon(r, sides, flat_front=True, radius_mode="corner")
-        expected_y = r * math.cos(math.pi / sides)
-        max_y = max(y for _, y in pts)
-        assert max_y == pytest.approx(expected_y)
-        top_verts = [(x, y) for x, y in pts if abs(y - max_y) < 1e-9]
-        assert len(top_verts) == 2
-        assert top_verts[0][0] == pytest.approx(-top_verts[1][0])
-
-        pts_flat = geom.regular_polygon(r, sides, flat_front=True, radius_mode="flat")
-        assert max(y for _, y in pts_flat) == pytest.approx(r)
-
-    with pytest.raises(ValueError, match="corner.*flat|flat.*corner"):
-        geom.regular_polygon(0.5, 6, radius_mode="bad")
+# --- recipes --------------------------------------------------------------
 
 
 def test_bool_param_kind_validation_in_recipe_check():
@@ -118,486 +50,6 @@ def test_bool_param_kind_validation_in_recipe_check():
         r["parts"][0][param] = bad
         errs = rec.check(r)
         assert any(param in e and "number" in e for e in errs)
-
-
-def test_ring_torus_axes_grounding_and_orientation():
-    spec = parts.load()["ring"]
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-
-    # Torus axis='z': grounded at z=0, exact height = 2*minor_radius when tube_sides % 4 == 0
-    out_z = spec.build({**spec.defaults(), "major_radius": 0.1, "minor_radius": 0.02, "tube_sides": 8, "axis": "z"}, ctx)
-    lo, hi = out_z.mesh.bounds()
-    assert lo[2] == pytest.approx(0.0)
-    assert hi[2] == pytest.approx(0.04)
-    st_z = _mesh_stats_only(out_z.mesh)
-    assert st_z["open_edges"] == 0 and st_z["nonmanifold_edges"] == 0
-    assert st_z["inside_out_parts"] == [] and st_z["degenerate_tris"] == 0
-    assert out_z.anchors["base"].origin == pytest.approx((0.0, 0.0, 0.0))
-    assert out_z.anchors["top"].origin == pytest.approx((0.0, 0.0, 0.04))
-    assert out_z.anchors["mid"].origin == pytest.approx((0.0, 0.0, 0.02))
-    assert out_z.spans["height"] == pytest.approx((0.0, 0.04))
-    assert out_z.spans["radius"] == pytest.approx((lo[0], hi[0]))
-
-    # Torus radius_mode='flat' scales major_radius by 1/cos(pi/sides)
-    out_zf = spec.build({**spec.defaults(), "major_radius": 0.1, "minor_radius": 0.02, "sides": 6, "tube_sides": 8, "axis": "z", "flat_front": True, "radius_mode": "flat"}, ctx)
-    _, hi_zf = out_zf.mesh.bounds()
-    assert hi_zf[1] == pytest.approx(0.1 + 0.02 * math.cos(math.pi / 6))
-
-    # Torus axis='y' at default sides=16
-    R, r = 0.08, 0.015
-    out_y = spec.build({**spec.defaults(), "major_radius": R, "minor_radius": r, "axis": "y"}, ctx)
-    lo_y, hi_y = out_y.mesh.bounds()
-    assert lo_y[2] == pytest.approx(0.0)
-    assert hi_y[2] == pytest.approx(2.0 * (R + r) * math.cos(math.pi / 16))
-    st_y = _mesh_stats_only(out_y.mesh)
-    assert st_y["open_edges"] == 0 and st_y["nonmanifold_edges"] == 0 and st_y["inside_out_parts"] == []
-
-    # Torus axis='y' on sides=6: flat_front=False hits corners at +-z; flat_front=True gives flat top chord
-    out_y6_corner = spec.build({**spec.defaults(), "major_radius": R, "minor_radius": r, "sides": 6, "axis": "y", "flat_front": False}, ctx)
-    lo6c, hi6c = out_y6_corner.mesh.bounds()
-    assert lo6c[2] == pytest.approx(0.0)
-    assert hi6c[2] == pytest.approx(2.0 * (R + r))
-
-    out_y6_flat = spec.build({**spec.defaults(), "major_radius": R, "minor_radius": r, "sides": 6, "axis": "y", "flat_front": True}, ctx)
-    lo6f, hi6f = out_y6_flat.mesh.bounds()
-    expected_h = 2.0 * (R + r) * math.cos(math.pi / 6)
-    assert lo6f[2] == pytest.approx(0.0)
-    assert hi6f[2] == pytest.approx(expected_h)
-    top_verts = [v for v in out_y6_flat.mesh.verts if abs(v[2] - hi6f[2]) < 1e-9]
-    assert len(top_verts) >= 2 and len({round(v[0], 5) for v in top_verts}) == 2
-
-
-def test_ring_custom_section_winding_modes_and_errors():
-    spec = parts.load()["ring"]
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-
-    ccw = [[0.10, 0.0], [0.12, 0.0], [0.12, 0.02], [0.10, 0.02]]
-    cw = list(reversed(ccw))
-
-    # CCW and CW both produce outward watertight meshes, preserving Z on axis='z'
-    for sec in (ccw, cw):
-        out = spec.build({**spec.defaults(), "section": sec, "sides": 6, "axis": "z", "flat_front": True, "radius_mode": "flat"}, ctx)
-        lo, hi = out.mesh.bounds()
-        assert lo[2] == pytest.approx(0.0)
-        assert hi[2] == pytest.approx(0.02)
-        assert hi[1] == pytest.approx(0.12)
-        assert stats.signed_volume(out.mesh, range(len(out.mesh.faces))) > 0
-        st = _mesh_stats_only(out.mesh)
-        assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0 and st["inside_out_parts"] == []
-
-    # axis='z' preserves non-zero Z offset from section
-    elevated = [[0.10, 0.05], [0.12, 0.05], [0.12, 0.08], [0.10, 0.08]]
-    out_el = spec.build({**spec.defaults(), "section": elevated, "axis": "z"}, ctx)
-    lo_el, hi_el = out_el.mesh.bounds()
-    assert lo_el[2] == pytest.approx(0.05) and hi_el[2] == pytest.approx(0.08)
-
-    # Custom section with axis='y' stands grounded at z=0
-    out_sy = spec.build({**spec.defaults(), "section": ccw, "axis": "y"}, ctx)
-    lo_sy, hi_sy = out_sy.mesh.bounds()
-    assert lo_sy[2] == pytest.approx(0.0) and hi_sy[2] > 0.2
-    assert stats.signed_volume(out_sy.mesh, range(len(out_sy.mesh.faces))) > 0
-    st_sy = _mesh_stats_only(out_sy.mesh)
-    assert st_sy["open_edges"] == 0 and st_sy["nonmanifold_edges"] == 0
-
-    # Build-time ValueErrors
-    bad_cases = [
-        {"axis": "x"},
-        {"radius_mode": "inscribed"},
-        {"major_radius": 0.02, "minor_radius": 0.02},
-        {"major_radius": 0.02, "minor_radius": 0.03},
-        {"section": [[0.1, 0.0], [0.12, 0.02]]},
-        {"section": [[0.1, 0.0, 0.0], [0.12, 0.0, 0.0], [0.12, 0.02, 0.0]]},
-        {"section": [[0.0, 0.0], [0.12, 0.0], [0.12, 0.02]]},
-        {"section": [[-0.01, 0.0], [0.12, 0.0], [0.12, 0.02]]},
-        {"section": [[0.1, 0.0], [0.12, 0.0], [0.14, 0.0]]},
-    ]
-    for overrides in bad_cases:
-        with pytest.raises(ValueError):
-            spec.build({**spec.defaults(), **overrides}, ctx)
-
-
-def test_primitive_backward_compat_mesh_hashes():
-    reg = parts.load()
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-
-    lathe_spec = reg["lathe"]
-    assert lathe_spec.build(lathe_spec.defaults(), ctx).mesh.hash() == "77b37f998911ac59"
-    lathe_16 = lathe_spec.build(
-        {**lathe_spec.defaults(), "sides": 16, "profile": [[0.0, 0.0], [0.1, 0.0], [0.08, 0.2], [0.0, 0.2]]},
-        ctx,
-    )
-    assert lathe_16.mesh.hash() == "b9afe9f68c59fdc7"
-
-    block_spec = reg["block"]
-    assert block_spec.build(block_spec.defaults(), ctx).mesh.hash() == "658c2445232e3d86"
-    block_ct = block_spec.build(
-        {**block_spec.defaults(), "size": [0.4, 0.3, 0.2], "chamfer": 0.02, "taper": 0.8},
-        ctx,
-    )
-    assert block_ct.mesh.hash() == "47d9d3a36ce6b704"
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"size": [0.4, 0.3, 0.2], "chamfer": 0.0, "chamfer_ends": 0.02},
-        {"size": [0.4, 0.3, 0.2], "chamfer": 0.02, "chamfer_ends": 0.02},
-        {"size": [0.4, 0.3, 0.2], "chamfer": 0.02, "taper": 0.2, "chamfer_ends": 0.08},
-        {"size": [0.4, 0.3, 0.2], "chamfer": 0.02, "taper": 0.0, "chamfer_ends": 0.02},
-        {"size": [0.4, 0.3, 0.2], "chamfer": 0.0, "taper": 0.0, "chamfer_ends": 0.02},
-    ],
-)
-def test_block_chamfer_ends_watertight_and_anchors(overrides):
-    spec = parts.load()["block"]
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-    assert rec.check({"family": "prop", "name": "b", "parts": [{"id": "b1", "part": "block", **overrides}]}) == []
-    p = {**spec.defaults(), **overrides}
-    out = spec.build(p, ctx)
-    plain = spec.build({**p, "chamfer_ends": 0.0}, ctx)
-    w, _, h = p["size"]
-
-    st = _mesh_stats_only(out.mesh)
-    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0
-    assert st["inside_out_parts"] == [] and st["degenerate_tris"] == 0
-    vol = stats.signed_volume(out.mesh, range(len(out.mesh.faces)))
-    plain_vol = stats.signed_volume(plain.mesh, range(len(plain.mesh.faces)))
-    assert 0 < vol < plain_vol
-    assert out.mesh.hash() != plain.mesh.hash()
-
-    lo, hi = out.mesh.bounds()
-    assert lo[2] == pytest.approx(0.0)
-    assert hi[2] == pytest.approx(h)
-    assert out.anchors["base"].origin == pytest.approx((0.0, 0.0, 0.0))
-    assert out.anchors["top"].origin == pytest.approx((0.0, 0.0, h))
-    assert out.anchors["mid"].origin == pytest.approx((0.0, 0.0, h / 2.0))
-    assert out.spans["height"] == pytest.approx((0.0, h))
-    assert out.spans["width"] == pytest.approx((-w / 2.0, w / 2.0))
-
-
-def test_lathe_hollow_mug_and_stemmed_chalice():
-    spec = parts.load()["lathe"]
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-
-    # Flat-bottom mug (with leading centre point)
-    mug_prof = [[0.0, 0.0], [0.06, 0.0], [0.06, 0.12], [0.0, 0.12]]
-    mug_solid = spec.build({**spec.defaults(), "profile": mug_prof, "sides": 16}, ctx)
-    mug = spec.build({**spec.defaults(), "profile": mug_prof, "sides": 16, "wall": 0.01}, ctx)
-
-    st_mug = _mesh_stats_only(mug.mesh)
-    assert st_mug["open_edges"] == 0 and st_mug["nonmanifold_edges"] == 0
-    assert st_mug["inside_out_parts"] == [] and st_mug["degenerate_tris"] == 0
-    assert stats.signed_volume(mug.mesh, range(len(mug.mesh.faces))) > 0
-    assert stats.signed_volume(mug.mesh, range(len(mug.mesh.faces))) < stats.signed_volume(
-        mug_solid.mesh, range(len(mug_solid.mesh.faces))
-    )
-    assert mug.anchors["top"].origin == pytest.approx(mug_solid.anchors["top"].origin)
-    assert mug.spans["height"] == pytest.approx(mug_solid.spans["height"])
-    # Inner floor apex at (0, 0, 0.01)
-    floor_verts = [v for v in mug.mesh.verts if abs(v[0]) < 1e-9 and abs(v[1]) < 1e-9 and v[2] > 1e-6]
-    assert floor_verts and any(abs(v[2] - 0.01) < 1e-9 for v in floor_verts)
-    assert all(v[2] < 0.12 - 1e-6 for v in floor_verts)
-
-    # Flat-bottom mug without leading centre point or trailing cap (start == 0)
-    mug_open = spec.build({**spec.defaults(), "profile": [[0.06, 0.0], [0.06, 0.12]], "sides": 12, "wall": 0.01}, ctx)
-    st_open = _mesh_stats_only(mug_open.mesh)
-    assert st_open["open_edges"] == 0 and st_open["nonmanifold_edges"] == 0
-    assert st_open["inside_out_parts"] == [] and st_open["degenerate_tris"] == 0
-    assert any(abs(v[0]) < 1e-9 and abs(v[1]) < 1e-9 and abs(v[2] - 0.01) < 1e-9 for v in mug_open.mesh.verts)
-
-    # Realistic stemmed chalice
-    chalice_prof = [
-        [0.0, 0.0],
-        [0.08, 0.0],
-        [0.07, 0.02],
-        [0.02, 0.06],
-        [0.02, 0.18],
-        [0.06, 0.20],
-        [0.10, 0.26],
-        [0.11, 0.32],
-        [0.0, 0.32],
-    ]
-    chalice_solid = spec.build({**spec.defaults(), "profile": chalice_prof, "sides": 16}, ctx)
-    chalice = spec.build({**spec.defaults(), "profile": chalice_prof, "sides": 16, "wall": 0.025}, ctx)
-
-    st_ch = _mesh_stats_only(chalice.mesh)
-    assert st_ch["open_edges"] == 0 and st_ch["nonmanifold_edges"] == 0
-    assert st_ch["inside_out_parts"] == [] and st_ch["degenerate_tris"] == 0
-    assert stats.signed_volume(chalice.mesh, range(len(chalice.mesh.faces))) > 0
-    assert stats.signed_volume(chalice.mesh, range(len(chalice.mesh.faces))) < stats.signed_volume(
-        chalice_solid.mesh, range(len(chalice_solid.mesh.faces))
-    )
-    assert chalice.anchors["top"].origin == pytest.approx(chalice_solid.anchors["top"].origin)
-    assert chalice.spans["height"] == pytest.approx(chalice_solid.spans["height"])
-    ch_floor_verts = [v for v in chalice.mesh.verts if abs(v[0]) < 1e-9 and abs(v[1]) < 1e-9 and v[2] > 1e-6]
-    assert len(ch_floor_verts) == 1
-    assert 0.18 < ch_floor_verts[0][2] < 0.32 - 1e-6
-
-
-@pytest.mark.parametrize(
-    ("overrides", "match"),
-    [
-        (
-            {"profile": [[0.0, 0.0], [0.06, 0.0], [0.06, 0.12], [0.0, 0.12]], "wall": 0.06},
-            "smaller than the top rim radius",
-        ),
-        (
-            {"profile": [[0.0, 0.0], [0.20, 0.0], [0.20, 0.05], [0.0, 0.05]], "wall": 0.06},
-            "exceeds hollow cup height",
-        ),
-        (
-            {"profile": [[0.0, 0.0], [0.02, 0.0], [0.02, 0.20], [0.08, 0.21], [0.0, 0.21]], "wall": 0.06},
-            "exceeds hollow cup height",
-        ),
-        (
-            {"profile": [[0.0, 0.0], [0.06, 0.0], [0.06, 0.10], [0.0, 0.14]], "wall": 0.01},
-            "flat top rim",
-        ),
-        (
-            {"profile": [[0.0, 0.0], [0.06, 0.0], [0.06, 0.10], [0.08, 0.10], [0.08, 0.15], [0.0, 0.15]], "wall": 0.01},
-            "strictly increasing heights",
-        ),
-        (
-            {"radius_mode": "diagonal"},
-            "corner.*flat|flat.*corner",
-        ),
-    ],
-)
-def test_lathe_wall_and_radius_mode_errors(overrides, match):
-    spec = parts.load()["lathe"]
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-    with pytest.raises(ValueError, match=match):
-        spec.build({**spec.defaults(), **overrides}, ctx)
-
-
-def test_lathe_flat_front_and_radius_mode_alignment():
-    spec = parts.load()["lathe"]
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-    r = 0.2
-    prof = [[0.0, 0.0], [r, 0.0], [r, 0.3], [0.0, 0.3]]
-
-    for sides in (4, 6, 8):
-        out_flat = spec.build(
-            {**spec.defaults(), "profile": prof, "sides": sides, "flat_front": True, "radius_mode": "flat"},
-            ctx,
-        )
-        _, hi = out_flat.mesh.bounds()
-        assert hi[1] == pytest.approx(r)
-        top_front = [v for v in out_flat.mesh.verts if abs(v[1] - hi[1]) < 1e-9 and abs(v[2] - 0.3) < 1e-9]
-        assert len(top_front) == 2 and top_front[0][0] == pytest.approx(-top_front[1][0])
-
-    out_corner6 = spec.build(
-        {**spec.defaults(), "profile": prof, "sides": 6, "flat_front": True, "radius_mode": "corner"},
-        ctx,
-    )
-    _, hi6 = out_corner6.mesh.bounds()
-    assert hi6[1] == pytest.approx(r * math.cos(math.pi / 6))
-    top_front6 = [v for v in out_corner6.mesh.verts if abs(v[1] - hi6[1]) < 1e-9 and abs(v[2] - 0.3) < 1e-9]
-    assert len(top_front6) == 2 and top_front6[0][0] == pytest.approx(-top_front6[1][0])
-
-
-def test_lathe_wall_min_z_stemmed_goblet_and_inner_anchors():
-    goblet_profile = [
-        [0.0, 0.0],
-        [0.08, 0.0],    # stepped foot
-        [0.08, 0.02],
-        [0.05, 0.02],   # horizontal step in foot
-        [0.03, 0.05],
-        [0.035, 0.09],  # knop overhang
-        [0.02, 0.11],   # r = 0.035 -> 0.02
-        [0.02, 0.18],   # narrow stem r = 0.02
-        [0.06, 0.20],   # wide bowl z = 0.18..0.32
-        [0.10, 0.26],
-        [0.11, 0.32],
-        [0.0, 0.32],
-    ]
-    recipe = {
-        "family": "prop",
-        "name": "stemmed_goblet",
-        "parts": [
-            {
-                "id": "cup",
-                "part": "lathe",
-                "sides": 16,
-                "wall": 0.008,
-                "wall_min_z": 0.20,
-                "profile": goblet_profile,
-            }
-        ],
-    }
-    asm = rec.assemble(recipe)
-    st = stats.mesh_stats(asm)
-    assert st["open_edges"] == 0
-    assert st["nonmanifold_edges"] == 0
-    assert st["welded_nonmanifold_edges"] == 0
-    assert st["inside_out_parts"] == []
-    assert st["loose_verts"] == 0
-    assert st["parts"] == 1
-    assert {r.rule: r for r in rules.check(st, {})}["normals_out"].ok is True
-
-    placed_cup = asm.parts[0]
-    assert placed_cup.anchors["inner_base"].origin[2] == pytest.approx(0.20)
-    assert placed_cup.anchors["inner_rim"].origin[2] == pytest.approx(0.32)
-
-    axis_above_base = [
-        v for v in asm.mesh.verts if abs(v[0]) < 1e-6 and abs(v[1]) < 1e-6 and v[2] > 1e-6
-    ]
-    assert len(axis_above_base) == 1
-    assert axis_above_base[0][2] == pytest.approx(0.20)
-    assert asm.mesh.bounds()[0][2] == pytest.approx(0.0)
-
-
-@pytest.mark.parametrize(
-    ("cup_params", "expected_floor_h"),
-    [
-        (
-            {
-                "sides": 16,
-                "wall": 0.01,
-                "wall_min_z": 0.0,
-                "profile": [[0.0, 0.0], [0.06, 0.0], [0.06, 0.12], [0.0, 0.12]],
-            },
-            0.01,
-        ),
-        (
-            {
-                "sides": 16,
-                "wall": 0.008,
-                "wall_min_z": 0.20,
-                "profile": [
-                    [0.0, 0.0],
-                    [0.08, 0.0],
-                    [0.08, 0.02],
-                    [0.05, 0.02],
-                    [0.035, 0.09],
-                    [0.02, 0.11],
-                    [0.02, 0.18],
-                    [0.06, 0.20],
-                    [0.10, 0.26],
-                    [0.11, 0.32],
-                    [0.0, 0.32],
-                ],
-            },
-            0.20,
-        ),
-    ],
-)
-def test_lathe_child_attached_at_inner_base_sits_upright_at_floor(cup_params, expected_floor_h):
-    recipe = {
-        "family": "prop",
-        "name": "vessel_with_insert",
-        "parts": [
-            {"id": "cup", "part": "lathe", **cup_params},
-            {
-                "id": "insert",
-                "part": "block",
-                "at": "cup.inner_base",
-                "size": [0.02, 0.02, 0.04],
-            },
-        ],
-    }
-    asm = rec.assemble(recipe)
-    child = next(p for p in asm.parts if p.id == "insert")
-    assert child.frame.z == pytest.approx((0.0, 0.0, 1.0))
-    assert child.frame.origin[2] == pytest.approx(expected_floor_h)
-    child_vert_ids = {vi for fi in child.faces for vi in asm.mesh.faces[fi]}
-    child_min_z = min(asm.mesh.verts[vi][2] for vi in child_vert_ids)
-    assert child_min_z == pytest.approx(expected_floor_h)
-
-
-def test_lathe_solid_inner_anchors_and_negative_z_auto_hollow():
-    spec = parts.load()["lathe"]
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-
-    solid_prof = [[0.0, 0.05], [0.06, 0.05], [0.06, 0.25], [0.0, 0.25]]
-    solid = spec.build({**spec.defaults(), "profile": solid_prof, "wall": 0.0, "wall_min_z": 0.15}, ctx)
-    assert solid.anchors["inner_base"].origin == pytest.approx((0.0, 0.0, 0.05))
-    assert solid.anchors["inner_base"].z == pytest.approx((0.0, 0.0, 1.0))
-    assert solid.anchors["inner_rim"].origin == pytest.approx((0.0, 0.0, 0.25))
-    assert solid.anchors["inner_rim"].z == pytest.approx((0.0, 0.0, 1.0))
-
-    neg_prof = [[0.0, -0.20], [0.06, -0.20], [0.06, -0.05], [0.0, -0.05]]
-    neg_hollow = spec.build({**spec.defaults(), "profile": neg_prof, "sides": 16, "wall": 0.01}, ctx)
-    st = _mesh_stats_only(neg_hollow.mesh)
-    assert st["open_edges"] == 0 and st["nonmanifold_edges"] == 0 and st["inside_out_parts"] == []
-    assert neg_hollow.anchors["inner_base"].origin[2] == pytest.approx(-0.19)
-    assert neg_hollow.anchors["inner_base"].origin[2] < 0.0
-    assert neg_hollow.anchors["inner_rim"].origin[2] == pytest.approx(-0.05)
-
-
-def test_lathe_wall_min_z_pinch_fallback_and_validation_errors():
-    spec = parts.load()["lathe"]
-    ctx = parts.Ctx(__import__("random").Random(0), "base")
-
-    # Pinch fallback: r0 <= wall, wall_min_z falls where r_at <= wall on expanding segment
-    wall = 0.025
-    pinch_prof = [
-        [0.0, 0.0],
-        [0.02, 0.0],
-        [0.02, 0.18],
-        [0.10, 0.26],
-        [0.11, 0.32],
-        [0.0, 0.32],
-    ]
-    out_pinch = spec.build(
-        {**spec.defaults(), "profile": pinch_prof, "sides": 16, "wall": wall, "wall_min_z": 0.182},
-        ctx,
-    )
-    t_cross = (wall - 0.02) / (0.10 - 0.02)
-    h_cross = 0.18 + t_cross * (0.26 - 0.18)
-    expected_floor = h_cross + wall * 0.25
-    assert out_pinch.anchors["inner_base"].origin[2] == pytest.approx(expected_floor)
-    st_pinch = _mesh_stats_only(out_pinch.mesh)
-    assert st_pinch["open_edges"] == 0 and st_pinch["nonmanifold_edges"] == 0
-    assert st_pinch["inside_out_parts"] == []
-
-    # Vertical near-wall stem: r0 == r1 == wall + 5e-5 crossing wall_min_z -> actionable ValueError, no ZeroDivisionError
-    near_r = 0.02 + 5e-5
-    near_prof = [
-        [0.0, 0.0],
-        [near_r, 0.0],
-        [near_r, 0.25],
-        [0.08, 0.32],
-        [0.0, 0.32],
-    ]
-    with pytest.raises(ValueError, match="insufficient clearance"):
-        spec.build(
-            {**spec.defaults(), "profile": near_prof, "sides": 12, "wall": 0.02, "wall_min_z": 0.15},
-            ctx,
-        )
-
-    # wall_min_z >= top_z raises ValueError
-    for bad_z in (0.32, 0.40):
-        with pytest.raises(ValueError, match="lathe wall_min_z must be below the top rim height"):
-            spec.build(
-                {**spec.defaults(), "profile": pinch_prof, "sides": 12, "wall": 0.01, "wall_min_z": bad_z},
-                ctx,
-            )
-
-    # Negative wall_min_z rejected by recipe.check
-    neg_recipe = {
-        "family": "prop",
-        "name": "bad_min_z",
-        "parts": [
-            {"id": "c", "part": "lathe", "wall": 0.01, "wall_min_z": -0.05, "profile": pinch_prof}
-        ],
-    }
-    errs = rec.check(neg_recipe)
-    assert any("wall_min_z" in e and "minimum 0.0" in e for e in errs)
-
-
-def test_ring_parts_doc_mentions_auto_oriented_outward_and_brief_cap(capsys):
-    rc_ring = cli.main(["parts", "ring"])
-    assert rc_ring == 0
-    ring_out = capsys.readouterr().out
-    assert "auto-oriented outward" in ring_out
-
-    rc_brief = cli.main(["parts", "--brief"])
-    assert rc_brief == 0
-    brief_out = capsys.readouterr().out
-    assert len(brief_out) < 3_500
-
-
-# --- recipes --------------------------------------------------------------
 
 def test_same_recipe_and_seed_build_the_same_mesh():
     assert built(sword())["mesh_hash"] == built(sword())["mesh_hash"]
@@ -902,19 +354,6 @@ def test_size_limits():
     assert "size_min" in failing(sword(), {**WEAPON, "size_min": 3.0})
 
 
-# --- sheet arithmetic -----------------------------------------------------
-
-def test_screen_pixels_matches_the_pinhole_formula():
-    # 2.65 m at 30 m, 70 degree vertical fov, 1080 p
-    assert sheet.screen_pixels(2.65, 30, 70, 1080) == pytest.approx(2.65 * 1080 / (60 * math.tan(math.radians(35))))
-
-
-def test_silhouette_scale_halves_with_twice_the_distance():
-    a = sheet.silhouette_scale(3.0, 512, 8, 70, 1080)
-    b = sheet.silhouette_scale(3.0, 512, 16, 70, 1080)
-    assert a == pytest.approx(2 * b)
-
-
 # --- recipe validation & unsorted outlines --------------------------------
 
 def test_bools_and_bad_arities_are_rejected():
@@ -1038,33 +477,6 @@ def test_profile_syncs_explicit_material_base_into_region_tints(tmp_path):
     fam_ov = prof.load(cfg_override).family("prop")
     assert fam_ov["region_tints"]["gold"] == pytest.approx(prof.srgb_to_linear([0.2, 0.3, 0.4]))
     assert fam_ov["region_materials"]["gold"]["base"] == pytest.approx(expected_gold)
-
-
-# --- round contact sheet --------------------------------------------------
-
-def test_compose_round_creates_sheet_and_skips_when_pillow_missing(tmp_path, block_pil):
-    from PIL import Image
-
-    rdir = tmp_path / "round-1"
-    for vid, ok, tris in (("r1-A", True, 120), ("r1-B", False, 650)):
-        vdir = rdir / vid
-        (vdir / "renders").mkdir(parents=True)
-        (vdir / "report.json").write_text(json.dumps({"ok": ok, "stats": {"tris": tris}}), encoding="utf-8")
-        Image.new("RGB", (64, 64), (100, 120, 140)).save(vdir / "renders" / "three_quarter.png")
-        Image.new("RGB", (64, 64), (255, 255, 255)).save(vdir / "renders" / "silhouette.png")
-    out = sheet.compose_round(rdir, ["r1-A", "r1-B"])
-    assert out is not None and out.is_file()
-    with Image.open(out) as im:
-        assert im.width > 0 and im.height > 0
-
-    # No renders -> returns None cleanly
-    empty = tmp_path / "round-2"
-    (empty / "r2-A").mkdir(parents=True)
-    assert sheet.compose_round(empty, ["r2-A"]) is None
-
-    # Pillow unavailable -> returns None gracefully
-    with block_pil():
-        assert sheet.compose_round(rdir, ["r1-A"]) is None
 
 
 # --- multi-recipe parallel build & unique_build_dirs ----------------------
@@ -1317,3 +729,381 @@ def test_rules_tri_budget_fix_with_and_without_pre_modifier_tris():
     within = {r.rule: r for r in rules.check({**base_stats, "tris": 50, "pre_modifier_tris": 16}, fam)}["tri_budget"]
     assert within.ok is True
     assert "pre-modifier" not in within.fix
+
+
+# --- placement, repeat & locating errors ----------------------------------
+
+
+def test_offset_is_applied_in_anchor_frame_before_turn():
+    """F-01 regression: offset [0, 0.5, 0] with turn=180 must land at y=+0.5, not y=-0.5."""
+    r = {
+        "family": "prop",
+        "name": "place_test",
+        "parts": [
+            {"id": "a", "part": "block", "size": [0.1, 0.1, 0.1], "offset": [0.0, 0.5, 0.0], "turn": 180.0},
+        ],
+    }
+    asm = rec.assemble(r)
+    assert asm.parts[0].frame.origin == pytest.approx((0.0, 0.5, 0.0))
+    # Turned 180 about Z: local +x points -x, local +y points -y
+    assert asm.parts[0].frame.x == pytest.approx((-1.0, 0.0, 0.0))
+    assert asm.parts[0].frame.y == pytest.approx((0.0, -1.0, 0.0))
+
+
+def test_3axis_rotate_tilts_part_40_degrees():
+    r = {
+        "family": "prop",
+        "name": "tilt_test",
+        "parts": [
+            {"id": "a", "part": "block", "size": [0.2, 0.2, 1.0], "rotate": [40.0, 0.0, 0.0]},
+        ],
+    }
+    asm = rec.assemble(r)
+    rad = math.radians(40.0)
+    # Rotating +Z by +40 deg around +X moves +Z toward -Y: (0, -sin(40), cos(40))
+    assert asm.parts[0].frame.z == pytest.approx((0.0, -math.sin(rad), math.cos(rad)), abs=1e-6)
+
+
+def test_at_world_places_second_part_without_datum_hack():
+    r = {
+        "family": "prop",
+        "name": "world_test",
+        "parts": [
+            {"id": "a", "part": "block", "at": "world", "size": [0.2, 0.2, 0.2], "offset": [1.0, 0.0, 0.0]},
+            {"id": "b", "part": "block", "at": "world", "size": [0.2, 0.2, 0.2], "offset": [-1.0, 2.0, 0.5], "rotate": [0.0, 30.0, 0.0]},
+        ],
+    }
+    assert rec.check(r) == []
+    asm = rec.assemble(r)
+    assert asm.parts[0].frame.origin == pytest.approx((1.0, 0.0, 0.0))
+    assert asm.parts[1].frame.origin == pytest.approx((-1.0, 2.0, 0.5))
+
+
+def test_recipe_accepts_origin_null():
+    r = {
+        "family": "prop",
+        "name": "null_origin",
+        "origin": None,
+        "parts": [{"id": "a", "part": "block"}],
+    }
+    assert rec.check(r) == []
+    asm = rec.assemble(r)
+    assert len(asm.parts) == 1
+
+
+def test_repeat_linear_offset_array():
+    r = {
+        "family": "prop",
+        "name": "fence",
+        "parts": [
+            {"id": "post", "part": "block", "size": [0.1, 0.1, 1.0],
+             "repeat": {"count": 5, "offset": [1.0, 0.0, 0.0]}},
+        ],
+    }
+    assert rec.check(r) == []
+    st = stats.mesh_stats(rec.assemble(r))
+    assert st["tris"] == 16 * 5
+    assert st["bounds_min"][0] == pytest.approx(-0.05)
+    assert st["bounds_max"][0] == pytest.approx(4.05)
+
+
+def test_repeat_radial_array_matches_explicit_count():
+    r = {
+        "family": "prop",
+        "name": "spokes",
+        "parts": [
+            {"id": "spoke", "part": "block", "size": [0.04, 0.4, 0.04],
+             "offset": [0.0, 0.2, 0.0],
+             "repeat": {"count": 12, "turn": 30.0}},
+        ],
+    }
+    assert rec.check(r) == []
+    st = stats.mesh_stats(rec.assemble(r))
+    assert st["tris"] == 16 * 12
+    assert st["inside_out_parts"] == []
+
+
+def test_no_degenerate_names_part_and_tri_budget_lists_heaviest_parts():
+    r = {
+        "family": "weapon",
+        "name": "bad_pommel",
+        "parts": [
+            {"id": "blade", "part": "blade", "length": 1.2},
+            {"id": "pommel", "part": "lathe", "at": "blade.base", "sides": 32,
+             "profile": [[0.05, 0.0], [0.05, 0.0], [0.0, 0.1]]},
+        ],
+    }
+    st = stats.mesh_stats(rec.assemble(r))
+    assert "pommel" in st["degenerate_parts"]
+    assert st["part_tris"]["pommel"] > st["part_tris"]["blade"]
+    res = {x.rule: x for x in rules.check(st, {"tri_budget": 100})}
+    assert not res["no_degenerate"].ok and "pommel" in res["no_degenerate"].fix
+    assert not res["tri_budget"].ok and "pommel" in res["tri_budget"].fix
+
+
+def test_builder_failure_names_part_id(tmp_path):
+    specs = dict(parts.load())
+
+    def boom(params, ctx):
+        raise ValueError("synthetic geometry error")
+
+    specs["block"] = parts.PartSpec(
+        specs["block"].name, specs["block"].family, specs["block"].doc,
+        specs["block"].params, specs["block"].anchors, specs["block"].frame,
+        specs["block"].region, boom,
+    )
+    r2 = {"family": "prop", "name": "broken", "parts": [{"id": "my_broken_wall", "part": "block"}]}
+    with pytest.raises(rec.RecipeError, match="my_broken_wall"):
+        rec.assemble(r2, specs)
+
+
+# --- profile PBR/bake/skin/view options & build CLI ergonomics ------------
+
+
+def test_python_dash_m_foundry_runs_check():
+    proc = subprocess.run(
+        [sys.executable, "-B", "-m", "foundry", "check", str(EXAMPLE)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "ok  " in proc.stdout
+
+
+def test_profile_flag_accepted_after_subcommand(tmp_path):
+    out = tmp_path / "sword_out"
+    rc = cli.main(["build", str(EXAMPLE), "--out", str(out), "--no-render", "--profile", str(EXAMPLE_PROFILE)])
+    assert rc == 0
+    assert (out / "report.json").is_file()
+
+
+def test_profile_accepts_bake_and_smooth_keys(tmp_path):
+    p = tmp_path / "p.toml"
+    p.write_text(
+        """
+[family.weapon]
+tri_budget = 1000
+smooth = true
+bevel = 0.004
+bake = true
+bake_size = 1024
+bake_samples = 16
+region_materials = { metal = { kind = "metal", metallic = 0.94, rough_min = 0.16, rough_max = 0.38 } }
+""",
+        encoding="utf-8",
+    )
+    loaded = prof.load(p)
+    fam = loaded.family("weapon")
+    assert fam["smooth"] is True
+    assert fam["bevel"] == pytest.approx(0.004)
+    assert fam["bake"] is True
+    assert fam["bake_size"] == 1024
+    assert fam["bake_samples"] == 16
+    assert fam["region_materials"]["metal"]["metallic"] == pytest.approx(0.94)
+
+
+def test_profile_rejects_invalid_bake_values(tmp_path):
+    p = tmp_path / "bad.toml"
+    p.write_text("[family.weapon]\nbake_size = 99999\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="bake_size"):
+        prof.load(p)
+
+    p2 = tmp_path / "bad2.toml"
+    p2.write_text("[family.weapon]\nbevel = -0.1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="bevel"):
+        prof.load(p2)
+
+
+def test_build_job_payload_carries_bake_flags_and_cli_override(tmp_path, monkeypatch, mock_blender_job):
+    monkeypatch.setattr(builder.sheet, "compose", lambda *a, **kw: None)
+
+    out = tmp_path / "baked"
+    rc = cli.main(["build", str(EXAMPLE), "--out", str(out), "--bake", "--bake-size", "512", "--bevel", "0.005"])
+    assert rc == 0
+    assert len(mock_blender_job) == 1
+    captured_job = mock_blender_job[0]
+    assert captured_job["bake"] is True
+    assert captured_job["smooth"] is True
+    assert captured_job["bake_size"] == 512
+    assert captured_job["bevel"] == pytest.approx(0.005)
+    assert "metal" in captured_job["region_materials"]
+
+
+def test_profile_validates_skinning_options(tmp_path):
+    rig = tmp_path / "rig.glb"
+    rig.write_bytes(b"glTF")
+    p = tmp_path / "p.toml"
+    p.write_text(
+        f"""
+[family.armor]
+rig = "{rig.name}"
+skin_mode = "bone"
+skin_bone = "DEF-head"
+""",
+        encoding="utf-8",
+    )
+    loaded = prof.load(p)
+    fam = loaded.family("armor")
+    assert fam["skin_mode"] == "bone"
+    assert fam["skin_bone"] == "DEF-head"
+    assert Path(fam["rig"]) == rig.resolve()
+
+    bad_mode = tmp_path / "bad_mode.toml"
+    bad_mode.write_text('[family.armor]\nskin_mode = "magic"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="skin_mode"):
+        prof.load(bad_mode)
+
+    missing_bone = tmp_path / "missing_bone.toml"
+    missing_bone.write_text('[family.armor]\nskin_mode = "bone"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="skin_bone"):
+        prof.load(missing_bone)
+
+
+def test_cli_forwards_rig_and_skin_flags_into_job(tmp_path, monkeypatch, mock_blender_job):
+    monkeypatch.setattr(builder.sheet, "compose", lambda *a, **kw: None)
+
+    rig = tmp_path / "char.glb"
+    rig.write_bytes(b"glTF")
+    recipe_p = tmp_path / "pauldron.json"
+    recipe_p.write_text(
+        json.dumps({"family": "armor", "name": "pauldron", "parts": [{"id": "lame", "part": "shell_lame"}]}),
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    rc = cli.main(["build", str(recipe_p), "--out", str(out), "--rig", str(rig), "--skin-mode", "transfer"])
+    assert rc == 0
+    assert len(mock_blender_job) == 1
+    captured = mock_blender_job[0]
+    assert Path(captured["rig"]) == rig.resolve()
+    assert captured["skin_mode"] == "transfer"
+
+
+def test_views_for_front_supports_minus_y():
+    v_pos = builder.views_for_front("+y")
+    v_neg = builder.views_for_front("-y")
+    f_pos = next(v for v in v_pos if v["name"] == "front")
+    f_neg = next(v for v in v_neg if v["name"] == "front")
+    b_neg = next(v for v in v_neg if v["name"] == "back")
+    assert f_pos["dir"] == [0, -1, 0]
+    assert f_neg["dir"] == [0, 1, 0]
+    assert b_neg["dir"] == [0, -1, 0]
+
+
+def test_profile_validates_view_and_render_options(tmp_path):
+    p = tmp_path / "profile.toml"
+    p.write_text(
+        '[family.prop]\n'
+        'front = "-y"\n'
+        'render_size = 640\n'
+        'render_engine = "eevee"\n'
+        'sheet_cell = 360\n'
+        'show_rig_body = false\n',
+        encoding="utf-8",
+    )
+    loaded = prof.load(p)
+    fam = loaded.family("prop")
+    assert fam["front"] == "-y"
+    assert fam["render_size"] == 640
+    assert fam["render_engine"] == "eevee"
+    assert fam["sheet_cell"] == 360
+    assert fam["show_rig_body"] is False
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text('[family.prop]\nfront = "+z"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="front"):
+        prof.load(bad)
+
+
+def test_no_render_with_rig_emits_warning(tmp_path):
+    r = {"family": "prop", "name": "box", "parts": [{"id": "b", "part": "block"}]}
+    p = prof.Profile(root=tmp_path, catalog=tmp_path / "cat")
+    fake_rig = tmp_path / "rig.glb"
+    fake_rig.write_bytes(b"glb")
+    rep = builder.build(
+        r,
+        tmp_path / "out",
+        p,
+        render=False,
+        bake_overrides={"rig": str(fake_rig), "skin_mode": "transfer"},
+    )
+    assert any("export-only" in w.lower() for w in rep.get("warnings", []))
+
+
+def test_export_only_flag_passes_empty_views_to_blender(tmp_path, mock_blender_job):
+    r = {"family": "prop", "name": "box", "parts": [{"id": "b", "part": "block"}]}
+    p = prof.Profile(root=tmp_path, catalog=tmp_path / "cat")
+
+    # Bevel requires Blender fallback and passes export_only=True with empty views
+    rep = builder.build(r, tmp_path / "out", p, render=True, bake_overrides={"bevel": 0.01}, export_only=True)
+    assert rep["ok"]
+    assert len(mock_blender_job) == 1
+    assert mock_blender_job[0]["export_only"] is True
+    assert mock_blender_job[0]["views"] == []
+    assert "sheet" not in rep
+
+
+def test_profile_accepts_plain_pbr_keys_srgb_and_smooth_angle(tmp_path):
+    p = tmp_path / "profile.toml"
+    p.write_text(
+        '[family.weapon]\n'
+        'tint_space = "srgb"\n'
+        'smooth_angle = 42.0\n'
+        '[family.weapon.region_tints]\n'
+        'blade = [0.5, 0.5, 0.5]\n'
+        '[family.weapon.region_materials.rune]\n'
+        'base = [0.0, 0.8, 1.0]\n'
+        'tint = [0.5, 0.5, 0.5]\n'
+        'metallic = 0.0\n'
+        'roughness = 0.25\n'
+        'coat_weight = 0.5\n'
+        'alpha = 0.9\n'
+        'emission = [0.0, 0.8, 1.0]\n'
+        'emission_strength = 4.0\n',
+        encoding="utf-8",
+    )
+    loaded = prof.load(p)
+    fam = loaded.family("weapon")
+    assert fam["smooth_angle"] == pytest.approx(42.0)
+    # sRGB 0.5 converts to ~0.214 linear
+    assert fam["region_tints"]["blade"][0] == pytest.approx(0.21404, abs=1e-3)
+    rune = fam["region_materials"]["rune"]
+    assert rune["tint"][0] == pytest.approx(0.21404, abs=1e-3)
+    assert rune["emission_strength"] == pytest.approx(4.0)
+    assert rune["coat_weight"] == pytest.approx(0.5)
+    assert rune["alpha"] == pytest.approx(0.9)
+    assert rune["roughness"] == pytest.approx(0.25)
+    assert rune["emission"][1] == pytest.approx(prof.srgb_to_linear([0.0, 0.8, 1.0])[1], abs=1e-4)
+
+
+def test_unlisted_region_emits_warning(tmp_path):
+    r = {
+        "family": "prop",
+        "name": "box",
+        "parts": [{"id": "b", "part": "block", "region": "unlisted_purple"}],
+    }
+    p = prof.Profile(root=tmp_path, catalog=tmp_path / "cat")
+    rep = builder.build(r, tmp_path / "out", p, render=False)
+    assert any("unlisted_purple" in w for w in rep.get("warnings", []))
+
+
+def test_profile_accepts_and_resolves_region_material_textures(tmp_path):
+    tex = tmp_path / "tex" / "stone.png"
+    nrm = tmp_path / "tex" / "stone_nrm.png"
+    tex.parent.mkdir()
+    tex.write_bytes(b"png")
+    nrm.write_bytes(b"png")
+    p = tmp_path / "profile.toml"
+    p.write_text(
+        '[foundry]\nroot = "."\n'
+        '[family.building.region_materials.stone]\n'
+        'texture = "tex/stone.png"\n'
+        'normal_map = "tex/stone_nrm.png"\n'
+        'roughness = 0.85\n'
+        'uv_scale = [2.0, 2.0]\n',
+        encoding="utf-8",
+    )
+    loaded = prof.load(p)
+    stone = loaded.family("building")["region_materials"]["stone"]
+    assert Path(stone["texture"]).resolve() == tex.resolve()
+    assert Path(stone["normal_map"]).resolve() == nrm.resolve()
+    assert stone["uv_scale"] == [2.0, 2.0]

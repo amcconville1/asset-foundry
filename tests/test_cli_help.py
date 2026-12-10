@@ -242,3 +242,52 @@ def test_guide_warns_profile_bevel_multiplies_tris(capsys):
         out = capsys.readouterr().out
         assert "4-5x tris" in out, f"guide topic {topic!r} missing '4-5x tris' bevel warning"
         assert "prefer part" in out, f"guide topic {topic!r} missing 'prefer part' bevel guidance"
+
+
+@pytest.mark.parametrize(
+    ("topic", "tokens"),
+    [
+        (
+            "all",
+            (
+                "parts_path",
+                "region_materials",
+                "export-only",
+                "rig",
+                "anim",
+                "rotate",
+                "world",
+                "tint_space",
+                'Param("width", 1.0, "metres"',
+                "length/norm",
+                "texture",
+                "normal_map",
+                "foundry assemble",
+                "repeat",
+                "hide_regions",
+                "exclude_bones",
+                "recipe",
+                "--still-frame",
+                "tube_spline",
+                "displaced_blob",
+                "mesh.colors",
+                "alpha_mode",
+                "double_sided",
+                "tint",
+                "--mockup",
+                "foundry compare",
+                "bone_map",
+                "foundry lineup",
+                "foundry diff",
+            ),
+        ),
+        ("props", ("foundry lineup", "foundry diff")),
+    ],
+)
+def test_guide_topic_documents_expected_features(capsys, topic, tokens):
+    argv = ["guide"] if topic == "all" else ["guide", topic]
+    rc = cli.main(argv)
+    assert rc == 0
+    out = capsys.readouterr().out
+    for token in tokens:
+        assert token in out, f"guide topic {topic!r} missing {token!r}"
