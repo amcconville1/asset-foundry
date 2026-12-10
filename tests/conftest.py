@@ -34,7 +34,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     skip_missing = pytest.mark.skip(reason="Blender not installed")
 
     for item in items:
-        if "blender" not in item.keywords:
+        if item.get_closest_marker("blender") is None:
             continue
         if not run_blender:
             item.add_marker(skip_opt_in)
