@@ -39,11 +39,11 @@ def auto_elbow_pole(
     fwd_y = float(hand_c[1])
     up_z = float(hand_c[2])
 
-    t_y = max(0.0, min(1.0, (fwd_y + 0.05) / 0.15))
+    t_y = max(0.0, min(1.0, (fwd_y + 0.12) / 0.22))
     t_x = (
-        max(0.0, min(1.0, (inward_x + 0.24) / 0.44))
+        max(0.0, min(1.0, (inward_x + 0.24) / 0.50))
         if two_handed
-        else max(0.0, min(1.0, (inward_x + 0.14) / 0.34))
+        else max(0.0, min(1.0, (inward_x + 0.14) / 0.40))
     )
     t = t_x * t_y
     if t <= 0.0:
@@ -51,9 +51,43 @@ def auto_elbow_pole(
 
     x_sign = -1.0 if side == "L" else 1.0
     target_z = min(1.12, max(0.88, up_z - 0.05))
-    pole_y = -0.55 + t * 0.65
+    pole_y = -0.55 + t * 0.90
     pole_z = 1.15 + t * (target_z - 1.15)
     return [round(x_sign * 0.55, 4), round(pole_y, 4), round(pole_z, 4)]
+
+
+def clamp_arm_hand_char(
+    side: str,
+    sh_c: list[float] | tuple[float, ...],
+    hand_c: list[float] | tuple[float, ...],
+    reach: float,
+) -> list[float]:
+    """Clamp an over-reaching character-space hand target, biasing cross-body over-reach forward around the chest."""
+    if side not in ("L", "R"):
+        raise ValueError(f"unknown arm side {side!r}; use 'L' or 'R'")
+    v = [float(hand_c[i]) - float(sh_c[i]) for i in range(3)]
+    d = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if d <= 1e-6 or reach <= 1e-6:
+        return [round(float(c), 4) for c in hand_c]
+
+    inward_x = float(hand_c[0]) if side == "L" else -float(hand_c[0])
+    fwd_y = float(hand_c[1])
+    t_over = max(0.0, min(1.0, (d - reach * 0.95) / (reach * 0.10)))
+    t_cross = max(0.0, min(1.0, (inward_x + 0.04) / 0.24))
+    t_fwd = max(0.0, min(1.0, (fwd_y + 0.08) / 0.10))
+    w = t_over * t_cross * t_fwd
+    lim = reach * (0.985 - 0.065 * w)
+
+    if d <= lim and w <= 0.0:
+        return [round(float(c), 4) for c in hand_c]
+
+    x_sign = -1.0 if side == "L" else 1.0
+    v_adj = [v[0] + x_sign * 0.14 * w, v[1] + 0.28 * w, v[2]]
+    d_adj = math.sqrt(v_adj[0] * v_adj[0] + v_adj[1] * v_adj[1] + v_adj[2] * v_adj[2])
+    if d_adj <= 1e-6:
+        return [round(float(c), 4) for c in hand_c]
+    r_eff = min(d, lim)
+    return [round(float(sh_c[i]) + v_adj[i] / d_adj * r_eff, 4) for i in range(3)]
 
 
 def resolve_arm_pole_char(

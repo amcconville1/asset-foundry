@@ -75,6 +75,11 @@ def test_auto_elbow_pole_behavior_symmetry_and_validation():
     assert p_l[0] == -0.55
     assert p_l[1] > 0.0
 
+    # Deep cross-body two-handed left hand sweeps strongly forward (>= +0.30)
+    p_l_deep = anim_spec.auto_elbow_pole("L", [0.26, 0.20, 0.92], two_handed=True)
+    assert p_l_deep[0] == -0.55
+    assert p_l_deep[1] >= 0.30
+
     # Right cross-body symmetry
     p_r = anim_spec.auto_elbow_pole("R", [-0.15, 0.20, 1.05], two_handed=False)
     assert p_r[0] == 0.55
@@ -124,6 +129,100 @@ def test_resolve_arm_pole_char_precedence_and_carry():
     assert pole == anim_spec.auto_elbow_pole("L", hand_cross, two_handed=True)
     assert pole[1] > 0.0
     assert use_carry is True
+
+
+def _solve_2bone_elbow(
+    sh: tuple[float, float, float] | list[float],
+    hand: tuple[float, float, float] | list[float],
+    pole: tuple[float, float, float] | list[float],
+    l1: float,
+    l2: float,
+) -> list[float]:
+    """Analytic 2-bone IK elbow position in character space."""
+    dv = [hand[i] - sh[i] for i in range(3)]
+    d = math.sqrt(dv[0] ** 2 + dv[1] ** 2 + dv[2] ** 2)
+    u = [c / d for c in dv]
+    d_eff = max(abs(l1 - l2) + 1e-6, min(l1 + l2 - 1e-6, d))
+    a = (l1 * l1 + d_eff * d_eff - l2 * l2) / (2.0 * d_eff)
+    h = math.sqrt(max(0.0, l1 * l1 - a * a))
+
+    pv = [pole[i] - sh[i] for i in range(3)]
+    p_dot_u = pv[0] * u[0] + pv[1] * u[1] + pv[2] * u[2]
+    p_perp = [pv[i] - p_dot_u * u[i] for i in range(3)]
+    p_len = math.sqrt(p_perp[0] ** 2 + p_perp[1] ** 2 + p_perp[2] ** 2)
+    n = [c / p_len for c in p_perp]
+    return [sh[i] + a * u[i] + h * n[i] for i in range(3)]
+
+
+def test_clamp_arm_hand_char_in_reach_neutral_cross_body_symmetry_and_validation():
+    l1 = humanoid.DEFAULT_PROPORTIONS["upper_arm"]
+    l2 = humanoid.DEFAULT_PROPORTIONS["lower_arm"]
+    reach = l1 + l2  # 0.59
+
+    # Zero side-effects on in-reach poses (d <= 0.95 * reach)
+    sh_walk = (-0.22, 0.04, 1.44)
+    hand_chest = (0.0, 0.10, 1.20)
+    assert _dist3(sh_walk, hand_chest) < 0.95 * reach
+    assert anim_spec.clamp_arm_hand_char("L", sh_walk, hand_chest, reach) == [0.0, 0.1, 1.2]
+
+    hand_2h_in = (0.10, 0.22, 1.15)
+    assert _dist3(sh_walk, hand_2h_in) < 0.95 * reach
+    assert anim_spec.clamp_arm_hand_char("L", sh_walk, hand_2h_in, reach) == [0.1, 0.22, 1.15]
+
+    # Neutral side over-reach clamps radially to exact 0.985 * reach
+    hand_side = (-0.90, 0.10, 1.44)
+    clamped_side = anim_spec.clamp_arm_hand_char("L", sh_walk, hand_side, reach)
+    assert _dist3(sh_walk, clamped_side) == pytest.approx(0.985 * reach, abs=1e-3)
+    raw_dir = [(hand_side[i] - sh_walk[i]) / _dist3(sh_walk, hand_side) for i in range(3)]
+    clamped_dir = [(clamped_side[i] - sh_walk[i]) / _dist3(sh_walk, clamped_side) for i in range(3)]
+    assert clamped_dir == pytest.approx(raw_dir, abs=1e-3)
+
+    # Composed cross-body over-reach clearance (analytic 2-bone IK matching bake_ik_clip)
+    hand_raw = (0.26, 0.1207, 0.9237)
+    pole_l = anim_spec.auto_elbow_pole("L", hand_raw, two_handed=True)
+
+    sh_rest = (-0.22, 0.0, 1.48)
+    clamped_rest = anim_spec.clamp_arm_hand_char("L", sh_rest, hand_raw, reach)
+    assert _dist3(sh_rest, clamped_rest) <= 0.925 * reach
+    assert clamped_rest[1] >= 0.25
+    elb_rest = _solve_2bone_elbow(sh_rest, clamped_rest, pole_l, l1, l2)
+    assert elb_rest[1] >= 0.14
+    assert elb_rest[0] <= -0.14
+
+    clamped_walk = anim_spec.clamp_arm_hand_char("L", sh_walk, hand_raw, reach)
+    elb_walk = _solve_2bone_elbow(sh_walk, clamped_walk, pole_l, l1, l2)
+    assert elb_walk[1] >= 0.17
+    assert elb_walk[0] <= -0.14
+
+    # Symmetric right-arm mirror
+    sh_rest_r = (0.22, 0.0, 1.48)
+    hand_raw_r = (-0.26, 0.1207, 0.9237)
+    clamped_rest_r = anim_spec.clamp_arm_hand_char("R", sh_rest_r, hand_raw_r, reach)
+    assert clamped_rest_r == [-clamped_rest[0], clamped_rest[1], clamped_rest[2]]
+    pole_r = anim_spec.auto_elbow_pole("R", hand_raw_r, two_handed=True)
+    elb_rest_r = _solve_2bone_elbow(sh_rest_r, clamped_rest_r, pole_r, l1, l2)
+    assert elb_rest_r[1] >= 0.14
+    assert elb_rest_r[0] >= 0.14
+
+    # Invalid side raises ValueError
+    with pytest.raises(ValueError, match="unknown arm side"):
+        anim_spec.clamp_arm_hand_char("X", sh_rest, hand_raw, reach)
+
+
+def test_clamp_arm_hand_char_continuity_across_reach_trigger():
+    sh = (-0.22, 0.0, 1.48)
+    target = (0.26, 0.1207, 0.9237)
+    reach = 0.59
+    ray_d = _dist3(sh, target)
+    ray_u = [(target[i] - sh[i]) / ray_d for i in range(3)]
+
+    ds = [round(0.50 + 0.01 * i, 4) for i in range(25)]  # 0.50 .. 0.74 m
+    pts = [
+        anim_spec.clamp_arm_hand_char("L", sh, [sh[j] + ray_u[j] * d for j in range(3)], reach)
+        for d in ds
+    ]
+    max_step = max(_dist3(a, b) for a, b in zip(pts, pts[1:]))
+    assert max_step < 0.06, f"discontinuity across reach trigger: max_step={max_step:.4f}m"
 
 
 # ---------------------------------------------------------------------------
@@ -233,13 +332,14 @@ def test_anim_job_elbow_pole_parity_and_wiring():
     anim_job_path = REPO_ROOT / "foundry" / "blender_side" / "anim_job.py"
     ns = _exec_ast_defs(
         anim_job_path,
-        {"DEFAULT_ELBOW_POLES", "auto_elbow_pole", "resolve_arm_pole_char"},
+        {"DEFAULT_ELBOW_POLES", "auto_elbow_pole", "resolve_arm_pole_char", "clamp_arm_hand_char"},
     )
     assert ns["DEFAULT_ELBOW_POLES"] == anim_spec.DEFAULT_ELBOW_POLES
 
     samples = [
         ("L", [-0.28, 0.15, 1.05], False),
         ("L", [0.15, 0.20, 1.05], True),
+        ("L", [0.26, 0.20, 0.92], True),
         ("R", [-0.15, 0.20, 1.05], False),
         ("L", [0.05, -0.02, 0.92], True),
     ]
@@ -258,8 +358,42 @@ def test_anim_job_elbow_pole_parity_and_wiring():
         "L", [0.15, 0.20, 1.05], clip_poles={"L": [-0.8, 0.0, 1.1]}
     ) == anim_spec.resolve_arm_pole_char("L", [0.15, 0.20, 1.05], clip_poles={"L": [-0.8, 0.0, 1.1]})
 
+    clamp_samples = [
+        ("L", (-0.22, 0.04, 1.44), (0.0, 0.10, 1.20), 0.59),          # in-reach
+        ("L", (-0.22, 0.04, 1.44), (-0.90, 0.10, 1.44), 0.59),        # neutral over-reach
+        ("L", (-0.22, 0.0, 1.48), (0.26, 0.1207, 0.9237), 0.59),      # left cross-body over-reach
+        ("R", (0.22, 0.0, 1.48), (-0.26, 0.1207, 0.9237), 0.59),      # right cross-body over-reach
+    ]
+    for side, sh, hand, reach in clamp_samples:
+        assert ns["clamp_arm_hand_char"](side, sh, hand, reach) == anim_spec.clamp_arm_hand_char(
+            side, sh, hand, reach
+        )
+
     calls = _function_calls(anim_job_path, "bake_ik_clip")
     assert "resolve_arm_pole_char" in calls
+    assert "clamp_arm_hand_char" in calls
+
+    # Verify bake_ik_clip still passes pre-clamp, pre-carry (hr_c / hl_c) into resolve_arm_pole_char
+    tree = ast.parse(anim_job_path.read_text(encoding="utf-8"), filename=str(anim_job_path))
+    bake_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "bake_ik_clip")
+    hand_c_assigns = [
+        n for n in ast.walk(bake_fn)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "hand_c" for t in n.targets)
+    ]
+    assert hand_c_assigns, "hand_c assignment not found in bake_ik_clip"
+    hand_c_refs = {n.id for a in hand_c_assigns for n in ast.walk(a.value) if isinstance(n, ast.Name)}
+    assert {"hr_c", "hl_c"} <= hand_c_refs
+    assert "clamped_w" not in hand_c_refs and "hand_c_clamped" not in hand_c_refs
+
+    pole_calls = [
+        n for n in ast.walk(bake_fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "resolve_arm_pole_char"
+    ]
+    assert len(pole_calls) == 1
+    arg1_names = {n.id for n in ast.walk(pole_calls[0].args[1]) if isinstance(n, ast.Name)}
+    assert "hand_c" in arg1_names
+    assert "hand_c_clamped" not in arg1_names and "clamped_w" not in arg1_names
 
 
 def test_rig_job_hem_helpers_parity_and_wiring():
@@ -730,7 +864,7 @@ def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path)
     assert left_checked > 0 and right_checked > 0
     assert front_z_vals and max(front_z_vals) > 0.17, f"front hem extent too shallow: {max(front_z_vals):.4f}m"
 
-    # Bake Auto vs OldDefault two-handed walk cycles in one foundry anim call
+    # Bake Auto, OldDefault, and aggressive cross-body OverReach2H walk cycles in one foundry anim call
     anim_dir = tmp_path / "anim"
     anim_spec_file = tmp_path / "anim.json"
     base_clip = {
@@ -744,6 +878,17 @@ def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path)
         "carry_aim_r": [0.28, 0.20, 0.94],
         "two_handed_grip": 0.14,
     }
+    over_clip = {
+        "kind": "cycle",
+        "frames": 24,
+        "loop": True,
+        "stride_length": 0.56,
+        "stance_duty": 0.52,
+        "lift_height": 0.12,
+        "carry_hand_r": [0.26, 0.22, 1.12],
+        "carry_aim_r": [0.0, 0.45, 0.89],
+        "two_handed_grip": 0.22,
+    }
     anim_spec_file.write_text(
         json.dumps({
             "name": "two_hand_compare",
@@ -752,6 +897,7 @@ def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path)
             "clips": [
                 {"name": "Auto", **base_clip},
                 {"name": "OldDefault", **base_clip, "elbow_pole": {"L": [-0.55, -0.55, 1.15]}},
+                {"name": "OverReach2H", **over_clip},
             ],
         }),
         encoding="utf-8",
@@ -763,16 +909,25 @@ def test_blender_hem_skinning_clearance_and_two_handed_auto_elbow_pole(tmp_path)
     assert auto_rep["reach_warnings"] == []
     assert auto_rep["qa"]["qa_warnings"] == []
 
+    over_rep = next(c for c in anim_rep["clips"] if c["name"] == "OverReach2H")
+    assert len(over_rep["reach_warnings"]) > 0, "expected honest reach_warnings on over-reaching two-handed clip"
+
     assert cli.main(["anim-check", str(rig_dir / "rig.glb"), str(anim_dir / "animations.glb")]) == 0
 
     raw_res = json.loads((anim_dir / "result.json").read_text(encoding="utf-8"))
     by_name = {c["name"]: c for c in raw_res["clips"]}
     auto_elb = by_name["Auto"]["qa_samples"]["elbow_l_pos"]
     old_elb = by_name["OldDefault"]["qa_samples"]["elbow_l_pos"]
-    assert len(auto_elb) == 25 and len(old_elb) == 25
+    over_elb = by_name["OverReach2H"]["qa_samples"]["elbow_l_pos"]
+    assert len(auto_elb) == 25 and len(old_elb) == 25 and len(over_elb) == 25
     mean_y_auto = sum(p[1] for p in auto_elb) / len(auto_elb)
     mean_y_old = sum(p[1] for p in old_elb) / len(old_elb)
     # In Blender world space, -Y is forward, so smaller Y is strictly more forward
     assert mean_y_auto <= mean_y_old - 0.05, (
         f"Auto left elbow not moved forward enough: mean_y_auto={mean_y_auto:.4f}, mean_y_old={mean_y_old:.4f}"
     )
+
+    # Every frame of OverReach2H must clear front chest plane (y <= -0.12) and stay outside chest center (x >= 0.10)
+    for fi, pos in enumerate(over_elb):
+        assert pos[1] <= -0.12, f"OverReach2H f{fi}: elbow_l_y={pos[1]:.4f} > -0.12 (inside chest depth)"
+        assert pos[0] >= 0.10, f"OverReach2H f{fi}: elbow_l_x={pos[0]:.4f} < 0.10 (collapsed into chest center)"
