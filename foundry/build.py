@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import blender_run, geom, glb, parts as registry, recipe as rec, rules, sheet, stats
+from . import blender_run, geom, glb, lineup, parts as registry, recipe as rec, rules, sheet, stats
 from .profile import Profile
 
 VIEWS = [
@@ -139,6 +139,20 @@ def build(recipe: dict, out_dir: Path, profile: Profile, render: bool = True, bl
             report["files"] = ["model.glb"]
         else:
             _blender(asm, out_dir, profile, family, report, blender, export_only=export_only)
+            if report.get("blender_ok") and (out_dir / "model.glb").is_file():
+                try:
+                    exported = lineup.inspect_glb(out_dir / "model.glb")
+                except (ValueError, OSError):
+                    exported = None
+                if exported is not None:
+                    st["exported_tris"] = exported["tris"]
+                    st["exported_tris_per_m"] = exported["tris_per_m"]
+                    if exported["tris"] != st["tris"]:
+                        st["pre_modifier_tris"] = st["tris"]
+                        st["tris"] = exported["tris"]
+                        st["tris_per_m"] = exported["tris_per_m"]
+                        results = rules.check(st, family)
+                        report["rules"] = rules.as_json(results)
             if not export_only and report.get("blender_ok"):
                 try:
                     sheet.compose(out_dir, report, family, profile.views)

@@ -14,7 +14,9 @@ Build this rig and animation with **asset-foundry**.
 - To compare against a reference strip, compare per-clip `strips/<clip>.png` (omits
   `anim_sheet.png`'s top bundle header) directly via
   `foundry compare strips/<clip>.png reference.png --out cmp.png` (prints `mask_iou`/`rgb_l1`;
-  pass `--crop-top 34` if comparing full `anim_sheet.png` as the first argument).
+  pass `--crop-top 34` if comparing full `anim_sheet.png` as the first argument). Prioritize
+  clean, non-clipping limbs and zero QA/reach warnings — do not chase sub-pixel `rgb_l1` diffs
+  or reproduce clipping/warning artifacts from a reference image.
 - Copy the final `animations.glb` and `anim_sheet.png` (as `sheet.png`) into `deliver/`.
 - Where the foundry cannot do something you need, you may write your own Blender Python for
   that piece. List each such piece in `NOTES.md` under an extra heading

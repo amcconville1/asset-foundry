@@ -11,8 +11,10 @@ Build this asset with **asset-foundry**, a recipe-based 3D asset tool.
   You may edit this copy.
 - Do as much of the asset as you can through the foundry. One finished asset is wanted here,
   not a round of variants.
-- If revising a prior asset, edit its existing recipe directly and verify changes visually with
-  `foundry diff <prior.glb> <new.glb> --out diff.png`.
+- If revising a prior asset, edit its existing recipe directly; for intermediate checks, run fast
+  native `foundry build ... --export-only` and verify changes visually with
+  `foundry diff <prior.glb> <new.glb> --out diff.png` (save a full `--mockup` build for the
+  final pass instead of running both alongside `diff`).
 - Where the foundry cannot do something you need, you may write your own Blender Python for
   that piece. List each such piece in `NOTES.md` under an extra heading
   `Left the foundry for`, with the reason.

@@ -233,3 +233,12 @@ def test_parts_brief_is_compact_and_lists_all_builders(capsys):
     assert rc_json == 0
     data = json.loads(capsys.readouterr().out)
     assert isinstance(data, list) and len(data) == len(specs)
+
+
+def test_guide_warns_profile_bevel_multiplies_tris(capsys):
+    for topic in ("props", "materials", "all"):
+        rc = cli.main(["guide", topic])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "4-5x tris" in out, f"guide topic {topic!r} missing '4-5x tris' bevel warning"
+        assert "prefer part" in out, f"guide topic {topic!r} missing 'prefer part' bevel guidance"

@@ -98,7 +98,7 @@ _SEC_5 = """\
 - `region_materials.<reg>` works on both plain export (`bake = false`) and `--bake`:
     `base`, `edge`, `tint` (multiplies `texture`), `metallic`, `roughness`, `rough_min`, `rough_max`, `coat_weight`, `alpha`, `alpha_mode` (`"OPAQUE"|"MASK"|"BLEND"`), `alpha_cutoff`, `double_sided` (`double_sided` or MASK/BLEND auto-exempts open cards), `emission` ([r,g,b]), `emission_strength`, `texture`, `normal_map`, `roughness_map`, `uv_scale` ([u, v]), `kind`, `bump_scale`, `bump_strength`.
 - Translucent glass: set `alpha` (e.g. `0.42` for solid double-wall panes) + `alpha_mode = "BLEND"` with `render_engine = "eevee"` (workbench renders opaque).
-- Shading: `smooth = true`, `smooth_angle = 26..30` (sharp-by-angle EDGE_SPLIT), `bevel = 0.005`.
+- Shading: `smooth = true`, `smooth_angle = 26..30` (sharp-by-angle EDGE_SPLIT), `bevel` (Blender-only, 4-5x tris — prefer part `chamfer`).
 - Views: `front = "-y" | "+y"`, `render_size = 512..2048`, `render_engine = "workbench"|"eevee"|"cycles"`, `sheet_cell = 300..800` (5 cols wide), `show_rig_body = true`."""
 
 _SEC_6 = """\

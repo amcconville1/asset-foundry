@@ -70,8 +70,14 @@ def _tri_budget(stats: dict, family: dict) -> Result:
     pt = stats.get("part_tris") or {}
     top = sorted(pt.items(), key=lambda kv: kv[1], reverse=True)[:5]
     heavy = (" — heaviest: " + ", ".join(f"{k}={v}" for k, v in top)) if top else ""
-    return Result("tri_budget", ok, stats["tris"], budget,
-                  f"fewer outline/profile points, fewer sides on round parts, or lower 'segments'{heavy}")
+    fix = f"fewer outline/profile points, fewer sides on round parts, or lower 'segments'{heavy}"
+    if not ok and stats.get("pre_modifier_tris") is not None and stats["tris"] > stats["pre_modifier_tris"]:
+        fix = (
+            f"exported GLB has {stats['tris']} tris (pre-modifier {stats['pre_modifier_tris']}): "
+            "remove or reduce profile 'bevel' and prefer part 'chamfer'/'chamfer_ends'; or "
+            + fix
+        )
+    return Result("tri_budget", ok, stats["tris"], budget, fix)
 
 
 def _sockets(stats: dict, family: dict) -> Result:

@@ -1193,3 +1193,132 @@ def test_multi_recipe_build_export_only_and_no_render_without_blender(tmp_path, 
     assert rc_esc == 1
     esc_txt = capsys.readouterr().out
     assert "error:" in esc_txt and "unsafe recipe name" in esc_txt
+
+
+# --- post-modifier exported GLB tri_budget verification -------------------
+
+
+def test_build_rechecks_tri_budget_against_exported_glb(tmp_path, monkeypatch):
+    from foundry import build as builder, glb
+
+    block_recipe = {
+        "family": "prop",
+        "name": "crate",
+        "parts": [{"id": "b", "part": "block", "size": [0.5, 0.5, 0.5]}],
+    }
+    block_asm = rec.assemble(block_recipe)
+    pre_tris = stats.mesh_stats(block_asm)["tris"]
+    assert pre_tris == 16
+
+    heavy_recipe = {
+        "family": "prop",
+        "name": "heavy_lathe",
+        "parts": [{
+            "id": "l",
+            "part": "lathe",
+            "sides": 24,
+            "profile": [[0.0, 0.0], [0.25, 0.0], [0.25, 0.25], [0.20, 0.5], [0.0, 0.5]],
+        }],
+    }
+    heavy_asm = rec.assemble(heavy_recipe)
+    heavy_tris = stats.mesh_stats(heavy_asm)["tris"]
+    assert heavy_tris > 100
+
+    cfg = tmp_path / "profile.toml"
+    cfg.write_text("[family.prop]\ntri_budget = 60\nbevel = 0.005\n", encoding="utf-8")
+    profile = prof.load(cfg)
+
+    export_target = {"asm": heavy_asm, "raw": None}
+
+    def fake_run_job(exe, job_path):
+        job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+        out = Path(job["out_dir"])
+        if export_target["raw"] is not None:
+            (out / "model.glb").write_bytes(export_target["raw"])
+        else:
+            glb.export_glb(export_target["asm"], out / "model.glb")
+        (out / "result.json").write_text(
+            json.dumps({"ok": True, "files": ["model.glb"], "uv_layers": 1}),
+            encoding="utf-8",
+        )
+        return type("P", (), {"stdout": "", "returncode": 0})()
+
+    monkeypatch.setattr(builder.blender_run, "find", lambda _: "blender")
+    monkeypatch.setattr(builder.blender_run, "run_job", fake_run_job)
+
+    # (1) Exported GLB inflated past tri_budget -> build must FAIL and report exported tris
+    out_inflated = tmp_path / "inflated"
+    report = builder.build(block_recipe, out_inflated, profile, render=True, export_only=True)
+    assert report["ok"] is False
+    assert report["stats"]["pre_modifier_tris"] == pre_tris
+    assert report["stats"]["exported_tris"] == heavy_tris
+    assert report["stats"]["tris"] == report["stats"]["exported_tris"] > 60
+    assert report["stats"]["tris_per_m"] == report["stats"]["exported_tris_per_m"]
+    tri_rule = next(r for r in report["rules"] if r["rule"] == "tri_budget")
+    assert tri_rule["ok"] is False
+    assert tri_rule["value"] == heavy_tris
+    assert "pre-modifier" in tri_rule["fix"]
+    assert "bevel" in tri_rule["fix"]
+    assert "chamfer" in tri_rule["fix"]
+
+    saved = json.loads((out_inflated / "report.json").read_text(encoding="utf-8"))
+    assert saved["ok"] is False
+    assert saved["stats"]["tris"] == heavy_tris
+    summary_text = cli.summary(report, out_inflated)
+    assert summary_text.startswith("FAIL crate:")
+    assert f"{heavy_tris} tris" in summary_text
+    assert "bevel" in summary_text
+
+    # (2) Exported GLB matches pre-modifier tri count -> PASS and no pre_modifier_tris key
+    export_target["asm"] = block_asm
+    report_same = builder.build(block_recipe, tmp_path / "same", profile, render=True, export_only=True)
+    assert report_same["ok"] is True
+    assert report_same["stats"]["tris"] == pre_tris
+    assert report_same["stats"]["exported_tris"] == pre_tris
+    assert "pre_modifier_tris" not in report_same["stats"]
+
+    # (3) Mocked non-GLB stub file is ignored gracefully without crashing
+    export_target["raw"] = b"not-a-valid-glb"
+    report_stub = builder.build(block_recipe, tmp_path / "stub", profile, render=True, export_only=True)
+    assert report_stub["ok"] is True
+    assert report_stub["stats"]["tris"] == pre_tris
+    assert "exported_tris" not in report_stub["stats"]
+
+
+def test_rules_tri_budget_fix_with_and_without_pre_modifier_tris():
+    base_stats = {
+        "tris": 120,
+        "size": [0.5, 0.5, 0.5],
+        "open_edges": 0,
+        "nonmanifold_edges": 0,
+        "loose_verts": 0,
+        "degenerate_tris": 0,
+        "inside_out_parts": [],
+        "sockets": [],
+        "part_tris": {"body": 16},
+    }
+    fam = {"tri_budget": 60}
+
+    plain = {r.rule: r for r in rules.check(base_stats, fam)}["tri_budget"]
+    assert plain.ok is False
+    assert plain.value == 120
+    assert "pre-modifier" not in plain.fix
+    assert "bevel" not in plain.fix
+    assert "body=16" in plain.fix
+
+    inflated = {r.rule: r for r in rules.check({**base_stats, "pre_modifier_tris": 16}, fam)}["tri_budget"]
+    assert inflated.ok is False
+    assert inflated.value == 120
+    assert inflated.fix.startswith(
+        "exported GLB has 120 tris (pre-modifier 16): "
+        "remove or reduce profile 'bevel' and prefer part 'chamfer'/'chamfer_ends'; or "
+    )
+    assert "body=16" in inflated.fix
+
+    reduced = {r.rule: r for r in rules.check({**base_stats, "pre_modifier_tris": 140}, fam)}["tri_budget"]
+    assert reduced.ok is False
+    assert "pre-modifier" not in reduced.fix
+
+    within = {r.rule: r for r in rules.check({**base_stats, "tris": 50, "pre_modifier_tris": 16}, fam)}["tri_budget"]
+    assert within.ok is True
+    assert "pre-modifier" not in within.fix
